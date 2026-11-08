@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import base64
 import sqlite3
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ _last_sync_info: Dict[str, Any] = {
     "last_error": "",
     "root_folder_url": "",
 }
+_db_sync_blocked: bool = False
 
 
 def _load_dotenv_if_exists() -> None:
@@ -158,42 +160,74 @@ def ping_bridge() -> Dict[str, Any]:
     return _call_bridge({"action": "PING"}, timeout=20)
 
 
-def load_db_from_gdrive(db_path: str = DB_PATH) -> bool:
+def load_db_from_gdrive_detailed(db_path: str = DB_PATH) -> str:
     """
     Gọi LOAD_DB khi Server vừa khởi động (startup):
-    - Nếu trên Google Drive (thư mục ẩn .PortCall_System_DB_DoNotDelete) đã có file port_checklist_backup.db hợp lệ,
-      tải về ghi đè làm DB hiện hành.
-    - Trả về True nếu đã khôi phục từ Google Drive, False nếu trên Drive chưa có bản backup.
+    - Nếu GDRIVE_BRIDGE_URL chưa cấu hình -> trả về 'DISABLED'.
+    - Nếu trên Google Drive (.PortCall_System_DB_DoNotDelete) đã có file DB hợp lệ, tải về ghi đè làm DB hiện hành -> 'RESTORED'.
+    - Nếu Google Drive xác nhận chưa từng có file backup DB (exists == False) -> 'NOT_FOUND'.
+    - Nếu gặp lỗi kết nối/timeout -> retry 2 lần; nếu vẫn lỗi trả về 'ERROR' và bật khóa bảo vệ không cho sync đè DB lên Drive.
     """
+    global _db_sync_blocked
     if not is_bridge_enabled():
-        return False
+        _db_sync_blocked = False
+        return "DISABLED"
 
     print("[GDriveBridge] Đang kiểm tra và tải port_checklist_backup.db từ Google Drive...")
-    res = _call_bridge({"action": "LOAD_DB", "systemDbFolderName": ".PortCall_System_DB_DoNotDelete"}, timeout=45)
-    if not res.get("ok") or not res.get("exists") or not res.get("dbBase64"):
-        print("[GDriveBridge] Chưa có bản backup DB trên Google Drive, sẽ tái tạo từ dữ liệu hiện hành và đẩy lên Drive.")
-        return False
+    res: Dict[str, Any] = {"ok": False, "error": "Not executed"}
+    for attempt in range(3):
+        res = _call_bridge(
+            {"action": "LOAD_DB", "systemDbFolderName": ".PortCall_System_DB_DoNotDelete"},
+            timeout=60,
+        )
+        if res.get("ok"):
+            break
+        if attempt < 2:
+            print(f"[GDriveBridge] Retry LOAD_DB lần {attempt + 2}/3 sau lỗi tạm thời...")
+            time.sleep(2)
+
+    if not res.get("ok"):
+        _db_sync_blocked = True
+        print(f"[GDriveBridge] Lỗi kết nối Google Drive lúc startup: {res.get('error')} (Đã bật khóa an toàn không ghi đè DB Drive).")
+        return "ERROR"
+
+    if not res.get("exists") or not res.get("dbBase64"):
+        _db_sync_blocked = False
+        print("[GDriveBridge] Chưa từng có bản backup DB trên Google Drive (NOT_FOUND).")
+        return "NOT_FOUND"
 
     try:
         raw_bytes = base64.b64decode(res["dbBase64"])
         if not raw_bytes.startswith(b"SQLite format 3\x00"):
-            print("[GDriveBridge] Dữ liệu tải về không phải SQLite hợp lệ, bỏ qua.")
-            return False
+            _db_sync_blocked = True
+            print("[GDriveBridge] Dữ liệu tải về không phải SQLite hợp lệ.")
+            return "ERROR"
 
         os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         with open(db_path, "wb") as f_out:
             f_out.write(raw_bytes)
+        _db_sync_blocked = False
         print(f"[GDriveBridge] Đã khôi phục thành công port_checklist.db ({len(raw_bytes)} bytes) từ Google Drive!")
-        return True
+        return "RESTORED"
     except Exception as exc:
+        _db_sync_blocked = True
         print(f"[GDriveBridge] Lỗi giải mã DB từ Google Drive: {exc}")
-        return False
+        return "ERROR"
 
 
-def sync_db_to_gdrive(db_path: str = DB_PATH) -> Dict[str, Any]:
+def load_db_from_gdrive(db_path: str = DB_PATH) -> bool:
+    return load_db_from_gdrive_detailed(db_path) == "RESTORED"
+
+
+def sync_db_to_gdrive(db_path: str = DB_PATH, force: bool = False) -> Dict[str, Any]:
     """Đẩy toàn bộ file SQLite port_checklist.db lên thư mục ẩn .PortCall_System_DB_DoNotDelete trên Google Drive."""
+    global _db_sync_blocked
     if not is_bridge_enabled() or not os.path.exists(db_path):
         return {"ok": False, "skipped": True}
+    if _db_sync_blocked and not force:
+        msg = "Tạm khóa đồng bộ DB tự động để bảo vệ dữ liệu thật trên Drive (vì LOAD_DB lúc khởi động gặp lỗi)."
+        print(f"[GDriveBridge] {msg}")
+        return {"ok": False, "skipped": True, "error": msg}
 
     try:
         with open(db_path, "rb") as f_in:
@@ -208,6 +242,7 @@ def sync_db_to_gdrive(db_path: str = DB_PATH) -> Dict[str, Any]:
             timeout=60,
         )
         if res.get("ok"):
+            _db_sync_blocked = False
             print(f"[GDriveBridge] Đồng bộ port_checklist.db lên Google Drive thành công (FileID: {res.get('dbFileId')}).")
         return res
     except Exception as exc:

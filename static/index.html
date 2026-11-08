@@ -479,14 +479,14 @@
                 <button
                   type="button"
                   @click="showBulkExportMenu = !showBulkExportMenu"
-                  class="w-full h-7 px-2 rounded bg-white/10 hover:bg-white/20 text-white font-medium transition flex items-center justify-center gap-1"
+                  class="w-full h-7 px-2.5 rounded bg-white/15 hover:bg-white/25 text-white font-semibold transition flex items-center justify-center gap-1 whitespace-nowrap"
                 >
                   <span x-text="t('bulkExportBtn')"></span>
                 </button>
                 <div
                   x-cloak
                   x-show="showBulkExportMenu"
-                  class="absolute left-0 mt-1 w-44 bg-white text-slate-800 rounded-lg enterprise-border shadow-lg py-1 z-40 text-xs"
+                  class="absolute left-0 mt-1 w-48 bg-white text-slate-800 rounded-lg enterprise-border shadow-lg py-1 z-40 text-xs"
                 >
                   <a
                     :href="bulkExportUrl('pdf')"
@@ -495,6 +495,14 @@
                   >
                     <span x-text="t('exportPdf')"></span>
                     <span class="text-[10px] font-mono-code px-1 rounded bg-red-50 text-red-700">PDF</span>
+                  </a>
+                  <a
+                    :href="bulkExportUrl('docx')"
+                    @click="showBulkExportMenu = false"
+                    class="block px-3 py-1.5 hover:bg-slate-50 font-medium flex items-center justify-between"
+                  >
+                    <span x-text="t('exportDocx')"></span>
+                    <span class="text-[10px] font-mono-code px-1 rounded bg-blue-50 text-blue-700">DOCX</span>
                   </a>
                   <a
                     :href="bulkExportUrl('xlsx')"
@@ -754,99 +762,16 @@
             </div>
           </div>
 
-          <!-- COMPACT OUT-OF-CHECKLIST & CONFLICT BARS (ABOVE DROPZONE SO TABLE HEADER STAYS AT TOP OF LIST) -->
-          <template x-for="conf in recentConflicts" :key="conf.file_id">
-            <div class="bg-blue-50/90 border border-blue-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div class="flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-blue-600 shrink-0"></span>
-                <span>
-                  <span x-text="t('conflictDupPrefix')"></span>
-                  (<strong class="font-mono-code" x-text="conf.base_standard_filename"></strong>) ·
-                  <strong class="font-mono-code" x-text="conf.stored_filename"></strong>
-                </span>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  @click="replaceExistingFile(conf.file_id)"
-                  class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-medium transition"
-                  x-text="t('btnReplaceOld')"
-                ></button>
-                <button
-                  type="button"
-                  @click="dismissConflict(conf.file_id)"
-                  class="px-2 py-1 rounded bg-white border border-blue-200 text-slate-700 hover:bg-blue-100 font-medium transition"
-                  x-text="t('btnKeepBoth')"
-                ></button>
-              </div>
-            </div>
-          </template>
-
-          <!-- OUT-OF-CHECKLIST STAGED FILES ("Cảnh báo: File không nằm trong checklist tiêu chuẩn!" -> Assign 1 of 10 docs OR Hồ sơ bổ sung #0284C7) -->
-          <template x-for="uFile in (selectedVessel?.unclassified_files || [])" :key="uFile.id">
-            <div class="bg-amber-50/95 border border-amber-300 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div class="flex items-center gap-2 min-w-0">
-                <input
-                  type="checkbox"
-                  x-show="canEdit()"
-                  :value="uFile.id"
-                  :checked="selectedFileIds.includes(uFile.id)"
-                  @change="toggleFileSelection(uFile.id)"
-                  class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
-                />
-                <span class="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"></span>
-                <span class="font-mono-code font-semibold text-amber-950 truncate max-w-[200px]" x-text="uFile.original_filename"></span>
-                <span class="text-amber-900 font-medium" x-text="formatUnclassifiedWarning(uFile)"></span>
-              </div>
-
-              <div class="flex flex-wrap items-center gap-1.5 shrink-0" x-show="canEdit()">
-                <a
-                  :href="uFile.download_url"
-                  target="_blank"
-                  class="text-amber-800 hover:underline font-mono-code text-[11px] mr-1"
-                  x-text="t('viewFile')"
-                ></a>
-                <select
-                  x-model="stagedDocTypes[uFile.id]"
-                  x-init="if (!stagedDocTypes[uFile.id]) stagedDocTypes[uFile.id] = 'SHIP_PARTICULARS'"
-                  class="h-7 px-2 rounded bg-white border border-amber-300 text-[11px] font-mono-code text-slate-800 max-w-[190px] focus:outline-none"
-                >
-                  <template x-for="code in standardDocCodes" :key="code">
-                    <option :value="code" x-text="code + ' · ' + docTypeShortLabel(code)"></option>
-                  </template>
-                </select>
-                <button
-                  type="button"
-                  @click="confirmStagedFile(uFile.id, stagedDocTypes[uFile.id] || 'SHIP_PARTICULARS')"
-                  class="h-7 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
-                  x-text="t('btnAssignDoc')"
-                ></button>
-                <button
-                  type="button"
-                  @click="confirmStagedFile(uFile.id, 'SUPPLEMENTARY')"
-                  class="h-7 px-2.5 rounded bg-[#0284C7] hover:bg-sky-700 text-white font-semibold transition"
-                  x-text="t('btnConfirmSupplementary')"
-                ></button>
-                <button
-                  type="button"
-                  @click="deleteFile(uFile.id)"
-                  class="h-7 px-2 rounded bg-white border border-amber-300 text-red-600 hover:bg-red-600 hover:text-white font-semibold transition"
-                  :title="t('removeFileTip')"
-                >✕</button>
-              </div>
-            </div>
-          </template>
-
-          <!-- COMPACT DROPZONE -->
+          <!-- COMPACT DROPZONE (FIXED 48px HEIGHT, DIRECTLY ABOVE TABLE HEADER) -->
           <div
             x-show="canEdit()"
-            class="bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 transition"
+            class="h-12 px-3.5 bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 flex items-center justify-between gap-3 transition overflow-hidden"
             :class="isDraggingOverMain ? 'dropzone-hover' : ''"
             @dragover.prevent="isDraggingOverMain = true"
             @dragleave.prevent="isDraggingOverMain = false"
             @drop.prevent="handleMainDrop($event)"
           >
-            <div @click="$refs.fileInput.click()" class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[240px]">
+            <div @click="$refs.fileInput.click()" class="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
               <input
                 type="file"
                 x-ref="fileInput"
@@ -858,15 +783,15 @@
               <svg class="w-4 h-4 text-slate-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
               </svg>
-              <span class="text-xs font-medium text-slate-600">
+              <span class="text-xs font-medium text-slate-600 truncate">
                 <span x-text="t('dropzoneText')"></span>
                 (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>)
                 <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')"></span>
               </span>
             </div>
 
-            <div class="flex items-center gap-1.5 text-[11px] text-slate-600 shrink-0" @click.stop>
-              <span class="text-slate-400" x-text="t('dupModeLabel')"></span>
+            <div class="flex items-center gap-1.5 text-[11px] text-slate-600 shrink-0 whitespace-nowrap" @click.stop>
+              <span class="text-slate-400 hidden sm:inline" x-text="t('dupModeLabel')"></span>
               <button
                 type="button"
                 @click="replaceOnUpload = false"
@@ -884,56 +809,13 @@
             </div>
           </div>
 
-          <!-- BATCH FILE ACTION TOOLBAR (Compact, only shown when >= 1 file checked) -->
-          <div
-            x-cloak
-            x-show="canEdit() && selectedFileIds.length > 0"
-            class="bg-slate-900 text-white rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm"
-          >
-            <div class="flex items-center gap-2">
-              <input
-                type="checkbox"
-                :checked="isAllFilesSelected()"
-                @change="toggleSelectAllFiles()"
-                class="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
-              />
-              <span class="font-medium">
-                <span x-text="t('selectedCountPrefix')"></span>
-                <strong class="font-mono-code text-emerald-400" x-text="selectedFileIds.length"></strong>
-                <span x-text="t('fileUnit')"></span>
-              </span>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                @click="batchConfirmSelectedFiles()"
-                :disabled="isLoading"
-                class="h-7 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
-                x-text="t('batchConfirmFiles')"
-              ></button>
-              <button
-                type="button"
-                @click="batchDeleteSelectedFiles()"
-                :disabled="isLoading"
-                class="h-7 px-2.5 rounded bg-[#EF4444] hover:bg-red-600 text-white font-semibold transition"
-                x-text="t('batchDeleteFiles')"
-              ></button>
-              <button
-                type="button"
-                @click="selectedFileIds = []"
-                class="h-7 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
-                x-text="t('deselectAll')"
-              ></button>
-            </div>
-          </div>
-
-          <!-- CHECKLIST DATA TABLE (HEADER ALWAYS ON TOP OF ALL 10 DOCS + SKY-BLUE SUPPLEMENTARY ROW) -->
+          <!-- CHECKLIST DATA TABLE (ALL FILES & WARNINGS RENDER STRICTLY BELOW THIS HEADER) -->
           <div class="bg-white rounded-xl enterprise-border overflow-hidden">
             <table class="w-full text-left border-collapse table-fixed">
               <thead>
                 <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  <th class="py-2.5 px-3.5 w-44" x-text="t('colCode')"></th>
-                  <th class="py-2.5 px-3.5 w-56" x-text="t('colDocType')"></th>
+                  <th class="py-2.5 px-3.5 w-40" x-text="t('colCode')"></th>
+                  <th class="py-2.5 px-3.5 w-52" x-text="t('colDocType')"></th>
                   <th class="py-2.5 px-3.5">
                     <div class="flex items-center justify-between gap-2">
                       <span x-text="t('colSubmitted')"></span>
@@ -956,6 +838,55 @@
               </thead>
 
               <tbody class="divide-y divide-[#E2E8F0] text-xs">
+                <!-- BATCH FILE ACTION TOOLBAR (INSIDE TABLE BELOW THEAD WHEN >= 1 FILE CHECKED) -->
+                <tr x-cloak x-show="canEdit() && selectedFileIds.length > 0" class="bg-slate-900 text-white">
+                  <td colspan="4" class="px-3.5 py-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          :checked="isAllFilesSelected()"
+                          @change="toggleSelectAllFiles()"
+                          class="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
+                        />
+                        <span class="font-medium">
+                          <span x-text="t('selectedCountPrefix')"></span>
+                          <strong class="font-mono-code text-emerald-400" x-text="selectedFileIds.length"></strong>
+                          <span x-text="t('fileUnit')"></span>
+                        </span>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          @click="batchConfirmSelectedFiles('STANDARD')"
+                          :disabled="isLoading"
+                          class="h-7 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
+                          x-text="t('batchConfirmFiles')"
+                        ></button>
+                        <button
+                          type="button"
+                          @click="batchConfirmSelectedFiles('SUPPLEMENTARY')"
+                          :disabled="isLoading"
+                          class="h-7 px-2.5 rounded bg-[#0284C7] hover:bg-sky-700 text-white font-semibold transition"
+                          x-text="t('batchSaveSupplementary')"
+                        ></button>
+                        <button
+                          type="button"
+                          @click="batchDeleteSelectedFiles()"
+                          :disabled="isLoading"
+                          class="h-7 px-2.5 rounded bg-[#EF4444] hover:bg-red-600 text-white font-semibold transition"
+                          x-text="t('batchDeleteFiles')"
+                        ></button>
+                        <button
+                          type="button"
+                          @click="selectedFileIds = []"
+                          class="h-7 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                          x-text="t('deselectAll')"
+                        ></button>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
                 <!-- 10 STANDARD PRE-ARRIVAL ITEMS -->
                 <template x-for="item in (selectedVessel?.checklist || [])" :key="item.id">
                   <tr class="hover:bg-slate-50/60 transition-colors align-top">
@@ -1113,6 +1044,96 @@
                     </td>
                   </tr>
                 </template>
+
+                <!-- CHỜ PHÂN LOẠI (OUT-OF-CHECKLIST STAGED FILES INSIDE TABLE BELOW THEAD) -->
+                <tr
+                  x-cloak
+                  x-show="selectedVessel?.unclassified_files && selectedVessel.unclassified_files.length > 0"
+                  class="bg-amber-50/45 hover:bg-amber-50/75 transition-colors align-top"
+                >
+                  <td class="py-2.5 px-3.5">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="w-2 h-2 rounded-full shrink-0 bg-[#F59E0B]"></span>
+                      <span class="font-mono-code text-[11px] font-bold text-amber-800 truncate" x-text="t('pendingClassifyCode')"></span>
+                    </div>
+                  </td>
+
+                  <td class="py-2.5 px-3.5 leading-snug">
+                    <div class="font-semibold text-amber-900" x-text="t('pendingClassifyName')"></div>
+                    <div class="text-[10px] text-amber-700 font-normal" x-text="t('pendingClassifyHint')"></div>
+                  </td>
+
+                  <td class="py-2.5 px-3.5">
+                    <div class="space-y-1.5">
+                      <template x-for="uFile in (selectedVessel?.unclassified_files || [])" :key="uFile.id">
+                        <div class="px-2.5 py-1.5 rounded-md border border-amber-300 bg-amber-50/90 space-y-1.5">
+                          <div class="flex items-center justify-between gap-2 min-w-0">
+                            <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                              <input
+                                type="checkbox"
+                                x-show="canEdit()"
+                                :value="uFile.id"
+                                :checked="selectedFileIds.includes(uFile.id)"
+                                @change="toggleFileSelection(uFile.id)"
+                                class="w-3.5 h-3.5 rounded accent-amber-600 cursor-pointer shrink-0"
+                              />
+                              <span class="text-[11px] text-amber-600 shrink-0">⚠</span>
+                              <a
+                                :href="uFile.download_url"
+                                target="_blank"
+                                class="font-mono-code text-[11px] font-semibold text-amber-950 hover:underline truncate"
+                                :title="formatUnclassifiedWarning(uFile)"
+                                x-text="uFile.original_filename"
+                              ></a>
+                              <span
+                                class="text-[10px] text-amber-800 font-mono-code shrink-0"
+                                x-text="formatTimeOnly(uFile.uploaded_at)"
+                              ></span>
+                            </div>
+                            <button
+                              type="button"
+                              x-show="canEdit()"
+                              @click="deleteFile(uFile.id)"
+                              class="w-5 h-5 rounded inline-flex items-center justify-center text-red-500 hover:bg-red-100 text-[11px] shrink-0 transition"
+                              :title="t('removeFileTip')"
+                            >✕</button>
+                          </div>
+
+                          <div class="flex flex-wrap items-center gap-1.5" x-show="canEdit()">
+                            <select
+                              x-model="stagedDocTypes[uFile.id]"
+                              x-init="if (!stagedDocTypes[uFile.id]) stagedDocTypes[uFile.id] = 'SHIP_PARTICULARS'"
+                              class="h-6 px-1.5 rounded bg-white border border-amber-300 text-[11px] font-mono-code text-slate-800 max-w-[180px] focus:outline-none"
+                            >
+                              <template x-for="code in standardDocCodes" :key="code">
+                                <option :value="code" x-text="code + ' · ' + docTypeShortLabel(code)"></option>
+                              </template>
+                            </select>
+                            <button
+                              type="button"
+                              @click="confirmStagedFile(uFile.id, stagedDocTypes[uFile.id] || 'SHIP_PARTICULARS')"
+                              class="h-6 px-2 rounded bg-[#10B981] hover:bg-emerald-600 text-white text-[11px] font-semibold transition whitespace-nowrap"
+                              x-text="t('btnAssignShort')"
+                            ></button>
+                            <button
+                              type="button"
+                              @click="confirmStagedFile(uFile.id, 'SUPPLEMENTARY')"
+                              class="h-6 px-2 rounded bg-[#0284C7] hover:bg-sky-700 text-white text-[11px] font-semibold transition whitespace-nowrap"
+                              x-text="t('btnSuppShort')"
+                            ></button>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </td>
+
+                  <td class="py-2.5 px-3.5 text-right">
+                    <span
+                      class="font-mono-code text-xs font-semibold text-[#F59E0B] inline-flex items-center gap-1 whitespace-nowrap"
+                      x-text="t('matchOrange')"
+                    ></span>
+                  </td>
+                </tr>
 
                 <!-- ROW 11 (BOTTOM): HỒ SƠ BỔ SUNG / SUPPLEMENTARY DOCS (SKY-BLUE #0284C7) -->
                 <tr class="bg-sky-50/45 border-t-2 border-sky-200 hover:bg-sky-50/80 transition-colors align-top">
@@ -1688,7 +1709,7 @@
         vesselUnit: 'tàu',
         fileUnit: 'chứng từ',
         selectedCountPrefix: 'Đã chọn ',
-        bulkExportBtn: '↓ Xuất báo cáo các tàu đã chọn ▾',
+        bulkExportBtn: '↓ Xuất báo cáo ▾',
         bulkDeleteVesselsBtn: '✕ Xóa các tàu đã chọn',
         sortEta: 'Sắp xếp: Giờ cập cảng (ETA)',
         sortStatus: 'Sắp xếp: Trạng thái hồ sơ',
@@ -1726,8 +1747,15 @@
         dupModeLabel: 'Khi trùng định dạng:',
         dupModeKeep: 'Lưu bổ sung _(2)',
         dupModeReplace: 'Ghi đè file cũ',
-        batchConfirmFiles: '✓ Xác nhận các mục đã chọn',
-        batchDeleteFiles: '✕ Gỡ các file đã chọn',
+        batchConfirmFiles: '✓ Xác nhận Đạt các file đã chọn',
+        batchSaveSupplementary: '✓ Lưu thành Hồ sơ bổ sung',
+        batchDeleteFiles: '✕ Xóa các file đã chọn',
+        pendingClassifyCode: 'CHỜ PHÂN LOẠI',
+        pendingClassifyName: 'Ngoài checklist tiêu chuẩn',
+        pendingClassifyHint: 'Chọn 1 trong 10 mã hoặc lưu Hồ sơ bổ sung',
+        btnAssignShort: '✓ Phân loại',
+        btnSuppShort: '✓ Hồ sơ bổ sung',
+        dupSavedToast: 'Đã lưu bản trùng lặp _(2) — bấm ⇄ trên file để ghi đè file cũ.',
         colCode: 'Mã chuẩn',
         colDocType: 'Loại chứng từ',
         colSubmitted: 'Chứng từ đã nộp',
@@ -1812,7 +1840,7 @@
         vesselUnit: 'vessels',
         fileUnit: 'files',
         selectedCountPrefix: 'Selected ',
-        bulkExportBtn: '↓ Export Selected Vessels ▾',
+        bulkExportBtn: '↓ Export Report ▾',
         bulkDeleteVesselsBtn: '✕ Delete Selected',
         sortEta: 'Sort: Vessel ETA',
         sortStatus: 'Sort: Compliance Status',
@@ -1850,8 +1878,15 @@
         dupModeLabel: 'On duplicate ext:',
         dupModeKeep: 'Keep _(2)',
         dupModeReplace: 'Replace old',
-        batchConfirmFiles: '✓ Confirm Selected',
-        batchDeleteFiles: '✕ Remove Selected',
+        batchConfirmFiles: '✓ Verify Selected Files',
+        batchSaveSupplementary: '✓ Save as Supplementary Docs',
+        batchDeleteFiles: '✕ Delete Selected Files',
+        pendingClassifyCode: 'PENDING CLASSIFY',
+        pendingClassifyName: 'Out-of-Checklist Docs',
+        pendingClassifyHint: 'Assign standard code or save as Supplementary',
+        btnAssignShort: '✓ Assign',
+        btnSuppShort: '✓ Supplementary',
+        dupSavedToast: 'Duplicate extension saved as _(2) — click ⇄ on the file row to replace.',
         colCode: 'Doc Code',
         colDocType: 'Document Type',
         colSubmitted: 'Submitted Files',
@@ -2007,9 +2042,9 @@
         dragOverVesselId: null,
         isLoading: false,
         isSyncingDrive: false,
+        driveAutoSyncTimer: null,
 
         replaceOnUpload: false,
-        recentConflicts: [],
         selectedFileIds: [],
         stagedDocTypes: {},
 
@@ -2251,6 +2286,7 @@
         },
 
         async logout() {
+          this.stopDriveAutoSyncTimer();
           try {
             await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
           } catch (e) {}
@@ -2261,6 +2297,7 @@
           this.vessels = [];
           this.usersList = [];
           this.auditLogs = [];
+          this.selectedVesselId = null;
           this.selectedFileIds = [];
           this.selectedVesselIds = [];
         },
@@ -2273,12 +2310,40 @@
             await this.loadAuditLogs();
           } else if (tab === 'vessels') {
             await this.fetchVessels(true);
-            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId, true);
           }
         },
 
         async loadWorkspaceData() {
           await Promise.all([this.loadConfig(), this.fetchVessels(false)]);
+          this.startDriveAutoSyncTimer();
+          if (this.selectedVesselId && this.gdriveStatus?.enabled) {
+            this.syncVesselFromDrive(this.selectedVesselId, true);
+          }
+        },
+
+        startDriveAutoSyncTimer() {
+          this.stopDriveAutoSyncTimer();
+          this.driveAutoSyncTimer = setInterval(() => {
+            if (
+              this.currentUser &&
+              this.activeTab === 'vessels' &&
+              this.selectedVesselId &&
+              this.gdriveStatus?.enabled &&
+              !document.hidden &&
+              !this.isLoading &&
+              !this.isSyncingDrive
+            ) {
+              this.syncVesselFromDrive(this.selectedVesselId, true);
+            }
+          }, 25000);
+        },
+
+        stopDriveAutoSyncTimer() {
+          if (this.driveAutoSyncTimer) {
+            clearInterval(this.driveAutoSyncTimer);
+            this.driveAutoSyncTimer = null;
+          }
         },
 
         async loadConfig() {
@@ -2369,7 +2434,7 @@
           }
         },
 
-        async loadVesselDetail(vesselId) {
+        async loadVesselDetail(vesselId, autoSyncDrive = false) {
           if (!vesselId) return;
           const res = await fetch(`/api/vessels/${vesselId}`, { credentials: 'same-origin' });
           if (res.ok) {
@@ -2382,7 +2447,9 @@
             }
             const validFileIds = new Set((detail.files || []).map(f => f.id));
             this.selectedFileIds = this.selectedFileIds.filter(fid => validFileIds.has(fid));
-            this.recentConflicts = this.recentConflicts.filter(c => validFileIds.has(c.file_id));
+          }
+          if (autoSyncDrive && this.gdriveStatus?.enabled && !this.isSyncingDrive && this.selectedVesselId === vesselId) {
+            this.syncVesselFromDrive(vesselId, true);
           }
         },
 
@@ -2428,13 +2495,10 @@
           return list;
         },
 
-        selectVessel(id) {
+        async selectVessel(id) {
           this.selectedVesselId = id;
           this.selectedFileIds = [];
-          this.recentConflicts = [];
-          if (this.gdriveStatus?.enabled) {
-            this.syncVesselFromDrive(id, true);
-          }
+          await this.loadVesselDetail(id, true);
         },
 
         // ==================== LEFT PANE BULK VESSEL SELECTION ====================
@@ -2628,9 +2692,6 @@
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Upload failed');
-            if (data.conflicts && data.conflicts.length > 0) {
-              this.recentConflicts = data.conflicts;
-            }
             await this.refreshAfterMutation(vesselId);
             this.notifyAfterUpload(data);
           } catch (err) {
@@ -2656,9 +2717,6 @@
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Demo upload failed');
-            if (data.conflicts && data.conflicts.length > 0) {
-              this.recentConflicts = data.conflicts;
-            }
             await this.refreshAfterMutation(targetId);
             this.notifyAfterUpload(data);
           } catch (err) {
@@ -2678,7 +2736,6 @@
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Overwrite failed');
-            this.recentConflicts = this.recentConflicts.filter(c => c.file_id !== fileId);
             await this.refreshAfterMutation(targetId);
             this.showToast(data.message, 'success');
           } catch (err) {
@@ -2686,10 +2743,6 @@
           } finally {
             this.isLoading = false;
           }
-        },
-
-        dismissConflict(fileId) {
-          this.recentConflicts = this.recentConflicts.filter(c => c.file_id !== fileId);
         },
 
         async verifyChecklistItem(docType, verified = true) {
@@ -2793,22 +2846,25 @@
           }
         },
 
-        async batchConfirmSelectedFiles() {
+        async batchConfirmSelectedFiles(mode = 'STANDARD') {
           if (this.selectedFileIds.length === 0) return;
           const targetId = this.selectedVessel?.id;
           this.isLoading = true;
           try {
+            const bodyPayload = mode === 'SUPPLEMENTARY'
+              ? { file_ids: this.selectedFileIds, doc_type: 'SUPPLEMENTARY' }
+              : { file_ids: this.selectedFileIds, doc_types_map: this.stagedDocTypes };
             const res = await fetch('/api/files/batch-confirm', {
               method: 'POST',
               credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ file_ids: this.selectedFileIds })
+              body: JSON.stringify(bodyPayload)
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Batch confirm failed');
             this.selectedFileIds = [];
             await this.refreshAfterMutation(targetId);
-            this.showToast(data.message, 'success');
+            this.showToast(data.message, mode === 'SUPPLEMENTARY' ? 'sky' : 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
           } finally {
@@ -2818,7 +2874,7 @@
 
         // ==================== 2-WAY GOOGLE DRIVE FOLDER SYNC ====================
         async syncVesselFromDrive(vesselId, silent = false) {
-          if (!vesselId) return;
+          if (!vesselId || this.isSyncingDrive) return;
           this.isSyncingDrive = true;
           try {
             const res = await fetch(`/api/vessels/${vesselId}/sync-drive`, {
@@ -2830,9 +2886,9 @@
               if (!silent) throw new Error(data.detail || 'Drive sync error');
               return;
             }
-            await this.refreshAfterMutation(vesselId);
-            if (!silent || (data.new_from_drive && data.new_from_drive > 0)) {
-              this.showToast(data.message, 'success');
+            if (!silent || data.has_changes) {
+              await this.refreshAfterMutation(vesselId);
+              this.showToast(data.message, data.has_changes ? 'info' : 'success');
             }
           } catch (err) {
             if (!silent) this.showToast(err.message, 'error');
@@ -2882,6 +2938,8 @@
             this.showToast(this.t('outChecklistWarn'), 'warning');
           } else if (wrongFiles.length > 0) {
             this.showToast(wrongFiles[0].error_message, 'error');
+          } else if (data.conflicts && data.conflicts.length > 0) {
+            this.showToast(this.t('dupSavedToast'), 'info');
           } else if (data.vessel?.status_color === 'GREEN') {
             this.showToast(`${this.t('statusGreen')}: ${data.vessel.vessel_name}`, 'success');
           } else {
@@ -2919,7 +2977,6 @@
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Clear failed');
             this.selectedFileIds = [];
-            this.recentConflicts = [];
             await this.refreshAfterMutation(vesselId);
             if (!silent) this.showToast(data.message, 'info');
           } catch (err) {
@@ -2961,7 +3018,6 @@
             if (!res.ok) throw new Error(data.detail || 'Reset failed');
             this.selectedFileIds = [];
             this.selectedVesselIds = [];
-            this.recentConflicts = [];
             await this.fetchVessels(false);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
             this.showToast(data.message, 'success');

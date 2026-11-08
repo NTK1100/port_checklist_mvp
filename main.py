@@ -3,7 +3,7 @@ import io
 import json
 import base64
 import shutil
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any
 
 import fitz  # PyMuPDF
@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from openpyxl import Workbook
 from openpyxl.styles import Font as XlFont, PatternFill, Alignment, Border, Side
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Response, BackgroundTasks, status
+from fastapi import FastAPI, UploadFile, File, Form, Query, HTTPException, Depends, Response, BackgroundTasks, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -45,13 +45,24 @@ from database import (
     list_all_users,
     log_audit_event,
     get_audit_logs,
+    now_utc_iso,
+    format_timestamp_tz,
+    sanitize_sub_folder,
+    SUPPLEMENTARY_SUBFOLDER,
+    STANDARD_PRE_ARRIVAL_CODES,
     VESSEL_TYPES,
     DOC_TYPE_INFO,
     STORAGE_ROOT,
     DB_PATH,
 )
 from parser_engine import parse_and_validate_file, build_standardized_filename, sanitize_token
-from generate_samples import seed_initial_vessels, generate_all_sample_files, SAMPLE_DIR, create_pdf_file
+from generate_samples import (
+    seed_initial_vessels,
+    generate_all_sample_files,
+    SAMPLE_DIR,
+    SAMPLE_DESCRIPTIONS,
+    create_pdf_file,
+)
 from gdrive_bridge_client import (
     is_bridge_enabled,
     get_bridge_status,
@@ -67,6 +78,7 @@ from gdrive_bridge_client import (
     bg_batch_delete_docs_and_sync,
     bg_clear_vessel_folder_and_sync,
     bg_delete_vessel_folder_and_sync,
+    bg_batch_delete_vessel_folders_and_sync,
     fetch_vessel_folder_from_gdrive,
     rename_doc_on_gdrive_sync,
     download_doc_from_gdrive_if_missing,
@@ -83,7 +95,7 @@ os.makedirs(FONTS_DIR, exist_ok=True)
 
 app = FastAPI(
     title="PortCall Docs",
-    version="2.5.0",
+    version="3.0.0",
 )
 
 
@@ -103,6 +115,10 @@ class VesselCreateItem(BaseModel):
 
 class VesselBatchCreateRequest(BaseModel):
     vessels: List[VesselCreateItem]
+
+
+class VesselBatchDeleteRequest(BaseModel):
+    vessel_ids: List[int]
 
 
 class VesselUpdateRequest(BaseModel):
@@ -172,19 +188,15 @@ def _mime_for_ext(ext: str) -> str:
 
 
 def _resolve_vietnamese_fonts() -> Dict[str, Optional[str]]:
-    """
-    Tìm font Unicode hỗ trợ đầy đủ dấu Tiếng Việt (Regular & Bold) cho xuất PDF:
-    1. Thư mục ./fonts/ đi kèm trong repository (VietnameseSans-Regular.ttf / VietnameseSans-Bold.ttf)
-    2. Font DejaVuSans trên hệ điều hành Debian/Ubuntu Linux (Render Docker)
-    3. Font Arial trên Windows
-    """
     reg_candidates = [
+        os.path.join(FONTS_DIR, "DejaVuSans.ttf"),
         os.path.join(FONTS_DIR, "VietnameseSans-Regular.ttf"),
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/segoeui.ttf",
     ]
     bold_candidates = [
+        os.path.join(FONTS_DIR, "DejaVuSans-Bold.ttf"),
         os.path.join(FONTS_DIR, "VietnameseSans-Bold.ttf"),
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "C:/Windows/Fonts/arialbd.ttf",
@@ -195,15 +207,33 @@ def _resolve_vietnamese_fonts() -> Dict[str, Optional[str]]:
     return {"regular": reg_path, "bold": bold_path}
 
 
+def _tz_label(tz_offset: float) -> str:
+    if tz_offset == 0:
+        return "UTC"
+    if float(tz_offset).is_integer():
+        sign = "+" if tz_offset >= 0 else ""
+        return f"GMT{sign}{int(tz_offset)}"
+    sign = "+" if tz_offset >= 0 else "-"
+    abs_val = abs(tz_offset)
+    hrs = int(abs_val)
+    mins = int(round((abs_val - hrs) * 60))
+    return f"GMT{sign}{hrs}:{mins:02d}"
+
+
+def _now_str_tz(tz_offset: float) -> str:
+    target_tz = timezone(timedelta(hours=float(tz_offset)))
+    return datetime.now(timezone.utc).astimezone(target_tz).strftime("%Y-%m-%d %H:%M:%S")
+
+
 # ==================== STARTUP & STATIC ====================
 
 @app.on_event("startup")
 def on_startup() -> None:
     """
     Khi server khởi động:
-    1. Nếu GDRIVE_BRIDGE_URL được cấu hình, tự động gọi LOAD_DB để khôi phục port_checklist.db từ thư mục ẩn trên Google Drive.
-    2. Khởi tạo/migrate bảng DB và sinh bộ file mẫu.
-    3. Nếu trên Google Drive chưa có bản backup DB, tự động tạo lại từ dữ liệu hiện hành và đẩy lên Drive.
+    1. Nếu GDRIVE_BRIDGE_URL được cấu hình, tự động gọi LOAD_DB để khôi phục port_checklist.db từ thư mục ẩn.
+    2. Khởi tạo/migrate bảng DB sang 3 loại tàu & 10 chứng từ Pre-Arrival mới.
+    3. Sinh bộ file mẫu và đồng bộ DB lên Google Drive nếu chưa có backup.
     """
     restored_from_cloud = False
     if is_bridge_enabled():
@@ -316,7 +346,7 @@ def api_create_user(
     if get_user_by_username(uname):
         raise HTTPException(status_code=400, detail=f"Tài khoản '{uname}' đã tồn tại.")
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_utc_iso()
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
@@ -474,6 +504,19 @@ def api_manual_gdrive_sync(
 
 # ==================== INTERNAL FILE PROCESSING HELPER ====================
 
+def _preserve_unique_supplementary_filename(sub_dir: str, original_filename: str, replace_existing: bool = False) -> str:
+    clean = sanitize_filename(original_filename)
+    if replace_existing:
+        return clean
+    candidate = clean
+    stem, ext = os.path.splitext(clean)
+    idx = 2
+    while os.path.exists(os.path.join(sub_dir, candidate)):
+        candidate = f"{stem}_({idx}){ext}"
+        idx += 1
+    return candidate
+
+
 def _process_and_store_single_file(
     vessel: Dict[str, Any],
     temp_file_path: str,
@@ -482,17 +525,15 @@ def _process_and_store_single_file(
     replace_existing: bool = False,
     preset_gdrive_file_id: str = "",
     preset_gdrive_view_url: str = "",
+    preset_sub_folder: str = "",
 ) -> Dict[str, Any]:
     """
-    Đọc nội dung chứng từ, tự động phân loại & kiểm tra chéo tên tàu:
-    - Nếu file bị cảnh báo WRONG_VESSEL hoặc UNCLASSIFIED:
-      * Giữ ở trạng thái STAGED_WARNING (tuyệt đối KHÔNG tự động đẩy lên Google Drive).
-    - Nếu file hợp lệ:
-      * Đặt tên theo quy tắc [{LOAI_GIAY_TO}]_{Ten_Tau}.{ext}.
-      * Nếu khác định dạng (.pdf vs .docx vs .xlsx) thì KHÔNG gắn _(2).
-      * Nếu trùng loại chứng từ VÀ trùng định dạng:
-        - Nếu replace_existing=True: Xóa bản cũ cùng định dạng và ghi đè tên gốc.
-        - Nếu replace_existing=False: Lưu thành _(2) và gắn cờ has_same_ext_conflict=True để UI hỏi Ghi đè hay Giữ bổ sung.
+    Đọc nội dung chứng từ, tự động phân loại theo 10 chứng từ Pre-Arrival & đối chiếu tên tàu:
+    - Nếu file nằm trong subfolder "Hồ sơ bổ sung" (từ Drive sync): lưu thành SUPPLEMENTARY giữ nguyên tên gốc.
+    - Nếu file bị cảnh báo WRONG_VESSEL hoặc UNCLASSIFIED (ngoài checklist):
+      * Giữ ở trạng thái STAGED_WARNING (KHÔNG tự động đẩy lên Drive).
+    - Nếu file hợp lệ thuộc 10 chứng từ chuẩn:
+      * Đặt tên chuẩn [{MA_CHUAN}]_{Ten_Tau}.{ext} (chỉ thêm _(2) khi trùng loại + trùng định dạng).
     """
     vessel_id = vessel["id"]
     vessel_name = vessel["vessel_name"]
@@ -502,74 +543,94 @@ def _process_and_store_single_file(
         raise HTTPException(status_code=500, detail="Không thể khởi tạo vùng lưu trữ cho tàu.")
 
     ext = os.path.splitext(original_filename)[1].lower() or ".pdf"
-
-    parsed = parse_and_validate_file(
-        file_path=temp_file_path,
-        original_filename=original_filename,
-        current_vessel_name=vessel_name,
-    )
-    doc_type = parsed["doc_type"]
-    is_warning = bool(parsed["is_wrong_vessel"] == 1 or doc_type == "UNCLASSIFIED")
+    sub_folder = sanitize_sub_folder(preset_sub_folder)
 
     conn = get_connection()
     cursor = conn.cursor()
 
     replaced_gdrive_items: List[Dict[str, str]] = []
     has_same_ext_conflict = False
-    existing_same_ext_files: List[Dict[str, Any]] = []
 
-    if not is_warning:
-        cursor.execute(
-            """
-            SELECT id, stored_filename, file_path, gdrive_file_id
-            FROM uploaded_files
-            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0
-            ORDER BY id ASC
-            """,
-            (vessel_id, doc_type, ext),
-        )
-        existing_same_ext_files = [dict(r) for r in cursor.fetchall()]
-
-        if existing_same_ext_files and replace_existing:
-            folder_meta = get_vessel_folder_meta_internal(vessel_id)
-            for old_f in existing_same_ext_files:
-                old_abs = os.path.join(abs_vessel_folder, os.path.basename(old_f["stored_filename"]))
-                if os.path.exists(old_abs) and os.path.abspath(old_abs) != os.path.abspath(temp_file_path):
-                    try:
-                        os.remove(old_abs)
-                    except Exception:
-                        pass
-                cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (old_f["id"],))
-                replaced_gdrive_items.append(
-                    {
-                        "gdrive_file_id": old_f.get("gdrive_file_id") or "",
-                        "vessel_folder_name": folder_meta["folder_name"],
-                        "stored_filename": old_f["stored_filename"],
-                    }
-                )
-            seq_num = 1
-        else:
-            if existing_same_ext_files:
-                has_same_ext_conflict = True
-            seq_num = get_next_sequence_number(vessel_id, doc_type, file_ext=ext, conn=conn)
-
-        stored_filename = build_standardized_filename(doc_type, vessel_name, seq_num, ext)
+    if sub_folder == SUPPLEMENTARY_SUBFOLDER:
+        doc_type = "SUPPLEMENTARY"
+        parsed = {
+            "doc_type": "SUPPLEMENTARY",
+            "detected_method": "DRIVE_SUPPLEMENTARY",
+            "detected_keyword": SUPPLEMENTARY_SUBFOLDER,
+            "detected_vessel_name": "",
+            "is_wrong_vessel": 0,
+            "error_code": "",
+            "error_message": "",
+            "extracted_count": 0,
+            "extracted_codes": [],
+            "extracted_text_preview": "",
+        }
+        is_warning = False
+        sub_dir = os.path.join(abs_vessel_folder, SUPPLEMENTARY_SUBFOLDER)
+        os.makedirs(sub_dir, exist_ok=True)
+        stored_filename = sanitize_filename(original_filename)
+        final_abs_path = os.path.join(sub_dir, stored_filename)
     else:
-        # File đang ở trạng thái cảnh báo chờ User xác nhận -> Chưa đẩy lên Drive
-        seq_num = get_next_sequence_number(vessel_id, doc_type, file_ext=ext, conn=conn)
-        stored_filename = build_standardized_filename(doc_type, vessel_name, seq_num, ext)
+        parsed = parse_and_validate_file(
+            file_path=temp_file_path,
+            original_filename=original_filename,
+            current_vessel_name=vessel_name,
+        )
+        doc_type = parsed["doc_type"]
+        is_warning = bool(parsed["is_wrong_vessel"] == 1 or doc_type == "UNCLASSIFIED")
 
-    final_abs_path = os.path.join(abs_vessel_folder, stored_filename)
-    while os.path.exists(final_abs_path) and os.path.abspath(final_abs_path) != os.path.abspath(temp_file_path):
-        seq_num += 1
-        stored_filename = build_standardized_filename(doc_type, vessel_name, seq_num, ext)
+        if not is_warning:
+            cursor.execute(
+                """
+                SELECT id, stored_filename, file_path, gdrive_file_id, sub_folder
+                FROM uploaded_files
+                WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0
+                ORDER BY id ASC
+                """,
+                (vessel_id, doc_type, ext),
+            )
+            existing_same_ext_files = [dict(r) for r in cursor.fetchall()]
+
+            if existing_same_ext_files and replace_existing:
+                folder_meta = get_vessel_folder_meta_internal(vessel_id)
+                for old_f in existing_same_ext_files:
+                    old_abs = os.path.join(abs_vessel_folder, os.path.basename(old_f["stored_filename"]))
+                    if os.path.exists(old_abs) and os.path.abspath(old_abs) != os.path.abspath(temp_file_path):
+                        try:
+                            os.remove(old_abs)
+                        except Exception:
+                            pass
+                    cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (old_f["id"],))
+                    replaced_gdrive_items.append(
+                        {
+                            "gdrive_file_id": old_f.get("gdrive_file_id") or "",
+                            "vessel_folder_name": folder_meta["folder_name"],
+                            "stored_filename": old_f["stored_filename"],
+                            "sub_folder": old_f.get("sub_folder") or "",
+                        }
+                    )
+                seq_num = 1
+            else:
+                if existing_same_ext_files:
+                    has_same_ext_conflict = True
+                seq_num = get_next_sequence_number(vessel_id, doc_type, file_ext=ext, conn=conn)
+
+            stored_filename = build_standardized_filename(doc_type, vessel_name, seq_num, ext)
+        else:
+            seq_num = get_next_sequence_number(vessel_id, doc_type, file_ext=ext, conn=conn)
+            stored_filename = build_standardized_filename(doc_type, vessel_name, seq_num, ext)
+
         final_abs_path = os.path.join(abs_vessel_folder, stored_filename)
+        while os.path.exists(final_abs_path) and os.path.abspath(final_abs_path) != os.path.abspath(temp_file_path):
+            seq_num += 1
+            stored_filename = build_standardized_filename(doc_type, vessel_name, seq_num, ext)
+            final_abs_path = os.path.join(abs_vessel_folder, stored_filename)
 
     if os.path.abspath(temp_file_path) != os.path.abspath(final_abs_path):
         shutil.move(temp_file_path, final_abs_path)
 
     file_size = os.path.getsize(final_abs_path) if os.path.exists(final_abs_path) else 0
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    now_str = now_utc_iso()
 
     if is_warning:
         initial_sync_status = "STAGED_WARNING"
@@ -585,14 +646,14 @@ def _process_and_store_single_file(
             file_ext, file_size, doc_type, detected_method, detected_keyword,
             detected_vessel_name, is_wrong_vessel, error_code, error_message,
             extracted_count, extracted_codes_json, extracted_text_preview,
-            uploaded_by, uploaded_at, gdrive_file_id, gdrive_view_url, sync_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            uploaded_by, uploaded_at, gdrive_file_id, gdrive_view_url, sync_status, sub_folder
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             vessel_id,
             original_filename,
             stored_filename,
-            stored_filename,
+            os.path.join(sub_folder, stored_filename) if sub_folder else stored_filename,
             ext,
             file_size,
             doc_type,
@@ -602,14 +663,15 @@ def _process_and_store_single_file(
             parsed["is_wrong_vessel"],
             parsed["error_code"],
             parsed["error_message"],
-            parsed["extracted_count"],
-            json.dumps(parsed["extracted_codes"], ensure_ascii=False),
+            0,
+            "[]",
             parsed["extracted_text_preview"],
             uploaded_by,
             now_str,
             preset_gdrive_file_id,
             preset_gdrive_view_url,
             initial_sync_status,
+            sub_folder,
         ),
     )
     file_id = cursor.lastrowid
@@ -621,16 +683,15 @@ def _process_and_store_single_file(
         "original_filename": original_filename,
         "stored_filename": stored_filename,
         "abs_path": final_abs_path,
+        "sub_folder": sub_folder,
         "ext": ext,
         "doc_type": doc_type,
         "is_wrong_vessel": parsed["is_wrong_vessel"],
         "is_warning": is_warning,
         "has_same_ext_conflict": has_same_ext_conflict,
-        "base_standard_filename": build_standardized_filename(doc_type, vessel_name, 1, ext) if not is_warning else "",
+        "base_standard_filename": build_standardized_filename(doc_type, vessel_name, 1, ext) if (not is_warning and doc_type != "SUPPLEMENTARY") else "",
         "replaced_gdrive_items": replaced_gdrive_items,
         "error_message": parsed["error_message"],
-        "extracted_count": parsed["extracted_count"],
-        "extracted_codes": parsed["extracted_codes"],
         "uploaded_by": uploaded_by,
         "uploaded_at": now_str,
         "sync_status": initial_sync_status,
@@ -641,16 +702,6 @@ def _process_and_store_single_file(
 
 @app.get("/api/config")
 def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER"))):
-    sample_descriptions = {
-        "scan_001.pdf": "Cargo Manifest · Khai báo 5 B/L (BL-101..105)",
-        "file_gui_sep.xlsx": "VGM Declaration (Excel) · 3/5 B/L (Thiếu 2 bộ)",
-        "vgm_bo_sung.pdf": "VGM Declaration (PDF) · 2/5 B/L",
-        "doc_bl_full.pdf": "Bill of Lading · Đủ 5/5 B/L",
-        "crew_scan.pdf": "Crew List (PDF)",
-        "crew_list_word.docx": "Crew List (Word .docx)",
-        "port_clearance_99.pdf": "Port Clearance · Giấy phép rời cảng",
-        "file_nham_tau.pdf": "VGM ghi sai tên tàu (MV EVER GIVEN)",
-    }
     samples = []
     if os.path.exists(SAMPLE_DIR):
         for fname in sorted(os.listdir(SAMPLE_DIR)):
@@ -661,13 +712,14 @@ def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMI
                         "filename": fname,
                         "size": os.path.getsize(fpath),
                         "ext": os.path.splitext(fname)[1].lower(),
-                        "description": sample_descriptions.get(fname, "Chứng từ mẫu"),
+                        "description": SAMPLE_DESCRIPTIONS.get(fname, "Chứng từ mẫu"),
                     }
                 )
 
     return {
         "vessel_types": VESSEL_TYPES,
         "doc_types": DOC_TYPE_INFO,
+        "standard_doc_codes": STANDARD_PRE_ARRIVAL_CODES,
         "sample_files": samples,
         "gdrive": get_bridge_status(),
         "gdrive_status": get_bridge_status(),
@@ -685,6 +737,356 @@ def list_vessels(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "
         "total_files": sum(len(v.get("files", [])) for v in vessels),
     }
     return {"vessels": vessels, "stats": stats, "gdrive_status": get_bridge_status()}
+
+
+# ---------- STATIC BATCH ROUTES REGISTERED BEFORE /{vessel_id} ----------
+
+@app.post("/api/vessels/batch")
+def create_vessels_batch(
+    payload: VesselBatchCreateRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+):
+    if not payload.vessels:
+        raise HTTPException(status_code=400, detail="Danh sách tàu cần tạo không được để trống.")
+
+    created = []
+    for item in payload.vessels:
+        if not item.vessel_name or not item.vessel_name.strip():
+            continue
+        clean_eta = (item.eta or now_utc_iso()).strip()
+        v = create_vessel(
+            vessel_name=item.vessel_name,
+            eta=clean_eta,
+            vessel_type=item.vessel_type or "BULK_CARRIER",
+        )
+        created.append(v)
+        folder_meta = get_vessel_folder_meta_internal(v["id"])
+        background_tasks.add_task(bg_create_vessel_folder_and_sync, v["id"], folder_meta["folder_name"])
+
+    if not created:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập tên tàu hợp lệ.")
+
+    names_str = ", ".join([v["vessel_name"] for v in created])
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="CREATE_VESSEL",
+        details=f"Tạo {len(created)} lịch tàu: {names_str}",
+    )
+
+    return {
+        "message": f"Đã tạo {len(created)} lịch tàu.",
+        "created_vessels": created,
+    }
+
+
+@app.post("/api/vessels/batch-delete")
+def batch_delete_vessels(
+    payload: VesselBatchDeleteRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    """Xóa hàng loạt nhiều tàu đã tích chọn trên cả Web, ổ cứng và Google Drive."""
+    if not payload.vessel_ids:
+        raise HTTPException(status_code=400, detail="Chưa chọn tàu nào để xóa.")
+
+    deleted_names: List[str] = []
+    drive_folders: List[Dict[str, str]] = []
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    for vid in payload.vessel_ids:
+        v = get_vessel_detail(vid)
+        if not v:
+            continue
+        folder_meta = get_vessel_folder_meta_internal(vid)
+        abs_folder = get_vessel_storage_abs_path(vid)
+        if abs_folder and os.path.exists(abs_folder):
+            shutil.rmtree(abs_folder, ignore_errors=True)
+
+        cursor.execute("DELETE FROM uploaded_files WHERE vessel_id = ?", (vid,))
+        cursor.execute("DELETE FROM checklist_items WHERE vessel_id = ?", (vid,))
+        cursor.execute("DELETE FROM vessels WHERE id = ?", (vid,))
+        deleted_names.append(v["vessel_name"])
+        drive_folders.append(folder_meta)
+
+    conn.commit()
+    conn.close()
+
+    if deleted_names:
+        log_audit_event(
+            username=current_user["username"],
+            role=current_user["role"],
+            action="DELETE_FILE",
+            details=f"Xóa hàng loạt {len(deleted_names)} tàu: {', '.join(deleted_names[:10])}",
+        )
+        background_tasks.add_task(bg_batch_delete_vessel_folders_and_sync, drive_folders)
+
+    return {
+        "message": f"Đã xóa {len(deleted_names)} tàu đã chọn.",
+        "deleted_count": len(deleted_names),
+    }
+
+
+def _report_i18n(lang: str) -> Dict[str, str]:
+    is_en = (lang or "vi").lower() == "en"
+    return {
+        "title": "VESSEL PRE-ARRIVAL DOCUMENT CHECKLIST" if is_en else "PHIẾU KIỂM TRA HỒ SƠ TÀU CẬP CẢNG",
+        "batch_title": "MULTI-VESSEL PRE-ARRIVAL SUMMARY REPORT" if is_en else "BÁO CÁO TỔNG HỢP HỒ SƠ NHIỀU TÀU CẬP CẢNG",
+        "subtitle": "PORT-CALL PRE-ARRIVAL VERIFICATION REPORT · PORTCALL DOCS",
+        "vessel_name": "Vessel Name:" if is_en else "Tên tàu:",
+        "vessel_type": "Vessel Type:" if is_en else "Loại tàu:",
+        "eta": "ETA:" if is_en else "Giờ dự kiến đến (ETA):",
+        "overall_status": "Overall Status:" if is_en else "Trạng thái tổng thể:",
+        "progress": "Progress:" if is_en else "Tiến độ:",
+        "items_unit": "docs" if is_en else "hạng mục",
+        "inspector": "Inspector:" if is_en else "Người kiểm tra:",
+        "exported_at": "Exported:" if is_en else "Ngày xuất:",
+        "col_code": "DOC CODE" if is_en else "MÃ CHUẨN",
+        "col_name": "DOCUMENT TYPE" if is_en else "LOẠI CHỨNG TỪ",
+        "col_match": "VERIFICATION" if is_en else "ĐỐI CHIẾU",
+        "col_files": "SUBMITTED FILES" if is_en else "CHỨNG TỪ ĐÃ NỘP",
+        "col_uploader": "UPLOADED BY & TIME" if is_en else "NGƯỜI TẢI & THỜI GIAN",
+        "missing": "✕ Missing" if is_en else "✕ Chưa nộp",
+        "pending": "— Pending Confirm" if is_en else "— Chờ xác nhận",
+        "verified": "✓ Verified" if is_en else "✓ Đạt",
+        "supp_code": "SUPPLEMENTARY" if is_en else "HỒ SƠ BỔ SUNG",
+        "supp_name": "Supplementary Docs (Drive Subfolder)" if is_en else "Hồ sơ bổ sung (Ngoài checklist)",
+        "supp_saved": "✓ Supplementary Saved" if is_en else "✓ Đã lưu bổ sung",
+        "supp_none": "— Optional" if is_en else "— Tùy chọn",
+        "not_submitted": "Not submitted" if is_en else "Chưa nộp",
+        "status_green": "✓ Complete (10/10 Pre-Arrival Docs)" if is_en else "✓ Đạt (Đủ hồ sơ 100%)",
+        "status_orange": "— Incomplete (Missing / Pending Docs)" if is_en else "— Thiếu chứng từ (Đang bổ sung)",
+        "status_red": "✕ Action Needed (Missing / Vessel Mismatch)" if is_en else "✕ Cần xử lý (Chưa nộp / Cảnh báo sai tàu)",
+        "warnings_hdr": "CROSS-VALIDATION & STAGED ALERTS:" if is_en else "CẢNH BÁO KIỂM TRA CHÉO & CHỜ XÁC NHẬN:",
+        "sig_agent": "SHIPPING AGENT REPRESENTATIVE" if is_en else "ĐẠI DIỆN ĐẠI LÝ HÃNG TÀU",
+        "sig_ops": "DOCUMENTATION OFFICER" if is_en else "CHUYÊN VIÊN KIỂM TRA HỒ SƠ",
+        "sig_note": "(Signature & Full Name)" if is_en else "(Ký, ghi rõ họ tên)",
+    }
+
+
+def _item_match_text_i18n(item: Dict[str, Any], tr: Dict[str, str]) -> str:
+    m_state = item.get("match_state", "RED")
+    if m_state == "GREEN":
+        return tr["verified"]
+    if m_state == "ORANGE":
+        return tr["pending"]
+    return tr["missing"]
+
+
+def _overall_status_text(color: str, tr: Dict[str, str]) -> str:
+    if color == "GREEN":
+        return tr["status_green"]
+    if color == "ORANGE":
+        return tr["status_orange"]
+    return tr["status_red"]
+
+
+@app.get("/api/vessels/batch-export/xlsx")
+def batch_export_vessels_xlsx(
+    ids: str = Query(..., description="Comma-separated vessel IDs"),
+    lang: str = Query("vi"),
+    tz_offset: float = Query(7.0),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+):
+    id_list = [int(x.strip()) for x in ids.split(",") if x.strip().isdigit()]
+    vessels = [get_vessel_detail(vid) for vid in id_list]
+    vessels = [v for v in vessels if v]
+    if not vessels:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tàu hợp lệ để xuất báo cáo.")
+
+    is_en = (lang or "vi").lower() == "en"
+    tr = _report_i18n(lang)
+    tz_str = _tz_label(tz_offset)
+    now_str = _now_str_tz(tz_offset)
+
+    wb = Workbook()
+    ws_sum = wb.active
+    ws_sum.title = "Summary" if is_en else "Tong_Hop"
+
+    thin_border = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
+    header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+
+    ws_sum.merge_cells("A1:G1")
+    ws_sum["A1"] = tr["batch_title"]
+    ws_sum["A1"].font = XlFont(name="Arial", size=13, bold=True, color="0F172A")
+    ws_sum["A1"].alignment = Alignment(horizontal="center", vertical="center")
+
+    ws_sum["A2"] = f"{tr['exported_at']} {now_str} ({tz_str}) · {current_user['full_name']}"
+    ws_sum["A2"].font = XlFont(name="Arial", size=9.5, color="475569")
+
+    sum_headers = (
+        ["#", "Vessel Name", "Vessel Type", f"ETA ({tz_str})", "Progress", "Status", "Supplementary Docs"]
+        if is_en
+        else ["STT", "Tên tàu", "Loại tàu", f"ETA ({tz_str})", "Tiến độ", "Trạng thái", "Hồ sơ bổ sung"]
+    )
+    for c_idx, h in enumerate(sum_headers, start=1):
+        cell = ws_sum.cell(row=4, column=c_idx, value=h)
+        cell.font = XlFont(name="Arial", size=10, bold=True, color="0F172A")
+        cell.fill = header_fill
+        cell.border = thin_border
+
+    for idx, v in enumerate(vessels, start=1):
+        r = 4 + idx
+        vtype_txt = v.get("vessel_type_en_label") if is_en else v.get("vessel_type_label")
+        supp_cnt = v.get("supplementary_count", 0)
+        vals = [
+            idx,
+            v["vessel_name"],
+            vtype_txt,
+            format_timestamp_tz(v["eta"], tz_offset),
+            f"{v['completed_checklist_count']}/{v['total_checklist_count']}",
+            _overall_status_text(v["status_color"], tr),
+            f"{supp_cnt} file(s)" if supp_cnt > 0 else "0",
+        ]
+        st_hex = "10B981" if v["status_color"] == "GREEN" else ("F59E0B" if v["status_color"] == "ORANGE" else "EF4444")
+        for c_idx, val in enumerate(vals, start=1):
+            cell = ws_sum.cell(row=r, column=c_idx, value=val)
+            cell.border = thin_border
+            if c_idx == 6:
+                cell.font = XlFont(name="Arial", size=10, bold=True, color=st_hex)
+            elif c_idx == 7 and supp_cnt > 0:
+                cell.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
+            else:
+                cell.font = XlFont(name="Arial", size=10)
+
+    for i, w in enumerate([6, 22, 26, 20, 12, 34, 18], start=1):
+        ws_sum.column_dimensions[chr(64 + i)].width = w
+
+    # Chi tiết từng tàu trên từng Sheet
+    used_titles = {ws_sum.title}
+    for v in vessels:
+        base_title = sanitize_token(v["vessel_name"])[:25] or f"VESSEL_{v['id']}"
+        title = base_title
+        suffix = 2
+        while title in used_titles:
+            title = f"{base_title[:22]}_{suffix}"
+            suffix += 1
+        used_titles.add(title)
+        ws = wb.create_sheet(title=title)
+
+        ws.merge_cells("A1:E1")
+        ws["A1"] = f"{tr['title']} - {v['vessel_name']}"
+        ws["A1"].font = XlFont(name="Arial", size=12, bold=True, color="0F172A")
+
+        vtype_txt = v.get("vessel_type_en_label") if is_en else v.get("vessel_type_label")
+        ws["A3"] = tr["vessel_name"]
+        ws["B3"] = v["vessel_name"]
+        ws["C3"] = tr["vessel_type"]
+        ws["D3"] = vtype_txt
+        ws["A4"] = f"{tr['eta']} ({tz_str})"
+        ws["B4"] = format_timestamp_tz(v["eta"], tz_offset)
+        ws["C4"] = tr["overall_status"]
+        ws["D4"] = _overall_status_text(v["status_color"], tr)
+
+        d_headers = [tr["col_code"], tr["col_name"], tr["col_match"], tr["col_files"], f"{tr['col_uploader']} ({tz_str})"]
+        for c_idx, h in enumerate(d_headers, start=1):
+            c = ws.cell(row=6, column=c_idx, value=h)
+            c.font = XlFont(name="Arial", size=10, bold=True)
+            c.fill = header_fill
+            c.border = thin_border
+
+        rn = 7
+        for item in v.get("checklist", []):
+            files = item.get("files", [])
+            pending = item.get("pending_files", [])
+            all_row_files = files + pending
+            m_state = item.get("match_state", "RED")
+            m_text = _item_match_text_i18n(item, tr)
+            doc_title = item.get("doc_name_en") if is_en else item.get("doc_name")
+            c_hex = "10B981" if m_state == "GREEN" else ("F59E0B" if m_state == "ORANGE" else "EF4444")
+
+            ws.cell(row=rn, column=1, value=item["doc_type"]).font = XlFont(name="Arial", size=9.5, bold=True)
+            ws.cell(row=rn, column=2, value=doc_title)
+            c3 = ws.cell(row=rn, column=3, value=m_text)
+            c3.font = XlFont(name="Arial", size=9.5, bold=True, color=c_hex)
+            if all_row_files:
+                ws.cell(row=rn, column=4, value="\n".join(f["stored_filename"] for f in all_row_files))
+                ws.cell(
+                    row=rn,
+                    column=5,
+                    value="\n".join(
+                        f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                        for f in all_row_files
+                    ),
+                )
+            else:
+                ws.cell(row=rn, column=4, value=tr["not_submitted"])
+                ws.cell(row=rn, column=5, value="—")
+            for ci in range(1, 6):
+                cell = ws.cell(row=rn, column=ci)
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+            rn += 1
+
+        # Hàng Hồ sơ bổ sung cuối bảng (Sky-Blue #0284C7)
+        supp_files = v.get("supplementary_files", [])
+        ws.cell(row=rn, column=1, value=tr["supp_code"]).font = XlFont(name="Arial", size=9.5, bold=True, color="0284C7")
+        ws.cell(row=rn, column=2, value=tr["supp_name"]).font = XlFont(name="Arial", size=9.5, color="0284C7")
+        c3s = ws.cell(row=rn, column=3, value=tr["supp_saved"] if supp_files else tr["supp_none"])
+        c3s.font = XlFont(name="Arial", size=9.5, bold=True, color="0284C7")
+        ws.cell(row=rn, column=4, value="\n".join(f["stored_filename"] for f in supp_files) if supp_files else "—")
+        ws.cell(
+            row=rn,
+            column=5,
+            value="\n".join(
+                f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                for f in supp_files
+            )
+            if supp_files
+            else "—",
+        )
+        for ci in range(1, 6):
+            cell = ws.cell(row=rn, column=ci)
+            cell.border = thin_border
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+
+        for i, w in enumerate([22, 36, 20, 34, 28], start=1):
+            ws.column_dimensions[chr(64 + i)].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = f"Bao_Cao_Nhieu_Tau_{now_str[:10]}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/vessels/batch-export/pdf")
+def batch_export_vessels_pdf(
+    ids: str = Query(..., description="Comma-separated vessel IDs"),
+    lang: str = Query("vi"),
+    tz_offset: float = Query(7.0),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+):
+    id_list = [int(x.strip()) for x in ids.split(",") if x.strip().isdigit()]
+    vessels = [get_vessel_detail(vid) for vid in id_list]
+    vessels = [v for v in vessels if v]
+    if not vessels:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tàu hợp lệ để xuất báo cáo.")
+
+    doc = fitz.open()
+    for v in vessels:
+        _render_vessel_pdf_pages(doc, v, current_user, lang=lang, tz_offset=tz_offset)
+
+    pdf_bytes = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    filename = f"Bao_Cao_Nhieu_Tau_{_now_str_tz(tz_offset)[:10]}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/vessels/{vessel_id}")
@@ -736,7 +1138,7 @@ def edit_vessel_endpoint(
         new_folder_name,
     )
     return {
-        "message": f"Đã cập nhật thông tin tàu {updated['vessel_name']} (ETA: {updated['eta']}).",
+        "message": f"Đã cập nhật thông tin tàu {updated['vessel_name']}.",
         "vessel": updated,
     }
 
@@ -770,57 +1172,35 @@ def download_file_by_id(
 
 # ==================== EXPORT INSPECTION REPORT (PDF / DOCX / XLSX) ====================
 
-def _status_text_vn(color: str) -> str:
-    if color == "GREEN":
-        return "✓ Đạt (Đủ hồ sơ 100%)"
-    if color == "ORANGE":
-        return "— Thiếu chứng từ (Đang bổ sung)"
-    return "✕ Cần xử lý (Chưa nộp / Cảnh báo sai tàu)"
-
-
-def _item_status_vn(st: str) -> str:
-    if st == "COMPLETED":
-        return "Đã đủ"
-    if st == "INCOMPLETE":
-        return "Đang thiếu"
-    return "Chưa nộp"
-
-
-@app.get("/api/vessels/{vessel_id}/export/pdf")
-def export_vessel_checklist_pdf(
-    vessel_id: int,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
-):
-    """
-    Xuất Phiếu Kiểm Tra Hồ Sơ Tàu Cập Cảng ra PDF với Font Unicode Tiếng Việt nhúng trực tiếp
-    (không bao giờ lỗi dấu Tiếng Việt trên cả Windows lẫn Linux Render).
-    """
-    vessel = get_vessel_detail(vessel_id)
-    if not vessel:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
-
-    doc = fitz.open()
-    page = doc.new_page(width=595, height=842)
+def _render_vessel_pdf_pages(
+    doc: fitz.Document,
+    vessel: Dict[str, Any],
+    current_user: Dict[str, Any],
+    lang: str = "vi",
+    tz_offset: float = 7.0,
+) -> None:
+    is_en = (lang or "vi").lower() == "en"
+    tr = _report_i18n(lang)
+    tz_str = _tz_label(tz_offset)
+    now_str = _now_str_tz(tz_offset)
 
     font_paths = _resolve_vietnamese_fonts()
     f_reg = fitz.Font(fontfile=font_paths["regular"]) if font_paths["regular"] else fitz.Font("helv")
     f_bold = fitz.Font(fontfile=font_paths["bold"]) if font_paths["bold"] else f_reg
 
+    page = doc.new_page(width=595, height=842)
+
     def draw_icon(kind: str, x: float, y: float, color):
-        """Vẽ icon ✓, —, ✕ vector sắc nét trước nhãn đối chiếu."""
         if kind == "GREEN":
-            # Vector tick ✓
             page.draw_line(fitz.Point(x, y - 3.5), fitz.Point(x + 2.8, y - 0.5), color=color, width=1.4)
             page.draw_line(fitz.Point(x + 2.8, y - 0.5), fitz.Point(x + 7.5, y - 6.5), color=color, width=1.4)
         elif kind == "ORANGE":
-            # Vector dash —
             page.draw_line(fitz.Point(x, y - 3.5), fitz.Point(x + 7.0, y - 3.5), color=color, width=1.5)
         else:
-            # Vector cross ✕
             page.draw_line(fitz.Point(x, y - 6.5), fitz.Point(x + 6.5, y - 0.5), color=color, width=1.3)
             page.draw_line(fitz.Point(x + 6.5, y - 6.5), fitz.Point(x, y - 0.5), color=color, width=1.3)
 
-    def draw_txt(x: float, y: float, text: str, size: float = 9.5, color=(0.06, 0.09, 0.16), bold: bool = False):
+    def draw_txt(x: float, y: float, text: str, size: float = 9.0, color=(0.06, 0.09, 0.16), bold: bool = False):
         s = str(text or "")
         offset_x = 0.0
         if s.startswith("✓ "):
@@ -837,7 +1217,6 @@ def export_vessel_checklist_pdf(
             offset_x = 10.5
 
         chosen_font = f_bold if bold else f_reg
-        # Loại bỏ các ký tự không có glyph trong font để tránh ô vuông
         clean_chars = [ch if chosen_font.has_glyph(ord(ch)) > 0 else " " for ch in s]
         clean_s = "".join(clean_chars)
 
@@ -845,88 +1224,142 @@ def export_vessel_checklist_pdf(
         tw.append(fitz.Point(x + offset_x, y), clean_s, font=chosen_font, fontsize=size)
         tw.write_text(page, color=color)
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    def draw_table_header(curr_y: float) -> float:
+        page.draw_rect(fitz.Rect(36, curr_y, 559, curr_y + 22), color=(0.82, 0.85, 0.90), fill=(0.94, 0.96, 0.98), width=0.8)
+        draw_txt(40, curr_y + 15, tr["col_code"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
+        draw_txt(146, curr_y + 15, tr["col_name"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
+        draw_txt(304, curr_y + 15, tr["col_match"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
+        draw_txt(418, curr_y + 15, tr["col_files"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
+        return curr_y + 22
 
-    page.draw_rect(fitz.Rect(36, 32, 559, 92), color=(0.06, 0.09, 0.16), fill=(0.97, 0.98, 0.99), width=1)
-    draw_txt(48, 56, "PHIẾU KIỂM TRA HỒ SƠ TÀU CẬP CẢNG", size=13.5, color=(0.06, 0.09, 0.16), bold=True)
-    draw_txt(48, 76, "PORT-CALL DOCUMENT VERIFICATION REPORT · PORTCALL DOCS", size=8.5, color=(0.39, 0.45, 0.55))
+    page.draw_rect(fitz.Rect(36, 30, 559, 86), color=(0.06, 0.09, 0.16), fill=(0.97, 0.98, 0.99), width=1)
+    draw_txt(48, 53, tr["title"], size=13.0, color=(0.06, 0.09, 0.16), bold=True)
+    draw_txt(48, 72, tr["subtitle"], size=8.0, color=(0.39, 0.45, 0.55))
 
-    y = 115
-    draw_txt(40, y, f"Tên tàu: {vessel['vessel_name']}", size=10.5, bold=True)
-    draw_txt(310, y, f"Loại tàu: {vessel['vessel_type_label']}", size=10)
-    y += 20
-    draw_txt(40, y, f"Giờ dự kiến đến (ETA): {vessel['eta']}", size=9.5)
-    draw_txt(310, y, f"Tổng số B/L theo Manifest: {vessel.get('expected_bl_count', 0)} B/L", size=9.5)
-    y += 20
+    vtype_txt = vessel.get("vessel_type_en_label") if is_en else vessel.get("vessel_type_label")
+    eta_disp = format_timestamp_tz(vessel["eta"], tz_offset)
+
+    y = 108
+    draw_txt(40, y, f"{tr['vessel_name']} {vessel['vessel_name']}", size=10.0, bold=True)
+    draw_txt(300, y, f"{tr['vessel_type']} {vtype_txt}", size=9.5)
+    y += 18
+    draw_txt(40, y, f"{tr['eta']} {eta_disp} ({tz_str})", size=9.0)
+    draw_txt(300, y, f"{tr['progress']} {vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}", size=9.0)
+    y += 18
 
     st_color = (0.06, 0.72, 0.50) if vessel["status_color"] == "GREEN" else (
         (0.92, 0.55, 0.03) if vessel["status_color"] == "ORANGE" else (0.90, 0.22, 0.22)
     )
-    draw_txt(40, y, f"Trạng thái tổng thể: {_status_text_vn(vessel['status_color'])}", size=10, color=st_color, bold=True)
-    draw_txt(310, y, f"Tiến độ: {vessel['completed_checklist_count']}/{vessel['total_checklist_count']} hạng mục", size=9.5)
-    y += 20
+    draw_txt(40, y, f"{tr['overall_status']} {_overall_status_text(vessel['status_color'], tr)}", size=9.5, color=st_color, bold=True)
+    y += 18
     draw_txt(
         40,
         y,
-        f"Người kiểm tra: {current_user['full_name']} ({current_user['username']} · {current_user['role']})",
-        size=9,
+        f"{tr['inspector']} {current_user['full_name']} ({current_user['username']} · {current_user['role']})",
+        size=8.5,
         color=(0.28, 0.33, 0.41),
     )
-    draw_txt(380, y, f"Ngày xuất: {now_str}", size=9, color=(0.28, 0.33, 0.41))
+    draw_txt(370, y, f"{tr['exported_at']} {now_str} ({tz_str})", size=8.5, color=(0.28, 0.33, 0.41))
 
-    y += 24
-    page.draw_rect(fitz.Rect(36, y, 559, y + 24), color=(0.82, 0.85, 0.90), fill=(0.94, 0.96, 0.98), width=0.8)
-    draw_txt(42, y + 16, "MÃ CHUẨN", size=8.5, color=(0.15, 0.20, 0.28), bold=True)
-    draw_txt(136, y + 16, "LOẠI CHỨNG TỪ", size=8.5, color=(0.15, 0.20, 0.28), bold=True)
-    draw_txt(265, y + 16, "ĐỐI CHIẾU", size=8.5, color=(0.15, 0.20, 0.28), bold=True)
-    draw_txt(385, y + 16, "CHỨNG TỪ ĐÃ NỘP", size=8.5, color=(0.15, 0.20, 0.28), bold=True)
-    y += 24
+    y = draw_table_header(y + 16)
 
     for item in vessel.get("checklist", []):
         files = item.get("files", [])
-        row_h = max(28, 17 * max(1, len(files)) + 8)
+        pending = item.get("pending_files", [])
+        row_files = files + pending
+        row_h = max(26, 15 * max(1, len(row_files)) + 8)
+        if y + row_h > 785:
+            page = doc.new_page(width=595, height=842)
+            y = draw_table_header(36)
+
         page.draw_rect(fitz.Rect(36, y, 559, y + row_h), color=(0.88, 0.91, 0.94), fill=None, width=0.6)
 
         m_state = item.get("match_state", "RED")
-        m_label = item.get("match_label", "✕ Chưa nộp")
+        m_label = _item_match_text_i18n(item, tr)
         c_st = (0.06, 0.72, 0.50) if m_state == "GREEN" else (
             (0.92, 0.55, 0.03) if m_state == "ORANGE" else (0.90, 0.22, 0.22)
         )
+        doc_label = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
+        doc_disp = (doc_label[:29] + "…") if len(doc_label) > 30 else doc_label
 
-        draw_txt(42, y + 17, item["doc_type"], size=8.5, bold=True)
-        draw_txt(136, y + 17, item["doc_name"][:25], size=9)
-        draw_txt(265, y + 17, m_label, size=9, color=c_st, bold=True)
+        draw_txt(40, y + 16, item["doc_type"], size=7.6, bold=True)
+        draw_txt(146, y + 16, doc_disp, size=8.2)
+        draw_txt(304, y + 16, m_label, size=8.1, color=c_st, bold=True)
 
-        if not files:
-            draw_txt(385, y + 17, "Chưa nộp", size=8.5, color=(0.55, 0.6, 0.68))
+        if not row_files:
+            draw_txt(418, y + 16, tr["not_submitted"], size=8.0, color=(0.55, 0.6, 0.68))
         else:
-            fy = y + 16
-            for f in files:
-                draw_txt(385, fy, f"{f['stored_filename'][:29]} ({f.get('uploaded_by', 'ops')})", size=8)
-                fy += 15
+            fy = y + 15
+            for f in row_files:
+                prefix = "⚠ " if f.get("is_wrong_vessel") == 1 else ""
+                fname_disp = (f["stored_filename"][:23] + "…") if len(f["stored_filename"]) > 24 else f["stored_filename"]
+                draw_txt(418, fy, f"{prefix}{fname_disp}", size=7.5)
+                fy += 13
 
         y += row_h
 
-    wrong_files = vessel.get("wrong_vessel_files", [])
+    # Hàng cuối: Hồ sơ bổ sung (Màu xanh nước biển #0284C7)
+    supp_files = vessel.get("supplementary_files", [])
+    supp_h = max(26, 15 * max(1, len(supp_files)) + 8)
+    if y + supp_h > 785:
+        page = doc.new_page(width=595, height=842)
+        y = draw_table_header(36)
+
+    sky_blue = (0.01, 0.52, 0.78)  # #0284C7
+    page.draw_rect(fitz.Rect(36, y, 559, y + supp_h), color=(0.73, 0.90, 0.99), fill=(0.94, 0.98, 1.0), width=0.7)
+    supp_name_disp = (tr["supp_name"][:29] + "…") if len(tr["supp_name"]) > 30 else tr["supp_name"]
+    supp_status_txt = ("✓ Supp. Saved" if is_en else tr["supp_saved"]) if supp_files else tr["supp_none"]
+    draw_txt(40, y + 16, tr["supp_code"], size=7.6, color=sky_blue, bold=True)
+    draw_txt(146, y + 16, supp_name_disp, size=8.2, color=sky_blue, bold=True)
+    draw_txt(304, y + 16, supp_status_txt, size=8.1, color=sky_blue, bold=True)
+    if not supp_files:
+        draw_txt(418, y + 16, "—", size=8.0, color=sky_blue)
+    else:
+        fy = y + 15
+        for f in supp_files:
+            sf_disp = (f["stored_filename"][:24] + "…") if len(f["stored_filename"]) > 25 else f["stored_filename"]
+            draw_txt(418, fy, sf_disp, size=7.5, color=(0.06, 0.09, 0.16))
+            fy += 13
+    y += supp_h
+
     unclass_files = vessel.get("unclassified_files", [])
-    if wrong_files or unclass_files:
-        y += 18
-        draw_txt(40, y, "CẢNH BÁO KIỂM TRA CHÉO:", size=9.5, color=(0.90, 0.22, 0.22), bold=True)
-        y += 16
-        for wf in wrong_files:
-            draw_txt(46, y, f"✕ [SAI TÀU] {wf['original_filename']}: {wf['error_message']}", size=8.5, color=(0.90, 0.22, 0.22))
-            y += 15
+    if unclass_files:
+        if y + 40 > 785:
+            page = doc.new_page(width=595, height=842)
+            y = 40
+        y += 14
+        draw_txt(40, y, tr["warnings_hdr"], size=8.8, color=(0.92, 0.55, 0.03), bold=True)
+        y += 14
         for uf in unclass_files:
-            draw_txt(46, y, f"— [CHƯA PHÂN LOẠI] {uf['original_filename']}: Chờ chọn loại chứng từ", size=8.5, color=(0.92, 0.55, 0.03))
-            y += 15
+            draw_txt(46, y, f"— {uf['original_filename']}: {uf['error_message']}", size=8.0, color=(0.92, 0.55, 0.03))
+            y += 13
 
-    sig_y = min(740, max(y + 45, 650))
-    draw_txt(65, sig_y, "ĐẠI DIỆN ĐẠI LÝ HÃNG TÀU", size=9.5, bold=True)
-    draw_txt(65, sig_y + 15, "(Ký, ghi rõ họ tên)", size=8.5, color=(0.45, 0.5, 0.58))
+    if y + 90 > 805:
+        page = doc.new_page(width=595, height=842)
+        y = 50
+    sig_y = min(740, max(y + 30, 650))
+    draw_txt(65, sig_y, tr["sig_agent"], size=9.0, bold=True)
+    draw_txt(65, sig_y + 14, tr["sig_note"], size=8.0, color=(0.45, 0.5, 0.58))
 
-    draw_txt(360, sig_y, "CHUYÊN VIÊN KIỂM TRA HỒ SƠ", size=9.5, bold=True)
-    draw_txt(360, sig_y + 15, "(Ký, ghi rõ họ tên)", size=8.5, color=(0.45, 0.5, 0.58))
-    draw_txt(360, sig_y + 62, current_user["full_name"], size=9.5, bold=True)
+    draw_txt(360, sig_y, tr["sig_ops"], size=9.0, bold=True)
+    draw_txt(360, sig_y + 14, tr["sig_note"], size=8.0, color=(0.45, 0.5, 0.58))
+    draw_txt(360, sig_y + 56, current_user["full_name"], size=9.0, bold=True)
+
+
+@app.get("/api/vessels/{vessel_id}/export/pdf")
+def export_vessel_checklist_pdf(
+    vessel_id: int,
+    lang: str = Query("vi"),
+    tz_offset: float = Query(7.0),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+):
+    """Xuất Phiếu Kiểm Tra Hồ Sơ Tàu Cập Cảng ra PDF (đa ngôn ngữ VI/EN & múi giờ)."""
+    vessel = get_vessel_detail(vessel_id)
+    if not vessel:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
+
+    doc = fitz.open()
+    _render_vessel_pdf_pages(doc, vessel, current_user, lang=lang, tz_offset=tz_offset)
 
     pdf_bytes = doc.tobytes(garbage=3, deflate=True)
     doc.close()
@@ -943,47 +1376,56 @@ def export_vessel_checklist_pdf(
 @app.get("/api/vessels/{vessel_id}/export/docx")
 def export_vessel_checklist_docx(
     vessel_id: int,
+    lang: str = Query("vi"),
+    tz_offset: float = Query(7.0),
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
 ):
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
+    is_en = (lang or "vi").lower() == "en"
+    tr = _report_i18n(lang)
+    tz_str = _tz_label(tz_offset)
+    now_str = _now_str_tz(tz_offset)
+
     doc = docx.Document()
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r_title = title_p.add_run("PHIẾU KIỂM TRA HỒ SƠ TÀU CẬP CẢNG\n")
+    r_title = title_p.add_run(f"{tr['title']}\n")
     r_title.bold = True
     r_title.font.size = Pt(15)
-    r_sub = title_p.add_run("PORT-CALL DOCUMENT VERIFICATION REPORT")
+    r_sub = title_p.add_run(tr["subtitle"])
     r_sub.font.size = Pt(9.5)
     r_sub.font.color.rgb = RGBColor(100, 116, 139)
 
+    vtype_txt = vessel.get("vessel_type_en_label") if is_en else vessel.get("vessel_type_label")
+    eta_disp = format_timestamp_tz(vessel["eta"], tz_offset)
+
     info_p = doc.add_paragraph()
-    info_p.add_run("Tên tàu: ").bold = True
+    info_p.add_run(f"{tr['vessel_name']} ").bold = True
     info_p.add_run(f"{vessel['vessel_name']}\t\t")
-    info_p.add_run("Loại tàu: ").bold = True
-    info_p.add_run(f"{vessel['vessel_type_label']}\n")
+    info_p.add_run(f"{tr['vessel_type']} ").bold = True
+    info_p.add_run(f"{vtype_txt}\n")
 
-    info_p.add_run("Giờ dự kiến cập cảng (ETA): ").bold = True
-    info_p.add_run(f"{vessel['eta']}\t\t")
-    info_p.add_run("Tổng B/L theo Manifest: ").bold = True
-    info_p.add_run(f"{vessel.get('expected_bl_count', 0)} B/L\n")
+    info_p.add_run(f"{tr['eta']} ").bold = True
+    info_p.add_run(f"{eta_disp} ({tz_str})\t\t")
+    info_p.add_run(f"{tr['progress']} ").bold = True
+    info_p.add_run(f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}\n")
 
-    info_p.add_run("Trạng thái tổng thể: ").bold = True
-    info_p.add_run(f"{_status_text_vn(vessel['status_color'])} ({vessel['completed_checklist_count']}/{vessel['total_checklist_count']} hạng mục)\n")
+    info_p.add_run(f"{tr['overall_status']} ").bold = True
+    info_p.add_run(f"{_overall_status_text(vessel['status_color'], tr)}\n")
 
-    info_p.add_run("Người kiểm tra: ").bold = True
+    info_p.add_run(f"{tr['inspector']} ").bold = True
     info_p.add_run(f"{current_user['full_name']} ({current_user['username']} - {current_user['role']})\t\t")
-    info_p.add_run("Thời gian xuất: ").bold = True
-    info_p.add_run(now_str)
+    info_p.add_run(f"{tr['exported_at']} ").bold = True
+    info_p.add_run(f"{now_str} ({tz_str})")
 
     table = doc.add_table(rows=1, cols=4)
     table.style = "Table Grid"
     hdr = table.rows[0].cells
-    headers_text = ["Mã chuẩn", "Loại chứng từ", "Đối chiếu", "Chứng từ đã nộp & Người tải lên"]
+    headers_text = [tr["col_code"], tr["col_name"], tr["col_match"], f"{tr['col_files']} ({tz_str})"]
     for idx, h_txt in enumerate(headers_text):
         hdr[idx].text = h_txt
         for run in hdr[idx].paragraphs[0].runs:
@@ -992,9 +1434,9 @@ def export_vessel_checklist_docx(
     for item in vessel.get("checklist", []):
         row_cells = table.add_row().cells
         row_cells[0].text = item["doc_type"]
-        row_cells[1].text = item["doc_name"]
+        row_cells[1].text = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
 
-        m_label = item.get("match_label", "✕ Chưa nộp")
+        m_label = _item_match_text_i18n(item, tr)
         m_state = item.get("match_state", "RED")
         r_m = row_cells[2].paragraphs[0].add_run(m_label)
         r_m.bold = True
@@ -1005,39 +1447,55 @@ def export_vessel_checklist_docx(
         else:
             r_m.font.color.rgb = RGBColor(239, 68, 68)
 
-        files = item.get("files", [])
-        if not files:
-            row_cells[3].text = "— Chưa nộp"
+        row_files = item.get("files", []) + item.get("pending_files", [])
+        if not row_files:
+            row_cells[3].text = tr["not_submitted"]
         else:
             file_lines = [
-                f"{f['stored_filename']} (gốc: {f['original_filename']} · {f.get('uploaded_by', 'ops')} · {f.get('uploaded_at', '')})"
-                for f in files
+                f"{f['stored_filename']} ({f['original_filename']} · {f.get('uploaded_by', 'ops')} · {format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                for f in row_files
             ]
             row_cells[3].text = "\n".join(file_lines)
 
-    wrong_files = vessel.get("wrong_vessel_files", [])
+    # Dòng Hồ sơ bổ sung cuối bảng (#0284C7)
+    supp_files = vessel.get("supplementary_files", [])
+    s_cells = table.add_row().cells
+    rs0 = s_cells[0].paragraphs[0].add_run(tr["supp_code"])
+    rs0.bold = True
+    rs0.font.color.rgb = RGBColor(2, 132, 199)
+    rs1 = s_cells[1].paragraphs[0].add_run(tr["supp_name"])
+    rs1.font.color.rgb = RGBColor(2, 132, 199)
+    rs2 = s_cells[2].paragraphs[0].add_run(tr["supp_saved"] if supp_files else tr["supp_none"])
+    rs2.bold = True
+    rs2.font.color.rgb = RGBColor(2, 132, 199)
+    if supp_files:
+        s_cells[3].text = "\n".join(
+            f"{f['stored_filename']} ({f.get('uploaded_by', 'ops')} · {format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+            for f in supp_files
+        )
+    else:
+        s_cells[3].text = "—"
+
     unclass_files = vessel.get("unclassified_files", [])
-    if wrong_files or unclass_files:
+    if unclass_files:
         wp = doc.add_paragraph()
-        w_run = wp.add_run("\nCẢNH BÁO LỖI HỒ SƠ:\n")
+        w_run = wp.add_run(f"\n{tr['warnings_hdr']}\n")
         w_run.bold = True
-        w_run.font.color.rgb = RGBColor(220, 38, 38)
-        for wf in wrong_files:
-            wp.add_run(f"• [SAI TÀU] {wf['original_filename']}: {wf['error_message']}\n")
+        w_run.font.color.rgb = RGBColor(245, 158, 11)
         for uf in unclass_files:
-            wp.add_run(f"• [CHƯA PHÂN LOẠI] {uf['original_filename']}: Chưa nhận diện được loại chứng từ.\n")
+            wp.add_run(f"• {uf['original_filename']}: {uf['error_message']}\n")
 
     sig_table = doc.add_table(rows=1, cols=2)
-    s_cells = sig_table.rows[0].cells
-    p_left = s_cells[0].paragraphs[0]
+    s_cells_sig = sig_table.rows[0].cells
+    p_left = s_cells_sig[0].paragraphs[0]
     p_left.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_left.add_run("\nĐẠI DIỆN ĐẠI LÝ HÃNG TÀU\n").bold = True
-    p_left.add_run("(Ký, ghi rõ họ tên)\n\n\n")
+    p_left.add_run(f"\n{tr['sig_agent']}\n").bold = True
+    p_left.add_run(f"{tr['sig_note']}\n\n\n")
 
-    p_right = s_cells[1].paragraphs[0]
+    p_right = s_cells_sig[1].paragraphs[0]
     p_right.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p_right.add_run("\nCHUYÊN VIÊN KIỂM TRA HỒ SƠ\n").bold = True
-    p_right.add_run("(Ký, ghi rõ họ tên)\n\n\n")
+    p_right.add_run(f"\n{tr['sig_ops']}\n").bold = True
+    p_right.add_run(f"{tr['sig_note']}\n\n\n")
     p_right.add_run(current_user["full_name"]).bold = True
 
     buf = io.BytesIO()
@@ -1056,18 +1514,24 @@ def export_vessel_checklist_docx(
 @app.get("/api/vessels/{vessel_id}/export/xlsx")
 def export_vessel_checklist_xlsx(
     vessel_id: int,
+    lang: str = Query("vi"),
+    tz_offset: float = Query(7.0),
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
 ):
-    """Xuất Phiếu Kiểm Tra Hồ Sơ Tàu Cập Cảng ra bảng Excel (.xlsx) bằng openpyxl."""
+    """Xuất Phiếu Kiểm Tra Hồ Sơ Tàu Cập Cảng ra bảng Excel (.xlsx)."""
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
+    is_en = (lang or "vi").lower() == "en"
+    tr = _report_i18n(lang)
+    tz_str = _tz_label(tz_offset)
+    now_str = _now_str_tz(tz_offset)
+
     wb = Workbook()
     ws = wb.active
-    ws.title = "Phieu_Kiem_Tra"
+    ws.title = "Checklist" if is_en else "Phieu_Kiem_Tra"
 
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     thin_border = Border(
         left=Side(style="thin", color="CBD5E1"),
         right=Side(style="thin", color="CBD5E1"),
@@ -1076,32 +1540,34 @@ def export_vessel_checklist_xlsx(
     )
 
     ws.merge_cells("A1:E1")
-    ws["A1"] = "PHIẾU KIỂM TRA HỒ SƠ TÀU CẬP CẢNG (PORTCALL DOCS)"
+    ws["A1"] = tr["title"]
     ws["A1"].font = XlFont(name="Arial", size=14, bold=True, color="0F172A")
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
 
-    ws["A3"] = "Tên tàu:"
+    vtype_txt = vessel.get("vessel_type_en_label") if is_en else vessel.get("vessel_type_label")
+
+    ws["A3"] = tr["vessel_name"]
     ws["A3"].font = XlFont(bold=True)
     ws["B3"] = vessel["vessel_name"]
-    ws["C3"] = "Loại tàu:"
+    ws["C3"] = tr["vessel_type"]
     ws["C3"].font = XlFont(bold=True)
-    ws["D3"] = vessel["vessel_type_label"]
+    ws["D3"] = vtype_txt
 
-    ws["A4"] = "Giờ cập cảng (ETA):"
+    ws["A4"] = f"{tr['eta']} ({tz_str})"
     ws["A4"].font = XlFont(bold=True)
-    ws["B4"] = vessel["eta"]
-    ws["C4"] = "Tổng B/L theo Manifest:"
+    ws["B4"] = format_timestamp_tz(vessel["eta"], tz_offset)
+    ws["C4"] = tr["progress"]
     ws["C4"].font = XlFont(bold=True)
-    ws["D4"] = f"{vessel.get('expected_bl_count', 0)} B/L"
+    ws["D4"] = f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}"
 
-    ws["A5"] = "Trạng thái tổng thể:"
+    ws["A5"] = tr["overall_status"]
     ws["A5"].font = XlFont(bold=True)
-    ws["B5"] = _status_text_vn(vessel["status_color"])
-    ws["C5"] = "Người kiểm tra:"
+    ws["B5"] = _overall_status_text(vessel["status_color"], tr)
+    ws["C5"] = tr["inspector"]
     ws["C5"].font = XlFont(bold=True)
-    ws["D5"] = f"{current_user['full_name']} ({current_user['username']}) - {now_str}"
+    ws["D5"] = f"{current_user['full_name']} ({current_user['username']}) - {now_str} ({tz_str})"
 
-    headers = ["Mã chuẩn", "Loại chứng từ", "Đối chiếu", "Chứng từ đã nộp", "Người tải lên & Thời gian"]
+    headers = [tr["col_code"], tr["col_name"], tr["col_match"], tr["col_files"], f"{tr['col_uploader']} ({tz_str})"]
     header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
     for col_idx, h_text in enumerate(headers, start=1):
         cell = ws.cell(row=7, column=col_idx, value=h_text)
@@ -1112,23 +1578,27 @@ def export_vessel_checklist_xlsx(
 
     row_num = 8
     for item in vessel.get("checklist", []):
-        files = item.get("files", [])
+        row_files = item.get("files", []) + item.get("pending_files", [])
         m_state = item.get("match_state", "RED")
-        m_label = item.get("match_label", "✕ Chưa nộp")
+        m_label = _item_match_text_i18n(item, tr)
+        doc_title = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
 
         c1 = ws.cell(row=row_num, column=1, value=item["doc_type"])
-        c2 = ws.cell(row=row_num, column=2, value=item["doc_name"])
+        c2 = ws.cell(row=row_num, column=2, value=doc_title)
         c3 = ws.cell(row=row_num, column=3, value=m_label)
 
-        if files:
-            c4 = ws.cell(row=row_num, column=4, value="\n".join(f["stored_filename"] for f in files))
+        if row_files:
+            c4 = ws.cell(row=row_num, column=4, value="\n".join(f["stored_filename"] for f in row_files))
             c5 = ws.cell(
                 row=row_num,
                 column=5,
-                value="\n".join(f"{f.get('uploaded_by', 'ops')} ({f.get('uploaded_at', '')})" for f in files),
+                value="\n".join(
+                    f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                    for f in row_files
+                ),
             )
         else:
-            c4 = ws.cell(row=row_num, column=4, value="— Chưa nộp")
+            c4 = ws.cell(row=row_num, column=4, value=tr["not_submitted"])
             c5 = ws.cell(row=row_num, column=5, value="—")
 
         color_hex = "10B981" if m_state == "GREEN" else ("F59E0B" if m_state == "ORANGE" else "EF4444")
@@ -1141,7 +1611,35 @@ def export_vessel_checklist_xlsx(
 
         row_num += 1
 
-    col_widths = [18, 28, 24, 38, 30]
+    # Dòng cuối: Hồ sơ bổ sung (#0284C7)
+    supp_files = vessel.get("supplementary_files", [])
+    supp_fill = PatternFill(start_color="F0F9FF", end_color="F0F9FF", fill_type="solid")
+    cs1 = ws.cell(row=row_num, column=1, value=tr["supp_code"])
+    cs2 = ws.cell(row=row_num, column=2, value=tr["supp_name"])
+    cs3 = ws.cell(row=row_num, column=3, value=tr["supp_saved"] if supp_files else tr["supp_none"])
+    if supp_files:
+        cs4 = ws.cell(row=row_num, column=4, value="\n".join(f["stored_filename"] for f in supp_files))
+        cs5 = ws.cell(
+            row=row_num,
+            column=5,
+            value="\n".join(
+                f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                for f in supp_files
+            ),
+        )
+    else:
+        cs4 = ws.cell(row=row_num, column=4, value="—")
+        cs5 = ws.cell(row=row_num, column=5, value="—")
+
+    cs1.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
+    cs2.font = XlFont(name="Arial", size=10, color="0284C7")
+    cs3.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
+    for c in (cs1, cs2, cs3, cs4, cs5):
+        c.fill = supp_fill
+        c.border = thin_border
+        c.alignment = Alignment(vertical="top", wrap_text=True)
+
+    col_widths = [22, 38, 22, 38, 30]
     for i, w in enumerate(col_widths, start=1):
         ws.column_dimensions[chr(64 + i)].width = w
 
@@ -1158,47 +1656,7 @@ def export_vessel_checklist_xlsx(
     )
 
 
-# ==================== VESSEL MUTATION ENDPOINTS & 2-WAY GDRIVE SYNC ====================
-
-@app.post("/api/vessels/batch")
-def create_vessels_batch(
-    payload: VesselBatchCreateRequest,
-    background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
-):
-    if not payload.vessels:
-        raise HTTPException(status_code=400, detail="Danh sách tàu cần tạo không được để trống.")
-
-    created = []
-    for item in payload.vessels:
-        if not item.vessel_name or not item.vessel_name.strip():
-            continue
-        clean_eta = (item.eta or datetime.now().strftime("%Y-%m-%d %H:%M")).replace("T", " ")
-        v = create_vessel(
-            vessel_name=item.vessel_name,
-            eta=clean_eta,
-            vessel_type=item.vessel_type or "CONTAINER_INTL",
-        )
-        created.append(v)
-        folder_meta = get_vessel_folder_meta_internal(v["id"])
-        background_tasks.add_task(bg_create_vessel_folder_and_sync, v["id"], folder_meta["folder_name"])
-
-    if not created:
-        raise HTTPException(status_code=400, detail="Vui lòng nhập tên tàu hợp lệ.")
-
-    names_str = ", ".join([v["vessel_name"] for v in created])
-    log_audit_event(
-        username=current_user["username"],
-        role=current_user["role"],
-        action="CREATE_VESSEL",
-        details=f"Tạo {len(created)} lịch tàu: {names_str}",
-    )
-
-    return {
-        "message": f"Đã tạo {len(created)} lịch tàu.",
-        "created_vessels": created,
-    }
-
+# ==================== SINGLE VESSEL MUTATION ENDPOINTS ====================
 
 @app.delete("/api/vessels/{vessel_id}")
 def delete_vessel(
@@ -1258,6 +1716,8 @@ def clear_vessel_files(
                     os.remove(fpath)
                 except Exception:
                     pass
+            elif os.path.isdir(fpath):
+                shutil.rmtree(fpath, ignore_errors=True)
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -1294,14 +1754,84 @@ def verify_checklist_item_manual(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
 ):
-    """Cho phép User chủ động bấm '✓ Xác nhận Đạt' (Manual Override) trên dòng Checklist."""
+    """
+    Xác nhận Đạt cho dòng Checklist khi đang có file chờ xác nhận (sai tên tàu).
+    Không cho phép xác nhận Đạt khi dòng chứng từ hoàn toàn chưa có file nào được nộp!
+    """
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
     target_type = doc_type.strip().upper()
+    if target_type not in STANDARD_PRE_ARRIVAL_CODES:
+        raise HTTPException(status_code=400, detail="Mã chứng từ checklist không hợp lệ.")
+
+    folder_meta = get_vessel_folder_meta_internal(vessel_id)
+    abs_vessel_folder = get_vessel_storage_abs_path(vessel_id)
+
     conn = get_connection()
     cursor = conn.cursor()
+    cursor.execute(
+        "SELECT * FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? ORDER BY id ASC",
+        (vessel_id, target_type),
+    )
+    row_files = [dict(r) for r in cursor.fetchall()]
+
+    if not row_files:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Chưa có chứng từ nào được nộp cho hạng mục này.")
+
+    pending_files = [rf for rf in row_files if rf["is_wrong_vessel"] == 1]
+
+    for pf in pending_files:
+        old_abs = os.path.join(abs_vessel_folder, os.path.basename(pf["stored_filename"]))
+        ext = (pf["file_ext"] or ".pdf").lower()
+        cursor.execute(
+            """
+            SELECT COUNT(*) AS cnt FROM uploaded_files
+            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
+            """,
+            (vessel_id, target_type, ext, pf["id"]),
+        )
+        seq_num = (cursor.fetchone()["cnt"] or 0) + 1
+        new_stored = build_standardized_filename(target_type, vessel["vessel_name"], seq_num, ext)
+        new_abs = os.path.join(abs_vessel_folder, new_stored)
+        while os.path.exists(new_abs) and os.path.abspath(new_abs) != os.path.abspath(old_abs):
+            seq_num += 1
+            new_stored = build_standardized_filename(target_type, vessel["vessel_name"], seq_num, ext)
+            new_abs = os.path.join(abs_vessel_folder, new_stored)
+
+        if os.path.exists(old_abs) and os.path.abspath(old_abs) != os.path.abspath(new_abs):
+            shutil.move(old_abs, new_abs)
+
+        cursor.execute(
+            """
+            UPDATE uploaded_files
+            SET stored_filename = ?, file_path = ?, is_wrong_vessel = 0,
+                error_code = '', error_message = '', detected_method = 'MANUAL_CONFIRMED',
+                sync_status = ?
+            WHERE id = ?
+            """,
+            (
+                new_stored,
+                new_stored,
+                "PENDING_SYNC" if (not pf.get("gdrive_file_id") and is_bridge_enabled()) else pf.get("sync_status", "LOCAL"),
+                pf["id"],
+            ),
+        )
+        background_tasks.add_task(
+            bg_rename_doc_and_sync,
+            pf["id"],
+            vessel_id,
+            pf.get("gdrive_file_id", ""),
+            new_stored,
+            folder_meta["folder_name"],
+            new_abs,
+            _mime_for_ext(ext),
+            False,
+            "",
+        )
+
     cursor.execute(
         "UPDATE checklist_items SET is_manual_verified = ? WHERE vessel_id = ? AND doc_type = ?",
         (1 if payload.verified else 0, vessel_id, target_type),
@@ -1313,14 +1843,14 @@ def verify_checklist_item_manual(
         username=current_user["username"],
         role=current_user["role"],
         action="UPLOAD_FILE",
-        details=f"Tàu {vessel['vessel_name']}: {'Xác nhận Đạt (✓)' if payload.verified else 'Hủy xác nhận thủ công'} hạng mục {target_type}",
+        details=f"Tàu {vessel['vessel_name']}: Xác nhận Đạt (✓) hạng mục {target_type} ({len(pending_files)} file chờ duyệt)",
     )
 
     updated_vessel = recalculate_vessel_status(vessel_id)
     background_tasks.add_task(sync_db_to_gdrive)
 
     return {
-        "message": f"Đã {'xác nhận ✓ Đạt' if payload.verified else 'chuyển về đối chiếu tự động'} cho hạng mục {target_type}.",
+        "message": f"Đã xác nhận ✓ Đạt cho hạng mục {target_type}.",
         "vessel": updated_vessel,
     }
 
@@ -1349,7 +1879,7 @@ async def upload_files_to_vessel(
         content = await upload_file.read()
         clean_orig_name = validate_file_security(upload_file.filename or "document.pdf", content)
 
-        temp_name = f"__tmp_{datetime.now().strftime('%H%M%S%f')}_{clean_orig_name}"
+        temp_name = f"__tmp_{datetime.now(timezone.utc).strftime('%H%M%S%f')}_{clean_orig_name}"
         temp_path = os.path.join(abs_vessel_folder, temp_name)
 
         with open(temp_path, "wb") as f_out:
@@ -1389,7 +1919,6 @@ async def upload_files_to_vessel(
             ),
         )
 
-        # CHẶN LƯU FILE LỖI LÊN DRIVE: Chỉ đẩy lên Drive khi file KHÔNG bị cảnh báo WRONG_VESSEL / UNCLASSIFIED
         if not res["is_warning"]:
             background_tasks.add_task(
                 bg_upload_doc_and_sync,
@@ -1399,6 +1928,7 @@ async def upload_files_to_vessel(
                 res["abs_path"],
                 res["stored_filename"],
                 _mime_for_ext(res["ext"]),
+                res.get("sub_folder", ""),
             )
         else:
             background_tasks.add_task(sync_db_to_gdrive)
@@ -1433,19 +1963,23 @@ def simulate_sample_upload(
 
     for fname in payload.filenames:
         if fname == "__UNCLASSIFIED_DEMO__":
-            orig_name = "scan_anh_mo_009.pdf"
-            temp_path = os.path.join(abs_vessel_folder, f"__tmp_{datetime.now().strftime('%H%M%S%f')}_{orig_name}")
-            create_pdf_file(
-                temp_path,
-                title="SCANNED DOCUMENT - PAGE 01",
-                subtitle="Optical Scan Image - Low Contrast Maritime Attachment",
-                lines=[
-                    f"Vessel Name: {vessel['vessel_name']}",
-                    "Reference ID: DOC-2026-99812",
-                    "===",
-                    "This scanned page contains no standard classification anchor keywords.",
-                ],
-            )
+            orig_name = "phu_luc_hop_dong_bo_sung.pdf"
+            sample_p = os.path.join(SAMPLE_DIR, orig_name)
+            temp_path = os.path.join(abs_vessel_folder, f"__tmp_{datetime.now(timezone.utc).strftime('%H%M%S%f')}_{orig_name}")
+            if os.path.exists(sample_p):
+                shutil.copyfile(sample_p, temp_path)
+            else:
+                create_pdf_file(
+                    temp_path,
+                    title="DRAFT SURVEY REPORT & CONTRACT ADDENDUM",
+                    subtitle="Tài liệu ngoài danh mục 10 chứng từ Pre-Arrival",
+                    lines=[
+                        f"Vessel Name: {vessel['vessel_name']}",
+                        "Reference ID: ADDENDUM-2026-HP-88",
+                        "===",
+                        "Independent attachment outside the standard 10 Pre-Arrival checklist.",
+                    ],
+                )
             res = _process_and_store_single_file(
                 vessel=vessel,
                 temp_file_path=temp_path,
@@ -1458,9 +1992,8 @@ def simulate_sample_upload(
                 username=current_user["username"],
                 role=current_user["role"],
                 action="UPLOAD_FILE",
-                details=f"Tàu {vessel['vessel_name']}: Nạp file mẫu '{orig_name}' (Chờ xác nhận, chưa lưu Drive)",
+                details=f"Tàu {vessel['vessel_name']}: Nạp file mẫu ngoài checklist '{orig_name}'",
             )
-            # Không lưu file UNCLASSIFIED lên Drive cho tới khi User xác nhận
             background_tasks.add_task(sync_db_to_gdrive)
             continue
 
@@ -1473,7 +2006,7 @@ def simulate_sample_upload(
             content = f_in.read()
         validate_file_security(clean_fname, content)
 
-        temp_path = os.path.join(abs_vessel_folder, f"__tmp_{datetime.now().strftime('%H%M%S%f')}_{clean_fname}")
+        temp_path = os.path.join(abs_vessel_folder, f"__tmp_{datetime.now(timezone.utc).strftime('%H%M%S%f')}_{clean_fname}")
         with open(temp_path, "wb") as f_out:
             f_out.write(content)
 
@@ -1507,7 +2040,6 @@ def simulate_sample_upload(
                 + (" [TẠM GIỮ CHỜ XÁC NHẬN - KHÔNG LƯU DRIVE]" if res["is_warning"] else "")
             ),
         )
-        # Chỉ đẩy lên Google Drive khi file hợp lệ (không bị WRONG_VESSEL / UNCLASSIFIED)
         if not res["is_warning"]:
             background_tasks.add_task(
                 bg_upload_doc_and_sync,
@@ -1517,6 +2049,7 @@ def simulate_sample_upload(
                 res["abs_path"],
                 res["stored_filename"],
                 _mime_for_ext(res["ext"]),
+                res.get("sub_folder", ""),
             )
         else:
             background_tasks.add_task(sync_db_to_gdrive)
@@ -1538,9 +2071,11 @@ def manual_classify_and_confirm_file(
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
 ):
     """
-    Xác nhận chứng từ là đúng (Override lỗi WRONG_VESSEL hoặc phân loại UNCLASSIFIED),
-    đổi tên chuẩn [{LOAI_GIAY_TO}]_{Ten_Tau}.{ext}, hỗ trợ ghi đè file cũ cùng định dạng,
-    và đẩy lên Google Drive!
+    Xác nhận chứng từ:
+    - Nếu chọn 1 trong 10 chứng từ Pre-Arrival chuẩn: đổi tên [{MA_CHUAN}]_{Ten_Tau}.{ext} và đẩy lên thư mục tàu trên Drive.
+    - Nếu chọn SUPPLEMENTARY ('Hồ sơ bổ sung'):
+      * Tạo thư mục con 'Hồ sơ bổ sung' bên trong thư mục tàu (local & Google Drive).
+      * GIỮ NGUYÊN TÊN FILE GỐC (không đổi tên file) và đẩy lên Google Drive!
     """
     new_doc_type = payload.doc_type.strip().upper()
     if new_doc_type not in DOC_TYPE_INFO or new_doc_type == "UNCLASSIFIED":
@@ -1558,63 +2093,116 @@ def manual_classify_and_confirm_file(
 
     conn = get_connection()
     cursor = conn.cursor()
-
-    # Kiểm tra các file hợp lệ khác cùng (vessel_id, new_doc_type, ext)
-    cursor.execute(
-        """
-        SELECT id, stored_filename, gdrive_file_id
-        FROM uploaded_files
-        WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
-        ORDER BY id ASC
-        """,
-        (vessel_id, new_doc_type, ext, file_id),
-    )
-    existing_same_ext = [dict(r) for r in cursor.fetchall()]
-
     deleted_drive_items: List[Dict[str, str]] = []
-    if existing_same_ext and payload.replace_existing:
-        for old_f in existing_same_ext:
-            old_p = os.path.join(abs_vessel_folder, os.path.basename(old_f["stored_filename"]))
-            if os.path.exists(old_p) and os.path.abspath(old_p) != os.path.abspath(old_abs_path):
-                try:
-                    os.remove(old_p)
-                except Exception:
-                    pass
-            cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (old_f["id"],))
-            deleted_drive_items.append(
-                {
-                    "gdrive_file_id": old_f.get("gdrive_file_id") or "",
-                    "vessel_folder_name": folder_meta["folder_name"],
-                    "stored_filename": old_f["stored_filename"],
-                }
-            )
-        seq_num = 1
+
+    if new_doc_type == "SUPPLEMENTARY":
+        target_sub_folder = SUPPLEMENTARY_SUBFOLDER
+        sub_dir = os.path.join(abs_vessel_folder, SUPPLEMENTARY_SUBFOLDER)
+        os.makedirs(sub_dir, exist_ok=True)
+        exact_orig_name = sanitize_filename(rec["original_filename"])
+
+        cursor.execute(
+            """
+            SELECT id, stored_filename, gdrive_file_id, sub_folder
+            FROM uploaded_files
+            WHERE vessel_id = ? AND doc_type = 'SUPPLEMENTARY' AND LOWER(stored_filename) = LOWER(?) AND id != ?
+            """,
+            (vessel_id, exact_orig_name, file_id),
+        )
+        dup_supp = [dict(r) for r in cursor.fetchall()]
+
+        if dup_supp and payload.replace_existing:
+            for old_f in dup_supp:
+                old_p = os.path.join(sub_dir, os.path.basename(old_f["stored_filename"]))
+                if os.path.exists(old_p) and os.path.abspath(old_p) != os.path.abspath(old_abs_path):
+                    try:
+                        os.remove(old_p)
+                    except Exception:
+                        pass
+                cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (old_f["id"],))
+                deleted_drive_items.append(
+                    {
+                        "gdrive_file_id": old_f.get("gdrive_file_id") or "",
+                        "vessel_folder_name": folder_meta["folder_name"],
+                        "stored_filename": old_f["stored_filename"],
+                        "sub_folder": old_f.get("sub_folder") or SUPPLEMENTARY_SUBFOLDER,
+                    }
+                )
+            new_stored_filename = exact_orig_name
+        elif dup_supp:
+            new_stored_filename = _preserve_unique_supplementary_filename(sub_dir, exact_orig_name, False)
+        else:
+            new_stored_filename = exact_orig_name
+
+        new_abs_path = os.path.join(sub_dir, new_stored_filename)
+        if os.path.exists(old_abs_path) and os.path.abspath(old_abs_path) != os.path.abspath(new_abs_path):
+            shutil.move(old_abs_path, new_abs_path)
+
+        rel_file_path = os.path.join(SUPPLEMENTARY_SUBFOLDER, new_stored_filename)
+        detected_method = "MANUAL_SUPPLEMENTARY"
+        detected_kw = SUPPLEMENTARY_SUBFOLDER
+        final_is_wrong = 0
+        final_err_code = ""
+        final_err_msg = ""
+        det_vessel = rec.get("detected_vessel_name") or ""
     else:
-        seq_num = len(existing_same_ext) + 1
+        target_sub_folder = ""
+        cursor.execute(
+            """
+            SELECT id, stored_filename, gdrive_file_id, sub_folder
+            FROM uploaded_files
+            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
+            ORDER BY id ASC
+            """,
+            (vessel_id, new_doc_type, ext, file_id),
+        )
+        existing_same_ext = [dict(r) for r in cursor.fetchall()]
 
-    new_stored_filename = build_standardized_filename(new_doc_type, rec["vessel_name"], seq_num, ext)
-    new_abs_path = os.path.join(abs_vessel_folder, new_stored_filename)
+        if existing_same_ext and payload.replace_existing:
+            for old_f in existing_same_ext:
+                old_p = os.path.join(abs_vessel_folder, os.path.basename(old_f["stored_filename"]))
+                if os.path.exists(old_p) and os.path.abspath(old_p) != os.path.abspath(old_abs_path):
+                    try:
+                        os.remove(old_p)
+                    except Exception:
+                        pass
+                cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (old_f["id"],))
+                deleted_drive_items.append(
+                    {
+                        "gdrive_file_id": old_f.get("gdrive_file_id") or "",
+                        "vessel_folder_name": folder_meta["folder_name"],
+                        "stored_filename": old_f["stored_filename"],
+                        "sub_folder": old_f.get("sub_folder") or "",
+                    }
+                )
+            seq_num = 1
+        else:
+            seq_num = len(existing_same_ext) + 1
 
-    while os.path.exists(new_abs_path) and os.path.abspath(new_abs_path) != os.path.abspath(old_abs_path):
-        seq_num += 1
         new_stored_filename = build_standardized_filename(new_doc_type, rec["vessel_name"], seq_num, ext)
         new_abs_path = os.path.join(abs_vessel_folder, new_stored_filename)
+        while os.path.exists(new_abs_path) and os.path.abspath(new_abs_path) != os.path.abspath(old_abs_path):
+            seq_num += 1
+            new_stored_filename = build_standardized_filename(new_doc_type, rec["vessel_name"], seq_num, ext)
+            new_abs_path = os.path.join(abs_vessel_folder, new_stored_filename)
 
-    if os.path.exists(old_abs_path) and os.path.abspath(old_abs_path) != os.path.abspath(new_abs_path):
-        shutil.move(old_abs_path, new_abs_path)
+        if os.path.exists(old_abs_path) and os.path.abspath(old_abs_path) != os.path.abspath(new_abs_path):
+            shutil.move(old_abs_path, new_abs_path)
 
-    target_parse_path = new_abs_path if os.path.exists(new_abs_path) else old_abs_path
-    parsed = parse_and_validate_file(
-        file_path=target_parse_path,
-        original_filename=rec["original_filename"],
-        current_vessel_name=rec["vessel_name"],
-        forced_doc_type=new_doc_type,
-    )
-
-    # Nếu User bấm "Vẫn xác nhận là đúng & Lưu Drive" (confirm_override=True), xóa bỏ cờ lỗi sai tàu
-    final_is_wrong = 0 if payload.confirm_override else parsed["is_wrong_vessel"]
-    final_err_code = "" if payload.confirm_override else parsed["error_code"]
-    final_err_msg = "" if payload.confirm_override else parsed["error_message"]
+        target_parse_path = new_abs_path if os.path.exists(new_abs_path) else old_abs_path
+        parsed = parse_and_validate_file(
+            file_path=target_parse_path,
+            original_filename=rec["original_filename"],
+            current_vessel_name=rec["vessel_name"],
+            forced_doc_type=new_doc_type,
+        )
+        rel_file_path = new_stored_filename
+        detected_method = "MANUAL_CONFIRMED"
+        detected_kw = f"User Confirmed: {new_doc_type}"
+        det_vessel = parsed["detected_vessel_name"]
+        final_is_wrong = 0 if payload.confirm_override else parsed["is_wrong_vessel"]
+        final_err_code = "" if payload.confirm_override else parsed["error_code"]
+        final_err_msg = "" if payload.confirm_override else parsed["error_message"]
 
     cursor.execute(
         """
@@ -1622,34 +2210,33 @@ def manual_classify_and_confirm_file(
         SET stored_filename = ?,
             file_path = ?,
             doc_type = ?,
-            detected_method = 'MANUAL_CONFIRMED',
+            sub_folder = ?,
+            detected_method = ?,
             detected_keyword = ?,
             detected_vessel_name = ?,
             is_wrong_vessel = ?,
             error_code = ?,
             error_message = ?,
-            extracted_count = ?,
-            extracted_codes_json = ?,
             sync_status = ?
         WHERE id = ?
         """,
         (
             new_stored_filename,
-            new_stored_filename,
+            rel_file_path,
             new_doc_type,
-            f"User Confirmed: {new_doc_type}",
-            parsed["detected_vessel_name"],
+            target_sub_folder,
+            detected_method,
+            detected_kw,
+            det_vessel,
             final_is_wrong,
             final_err_code,
             final_err_msg,
-            parsed["extracted_count"],
-            json.dumps(parsed["extracted_codes"], ensure_ascii=False),
             "PENDING_SYNC" if is_bridge_enabled() else "LOCAL",
             file_id,
         ),
     )
 
-    if payload.mark_checklist_completed:
+    if payload.mark_checklist_completed and new_doc_type in STANDARD_PRE_ARRIVAL_CODES:
         cursor.execute(
             "UPDATE checklist_items SET is_manual_verified = 1 WHERE vessel_id = ? AND doc_type = ?",
             (vessel_id, new_doc_type),
@@ -1665,7 +2252,10 @@ def manual_classify_and_confirm_file(
         username=current_user["username"],
         role=current_user["role"],
         action="UPLOAD_FILE",
-        details=f"Xác nhận & Lưu Drive chứng từ '{rec['original_filename']}' -> '{new_stored_filename}' ({new_doc_type})",
+        details=(
+            f"Xác nhận '{rec['original_filename']}' -> "
+            + (f"Hồ sơ bổ sung/{new_stored_filename}" if target_sub_folder else f"'{new_stored_filename}' ({new_doc_type})")
+        ),
     )
 
     updated_vessel = recalculate_vessel_status(vessel_id)
@@ -1679,10 +2269,15 @@ def manual_classify_and_confirm_file(
         new_abs_path,
         _mime_for_ext(ext),
         bool(payload.replace_existing),
+        target_sub_folder,
     )
 
     return {
-        "message": f"Đã xác nhận '{new_stored_filename}' và đồng bộ lên Google Drive.",
+        "message": (
+            f"Đã lưu '{new_stored_filename}' vào Hồ sơ bổ sung & đồng bộ Drive."
+            if new_doc_type == "SUPPLEMENTARY"
+            else f"Đã xác nhận '{new_stored_filename}' và đồng bộ lên Google Drive."
+        ),
         "vessel": updated_vessel,
     }
 
@@ -1693,10 +2288,6 @@ def replace_existing_same_ext_file(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
 ):
-    """
-    Khi người dùng tải lên file thứ 2 cùng loại chứng từ và cùng định dạng (đang mang hậu tố _(2)),
-    cho phép bấm 1-Click 'Ghi đè (Thay thế file cũ trên Drive)' để xóa file cũ và đổi tên về chuẩn gốc.
-    """
     rec = get_file_record_internal(file_id)
     if not rec:
         raise HTTPException(status_code=404, detail="Không tìm thấy chứng từ.")
@@ -1712,7 +2303,7 @@ def replace_existing_same_ext_file(
     cursor = conn.cursor()
     cursor.execute(
         """
-        SELECT id, stored_filename, gdrive_file_id
+        SELECT id, stored_filename, gdrive_file_id, sub_folder
         FROM uploaded_files
         WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND id != ?
         """,
@@ -1722,7 +2313,9 @@ def replace_existing_same_ext_file(
 
     deleted_drive_items: List[Dict[str, str]] = []
     for old_f in older_files:
-        old_p = os.path.join(abs_vessel_folder, os.path.basename(old_f["stored_filename"]))
+        sub_dir_part = sanitize_sub_folder(old_f.get("sub_folder") or "")
+        old_base_dir = os.path.join(abs_vessel_folder, sub_dir_part) if sub_dir_part else abs_vessel_folder
+        old_p = os.path.join(old_base_dir, os.path.basename(old_f["stored_filename"]))
         if os.path.exists(old_p) and os.path.abspath(old_p) != os.path.abspath(current_abs_path):
             try:
                 os.remove(old_p)
@@ -1734,17 +2327,24 @@ def replace_existing_same_ext_file(
                 "gdrive_file_id": old_f.get("gdrive_file_id") or "",
                 "vessel_folder_name": folder_meta["folder_name"],
                 "stored_filename": old_f["stored_filename"],
+                "sub_folder": sub_dir_part,
             }
         )
 
-    base_filename = build_standardized_filename(doc_type, rec["vessel_name"], 1, ext)
-    new_abs_path = os.path.join(abs_vessel_folder, base_filename)
+    sub_cur = sanitize_sub_folder(rec.get("sub_folder") or "")
+    target_dir = os.path.join(abs_vessel_folder, sub_cur) if sub_cur else abs_vessel_folder
+    if doc_type == "SUPPLEMENTARY":
+        base_filename = sanitize_filename(rec["original_filename"])
+    else:
+        base_filename = build_standardized_filename(doc_type, rec["vessel_name"], 1, ext)
+    new_abs_path = os.path.join(target_dir, base_filename)
     if os.path.exists(current_abs_path) and os.path.abspath(current_abs_path) != os.path.abspath(new_abs_path):
         shutil.move(current_abs_path, new_abs_path)
 
+    rel_new_path = os.path.join(sub_cur, base_filename) if sub_cur else base_filename
     cursor.execute(
         "UPDATE uploaded_files SET stored_filename = ?, file_path = ? WHERE id = ?",
-        (base_filename, base_filename, file_id),
+        (base_filename, rel_new_path, file_id),
     )
     conn.commit()
     conn.close()
@@ -1762,6 +2362,7 @@ def replace_existing_same_ext_file(
         new_abs_path,
         _mime_for_ext(ext),
         True,
+        rec.get("sub_folder") or "",
     )
 
     updated_vessel = recalculate_vessel_status(vessel_id)
@@ -1819,6 +2420,7 @@ def delete_uploaded_file(
         rec.get("gdrive_file_id", ""),
         rec.get("vessel_folder_name", ""),
         rec["stored_filename"],
+        rec.get("sub_folder", ""),
     )
 
     return {
@@ -1835,7 +2437,6 @@ def batch_delete_files(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
 ):
-    """Gỡ hàng loạt các file đã tích chọn trên cả Web và Google Drive."""
     if not payload.file_ids:
         raise HTTPException(status_code=400, detail="Chưa chọn file nào để gỡ.")
 
@@ -1864,6 +2465,7 @@ def batch_delete_files(
                 "gdrive_file_id": rec.get("gdrive_file_id") or "",
                 "vessel_folder_name": rec.get("vessel_folder_name") or "",
                 "stored_filename": rec["stored_filename"],
+                "sub_folder": rec.get("sub_folder") or "",
             }
         )
 
@@ -1894,7 +2496,6 @@ def batch_confirm_files(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
 ):
-    """Xác nhận Đạt (✓) hàng loạt các file đã tích chọn và đẩy các file đang chờ lên Google Drive."""
     if not payload.file_ids:
         raise HTTPException(status_code=400, detail="Chưa chọn file nào để xác nhận.")
 
@@ -1907,9 +2508,9 @@ def batch_confirm_files(
             continue
         vid = rec["vessel_id"]
         affected_vessel_ids.add(vid)
-        target_doc_type = (payload.doc_type or rec["doc_type"] or "MANIFEST").strip().upper()
-        if target_doc_type == "UNCLASSIFIED":
-            target_doc_type = "MANIFEST"
+
+        raw_type = (payload.doc_type or rec["doc_type"] or "SUPPLEMENTARY").strip().upper()
+        target_doc_type = "SUPPLEMENTARY" if raw_type == "UNCLASSIFIED" else raw_type
 
         abs_vessel_folder = rec["abs_vessel_folder"]
         old_abs_path = rec["abs_file_path"]
@@ -1919,28 +2520,41 @@ def batch_confirm_files(
         conn = get_connection()
         cursor = conn.cursor()
 
-        # Nếu file đang là UNCLASSIFIED hoặc WRONG_VESSEL thì đổi tên chuẩn và gỡ lỗi
-        if rec["is_wrong_vessel"] == 1 or rec["doc_type"] == "UNCLASSIFIED" or (payload.doc_type and payload.doc_type != rec["doc_type"]):
-            cursor.execute(
-                """
-                SELECT COUNT(*) AS cnt FROM uploaded_files
-                WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
-                """,
-                (vid, target_doc_type, ext, fid),
-            )
-            seq_num = (cursor.fetchone()["cnt"] or 0) + 1
-            new_stored_name = build_standardized_filename(target_doc_type, rec["vessel_name"], seq_num, ext)
-            new_abs_path = os.path.join(abs_vessel_folder, new_stored_name)
-            while os.path.exists(new_abs_path) and os.path.abspath(new_abs_path) != os.path.abspath(old_abs_path):
-                seq_num += 1
-                new_stored_name = build_standardized_filename(target_doc_type, rec["vessel_name"], seq_num, ext)
-                new_abs_path = os.path.join(abs_vessel_folder, new_stored_name)
-
+        if target_doc_type == "SUPPLEMENTARY":
+            target_sub = SUPPLEMENTARY_SUBFOLDER
+            sub_dir = os.path.join(abs_vessel_folder, SUPPLEMENTARY_SUBFOLDER)
+            os.makedirs(sub_dir, exist_ok=True)
+            new_stored_name = sanitize_filename(rec["original_filename"])
+            if rec.get("doc_type") != "SUPPLEMENTARY":
+                new_stored_name = _preserve_unique_supplementary_filename(sub_dir, new_stored_name, False)
+            new_abs_path = os.path.join(sub_dir, new_stored_name)
             if os.path.exists(old_abs_path) and os.path.abspath(old_abs_path) != os.path.abspath(new_abs_path):
                 shutil.move(old_abs_path, new_abs_path)
+            rel_file_path = os.path.join(SUPPLEMENTARY_SUBFOLDER, new_stored_name)
         else:
-            new_stored_name = rec["stored_filename"]
-            new_abs_path = old_abs_path
+            target_sub = ""
+            if rec["is_wrong_vessel"] == 1 or rec["doc_type"] == "UNCLASSIFIED" or (payload.doc_type and payload.doc_type != rec["doc_type"]):
+                cursor.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM uploaded_files
+                    WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
+                    """,
+                    (vid, target_doc_type, ext, fid),
+                )
+                seq_num = (cursor.fetchone()["cnt"] or 0) + 1
+                new_stored_name = build_standardized_filename(target_doc_type, rec["vessel_name"], seq_num, ext)
+                new_abs_path = os.path.join(abs_vessel_folder, new_stored_name)
+                while os.path.exists(new_abs_path) and os.path.abspath(new_abs_path) != os.path.abspath(old_abs_path):
+                    seq_num += 1
+                    new_stored_name = build_standardized_filename(target_doc_type, rec["vessel_name"], seq_num, ext)
+                    new_abs_path = os.path.join(abs_vessel_folder, new_stored_name)
+
+                if os.path.exists(old_abs_path) and os.path.abspath(old_abs_path) != os.path.abspath(new_abs_path):
+                    shutil.move(old_abs_path, new_abs_path)
+            else:
+                new_stored_name = rec["stored_filename"]
+                new_abs_path = old_abs_path
+            rel_file_path = new_stored_name
 
         cursor.execute(
             """
@@ -1948,6 +2562,7 @@ def batch_confirm_files(
             SET stored_filename = ?,
                 file_path = ?,
                 doc_type = ?,
+                sub_folder = ?,
                 is_wrong_vessel = 0,
                 error_code = '',
                 error_message = '',
@@ -1956,16 +2571,18 @@ def batch_confirm_files(
             """,
             (
                 new_stored_name,
-                new_stored_name,
+                rel_file_path,
                 target_doc_type,
+                target_sub,
                 "PENDING_SYNC" if not rec.get("gdrive_file_id") and is_bridge_enabled() else rec.get("sync_status", "LOCAL"),
                 fid,
             ),
         )
-        cursor.execute(
-            "UPDATE checklist_items SET is_manual_verified = 1 WHERE vessel_id = ? AND doc_type = ?",
-            (vid, target_doc_type),
-        )
+        if target_doc_type in STANDARD_PRE_ARRIVAL_CODES:
+            cursor.execute(
+                "UPDATE checklist_items SET is_manual_verified = 1 WHERE vessel_id = ? AND doc_type = ?",
+                (vid, target_doc_type),
+            )
         conn.commit()
         conn.close()
 
@@ -1980,6 +2597,7 @@ def batch_confirm_files(
             new_abs_path,
             _mime_for_ext(ext),
             False,
+            target_sub,
         )
 
     updated_vessel = None
@@ -2007,16 +2625,6 @@ def sync_vessel_with_gdrive_two_way(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
 ):
-    """
-    Đồng bộ 2 chiều giữa thư mục tàu trên Google Drive và Web:
-    1. Quét toàn bộ file trong thư mục tàu trên Google Drive.
-    2. Nếu phát hiện file mới do người dùng bỏ trực tiếp lên Drive (ví dụ scan_001.pdf):
-       - Tải về đọc nội dung bằng parser_engine.py.
-       - Nếu hợp lệ: Đổi tên trực tiếp file đó trên Google Drive thành [{LOAI_GIAY_TO}]_{Ten_Tau}.{ext}
-         (không tạo thành 2 file trùng lặp) và cập nhật vào Checklist trên Web.
-       - Nếu sai tên tàu hoặc chưa phân loại: Đưa vào danh sách cảnh báo trên Web để User xác nhận.
-    3. Nếu có file hợp lệ trên Web chưa có trên Drive: Tự động đẩy lên Drive.
-    """
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
@@ -2038,7 +2646,7 @@ def sync_vessel_with_gdrive_two_way(
     conn.close()
 
     known_drive_ids = [r["gdrive_file_id"] for r in local_rows if r.get("gdrive_file_id")]
-    known_stored_names = {r["stored_filename"]: r for r in local_rows}
+    known_stored_names = {(r.get("sub_folder") or "", r["stored_filename"]): r for r in local_rows}
 
     drive_res = fetch_vessel_folder_from_gdrive(
         gdrive_folder_id=folder_meta["gdrive_folder_id"],
@@ -2051,7 +2659,6 @@ def sync_vessel_with_gdrive_two_way(
             detail=f"Không thể quét thư mục Google Drive: {drive_res.get('error')}",
         )
 
-    # Cập nhật folderId & folderUrl nếu chưa lưu
     if drive_res.get("folderId"):
         conn = get_connection()
         conn.execute(
@@ -2062,8 +2669,6 @@ def sync_vessel_with_gdrive_two_way(
         conn.close()
 
     drive_files = drive_res.get("files") or []
-    drive_file_ids_set = {df["fileId"] for df in drive_files if df.get("fileId")}
-
     imported_count = 0
     renamed_on_drive_count = 0
 
@@ -2071,30 +2676,29 @@ def sync_vessel_with_gdrive_two_way(
         df_id = df.get("fileId") or ""
         df_name = df.get("fileName") or ""
         df_view_url = df.get("viewUrl") or ""
+        df_sub = sanitize_sub_folder(df.get("subFolderName") or "")
         ext = os.path.splitext(df_name)[1].lower()
 
         if ext not in (".pdf", ".xlsx", ".docx"):
             continue
 
-        # Nếu fileId đã có trong DB -> bỏ qua
         if df_id in known_drive_ids:
             continue
 
-        # Nếu tên file trùng với stored_filename đã có ở local nhưng chưa gắn gdrive_file_id -> liên kết ID
-        if df_name in known_stored_names and not known_stored_names[df_name].get("gdrive_file_id"):
+        match_key = (df_sub, df_name)
+        if match_key in known_stored_names and not known_stored_names[match_key].get("gdrive_file_id"):
             conn = get_connection()
             conn.execute(
                 "UPDATE uploaded_files SET gdrive_file_id = ?, gdrive_view_url = ?, sync_status = 'SYNCED' WHERE id = ?",
-                (df_id, df_view_url, known_stored_names[df_name]["id"]),
+                (df_id, df_view_url, known_stored_names[match_key]["id"]),
             )
             conn.commit()
             conn.close()
             known_drive_ids.append(df_id)
             continue
 
-        # Đây là file mới do người dùng tải trực tiếp lên Google Drive!
         raw_b64 = df.get("fileBase64")
-        temp_path = os.path.join(abs_vessel_folder, f"__gdrive_{datetime.now().strftime('%H%M%S%f')}_{sanitize_filename(df_name)}")
+        temp_path = os.path.join(abs_vessel_folder, f"__gdrive_{datetime.now(timezone.utc).strftime('%H%M%S%f')}_{sanitize_filename(df_name)}")
         if raw_b64:
             try:
                 with open(temp_path, "wb") as f_out:
@@ -2113,11 +2717,11 @@ def sync_vessel_with_gdrive_two_way(
             replace_existing=False,
             preset_gdrive_file_id=df_id,
             preset_gdrive_view_url=df_view_url,
+            preset_sub_folder=df_sub,
         )
         imported_count += 1
 
-        # Nếu file hợp lệ và tên trên Drive chưa chuẩn -> đổi tên trực tiếp ngay trên Google Drive!
-        if not res["is_warning"] and df_name != res["stored_filename"]:
+        if not res["is_warning"] and not df_sub and df_name != res["stored_filename"]:
             rn = rename_doc_on_gdrive_sync(df_id, res["stored_filename"], replace_existing=False)
             if rn.get("ok") and rn.get("viewUrl"):
                 conn = get_connection()
@@ -2129,7 +2733,6 @@ def sync_vessel_with_gdrive_two_way(
                 conn.close()
                 renamed_on_drive_count += 1
 
-    # Nếu có file hợp lệ trên Web chưa được đẩy lên Drive -> đẩy lên Drive
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
@@ -2141,7 +2744,9 @@ def sync_vessel_with_gdrive_two_way(
 
     for lf in valid_local_files:
         if not lf.get("gdrive_file_id"):
-            local_p = os.path.join(abs_vessel_folder, os.path.basename(lf["stored_filename"]))
+            sub_f = sanitize_sub_folder(lf.get("sub_folder") or "")
+            local_dir = os.path.join(abs_vessel_folder, sub_f) if sub_f else abs_vessel_folder
+            local_p = os.path.join(local_dir, os.path.basename(lf["stored_filename"]))
             if os.path.exists(local_p):
                 background_tasks.add_task(
                     bg_upload_doc_and_sync,
@@ -2151,13 +2756,14 @@ def sync_vessel_with_gdrive_two_way(
                     local_p,
                     lf["stored_filename"],
                     _mime_for_ext(lf.get("file_ext") or ".pdf"),
+                    sub_f,
                 )
 
     updated_vessel = recalculate_vessel_status(vessel_id)
     background_tasks.add_task(sync_db_to_gdrive)
 
     if imported_count > 0:
-        msg = f"Đã đồng bộ {imported_count} file mới từ Google Drive và tự động chuẩn hóa tên file!"
+        msg = f"Đã đồng bộ {imported_count} file mới từ Google Drive!"
     else:
         msg = "Đã đồng bộ 2 chiều với Google Drive (Hồ sơ đã khớp)."
 
@@ -2181,7 +2787,7 @@ def reset_demo_environment(
         username=current_user["username"],
         role=current_user["role"],
         action="CREATE_VESSEL",
-        details="Khôi phục dữ liệu tàu mẫu mặc định (MV BINH HOA & MV HAI AN)",
+        details="Khôi phục dữ liệu mẫu mặc định (3 loại tàu & 10 chứng từ Pre-Arrival)",
     )
     background_tasks.add_task(sync_db_to_gdrive)
     return {

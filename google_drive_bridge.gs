@@ -175,18 +175,21 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: "Folder not found" });
     }
 
-    // 7. Action: UPLOAD_DOC
+    // 7. Action: UPLOAD_DOC (Hỗ trợ subFolderName = "Hồ sơ bổ sung" giữ nguyên tên file gốc)
     if (action === "UPLOAD_DOC") {
       var vFolderName = data.vesselFolderName || "UNKNOWN_VESSEL";
       var fileName = data.fileName || "document.pdf";
       var mimeType = data.mimeType || "application/octet-stream";
+      var subFolderName = data.subFolderName ? String(data.subFolderName).trim() : "";
 
       if (!data.fileBase64) {
         return jsonResponse_({ ok: false, error: "Missing fileBase64" });
       }
 
       var vFolder = getOrCreateSubFolder_(rootFolder, vFolderName);
-      var existingDocs = vFolder.getFilesByName(fileName);
+      var targetUploadFolder = subFolderName ? getOrCreateSubFolder_(vFolder, subFolderName) : vFolder;
+
+      var existingDocs = targetUploadFolder.getFilesByName(fileName);
       while (existingDocs.hasNext()) {
         var oldDoc = existingDocs.next();
         if (!oldDoc.isTrashed()) {
@@ -196,18 +199,21 @@ function doPost(e) {
 
       var docBytes = Utilities.base64Decode(data.fileBase64);
       var docBlob = Utilities.newBlob(docBytes, mimeType, fileName);
-      var savedFile = vFolder.createFile(docBlob);
+      var savedFile = targetUploadFolder.createFile(docBlob);
 
       return jsonResponse_({
         ok: true,
         fileId: savedFile.getId(),
         viewUrl: savedFile.getUrl(),
         folderId: vFolder.getId(),
-        folderUrl: vFolder.getUrl()
+        folderUrl: vFolder.getUrl(),
+        subFolderId: targetUploadFolder.getId(),
+        subFolderUrl: targetUploadFolder.getUrl(),
+        subFolderName: subFolderName
       });
     }
 
-    // 8. Action: SYNC_FOLDER_FROM_DRIVE (Đồng bộ 2 chiều: Quét file trong thư mục tàu trên Google Drive)
+    // 8. Action: SYNC_FOLDER_FROM_DRIVE (Quét cả thư mục tàu và thư mục con "Hồ sơ bổ sung")
     if (action === "SYNC_FOLDER_FROM_DRIVE") {
       var syncSub = null;
       if (data.folderId) {
@@ -232,31 +238,40 @@ function doPost(e) {
       }
 
       var resultFiles = [];
-      var folderFiles = syncSub.getFiles();
-      while (folderFiles.hasNext()) {
-        var df = folderFiles.next();
-        if (df.isTrashed()) continue;
-        var fId = df.getId();
-        var fName = df.getName();
-        var fSize = df.getSize();
-        var item = {
-          fileId: fId,
-          fileName: fName,
-          mimeType: df.getMimeType(),
-          size: fSize,
-          viewUrl: df.getUrl(),
-          updatedAt: df.getLastUpdated().toISOString()
-        };
+      var scanTargets = [{ folder: syncSub, subFolderName: "" }];
+      var suppSub = findSubFolder_(syncSub, "Hồ sơ bổ sung");
+      if (suppSub) {
+        scanTargets.push({ folder: suppSub, subFolderName: "Hồ sơ bổ sung" });
+      }
 
-        // Nếu là file mới người dùng vừa bỏ trực tiếp lên Drive (chưa có trong DB) và <= 15MB
-        if (!knownMap[fId] && fSize <= 15 * 1024 * 1024) {
-          try {
-            item.fileBase64 = Utilities.base64Encode(df.getBlob().getBytes());
-          } catch (readErr) {
-            item.readError = String(readErr);
+      for (var sIdx = 0; sIdx < scanTargets.length; sIdx++) {
+        var targetObj = scanTargets[sIdx];
+        var folderFiles = targetObj.folder.getFiles();
+        while (folderFiles.hasNext()) {
+          var df = folderFiles.next();
+          if (df.isTrashed()) continue;
+          var fId = df.getId();
+          var fName = df.getName();
+          var fSize = df.getSize();
+          var item = {
+            fileId: fId,
+            fileName: fName,
+            mimeType: df.getMimeType(),
+            size: fSize,
+            viewUrl: df.getUrl(),
+            subFolderName: targetObj.subFolderName,
+            updatedAt: df.getLastUpdated().toISOString()
+          };
+
+          if (!knownMap[fId] && fSize <= 15 * 1024 * 1024) {
+            try {
+              item.fileBase64 = Utilities.base64Encode(df.getBlob().getBytes());
+            } catch (readErr) {
+              item.readError = String(readErr);
+            }
           }
+          resultFiles.push(item);
         }
-        resultFiles.push(item);
       }
 
       return jsonResponse_({
@@ -284,14 +299,38 @@ function doPost(e) {
       });
     }
 
-    // 10. Action: RENAME_DOC (Đổi tên trực tiếp file trên Google Drive, không tạo bản trùng lặp)
+    // 10. Action: RENAME_DOC (Đổi tên và/hoặc chuyển vào thư mục con "Hồ sơ bổ sung" trên Drive)
     if (action === "RENAME_DOC") {
       if (!data.fileId || !data.newFileName) {
         return jsonResponse_({ ok: false, error: "Missing fileId or newFileName" });
       }
       var rnFile = DriveApp.getFileById(data.fileId);
-      // Nếu trong cùng thư mục đã có file khác trùng với tên mới và yêu cầu ghi đè
-      if (data.replaceExistingInFolder) {
+      var targetSubName = data.targetSubFolderName ? String(data.targetSubFolderName).trim() : "";
+
+      if (targetSubName) {
+        var parentVesselFolder = null;
+        if (data.vesselFolderName) {
+          parentVesselFolder = getOrCreateSubFolder_(rootFolder, data.vesselFolderName);
+        } else {
+          var curParents = rnFile.getParents();
+          if (curParents.hasNext()) parentVesselFolder = curParents.next();
+        }
+        if (parentVesselFolder) {
+          var destSubFolder = getOrCreateSubFolder_(parentVesselFolder, targetSubName);
+          if (data.replaceExistingInFolder) {
+            var existingInSub = destSubFolder.getFilesByName(data.newFileName);
+            while (existingInSub.hasNext()) {
+              var subDup = existingInSub.next();
+              if (subDup.getId() !== rnFile.getId() && !subDup.isTrashed()) {
+                subDup.setTrashed(true);
+              }
+            }
+          }
+          if (typeof rnFile.moveTo === "function") {
+            rnFile.moveTo(destSubFolder);
+          }
+        }
+      } else if (data.replaceExistingInFolder) {
         var parents = rnFile.getParents();
         while (parents.hasNext()) {
           var pFolder = parents.next();
@@ -304,6 +343,7 @@ function doPost(e) {
           }
         }
       }
+
       rnFile.setName(data.newFileName);
       return jsonResponse_({
         ok: true,
@@ -324,7 +364,12 @@ function doPost(e) {
       if (data.vesselFolderName && data.fileName) {
         var subDel = findSubFolder_(rootFolder, data.vesselFolderName);
         if (subDel) {
-          var delFiles = subDel.getFilesByName(data.fileName);
+          var searchFolder = subDel;
+          if (data.subFolderName) {
+            var nestedSub = findSubFolder_(subDel, data.subFolderName);
+            if (nestedSub) searchFolder = nestedSub;
+          }
+          var delFiles = searchFolder.getFilesByName(data.fileName);
           while (delFiles.hasNext()) {
             delFiles.next().setTrashed(true);
           }
@@ -333,7 +378,7 @@ function doPost(e) {
       return jsonResponse_({ ok: true });
     }
 
-    // 12. Action: CLEAR_VESSEL_FOLDER
+    // 12. Action: CLEAR_VESSEL_FOLDER (Xóa file trong thư mục tàu và thư mục con Hồ sơ bổ sung)
     if (action === "CLEAR_VESSEL_FOLDER") {
       var subClear = data.folderId
         ? DriveApp.getFolderById(data.folderId)
@@ -342,6 +387,14 @@ function doPost(e) {
         var cFiles = subClear.getFiles();
         while (cFiles.hasNext()) {
           cFiles.next().setTrashed(true);
+        }
+        var childFolders = subClear.getFolders();
+        while (childFolders.hasNext()) {
+          var cf = childFolders.next();
+          var cfFiles = cf.getFiles();
+          while (cfFiles.hasNext()) {
+            cfFiles.next().setTrashed(true);
+          }
         }
       }
       return jsonResponse_({ ok: true });

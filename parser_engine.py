@@ -11,26 +11,77 @@ import openpyxl
 import docx  # python-docx
 
 
-# Danh sách từ khóa mỏ neo (Anchor Keywords) theo đúng đặc tả nghiệp vụ
+# 10 chứng từ Pre-Arrival chuẩn quốc tế (tầng 1: cụm từ khóa đa từ đặc hiệu; tầng 2: từ khóa ngắn có ranh giới từ)
+ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
+    ("SHIP_PARTICULARS", ["SHIP'S PARTICULARS", "SHIP PARTICULARS", "THÔNG TIN TÀU"]),
+    ("LOA", ["LETTER OF APPOINTMENT", "LETTER APPOINTMENT", "ỦY QUYỀN ĐẠI LÝ", "GIẤY ỦY QUYỀN ĐẠI LÝ"]),
+    ("SI", ["SHIPPING INSTRUCTIONS", "SHIPPING INSTRUCTION"]),
+    (
+        "CREW_LIST",
+        [
+            "CREW LIST",
+            "CREW EFFECT",
+            "IMO FAL FORM 5",
+            "IMO FAL FORM 4",
+            "DANH SÁCH THUYỀN VIÊN",
+            "BẢN KHAI HÀNH LÝ",
+        ],
+    ),
+    (
+        "SPECIAL_DECLARATION",
+        ["DANH MỤC ĐẶC BIỆT", "ARMS AND AMMUNITION", "SHIP'S STORES", "VŨ KHÍ", "TIỀN MẶT"],
+    ),
+    (
+        "HEALTH_DECLARATION",
+        ["MARITIME DECLARATION OF HEALTH", "DECLARATION OF HEALTH", "KIỂM DỊCH Y TẾ", "Y TẾ TÀU"],
+    ),
+    ("NOA", ["NOTICE OF ARRIVAL", "THÔNG BÁO TÀU ĐẾN"]),
+    ("STOWAGE_PLAN", ["STOWAGE PLAN", "HOLD PLAN", "HATCH COVER", "SƠ ĐỒ XẾP HÀNG", "SƠ ĐỒ HẦM HÀNG"]),
+    ("CARGO_MANIFEST", ["CARGO MANIFEST", "LƯỢC KHAI HÀNG HÓA"]),
+    ("BILL_OF_LADING", ["BILL OF LADING", "OCEAN BILL", "VẬN ĐƠN ĐƯỜNG BIỂN", "VẬN ĐƠN"]),
+]
+
+ANCHOR_KEYWORDS_SECONDARY: List[Tuple[str, List[str]]] = [
+    ("SHIP_PARTICULARS", ["PARTICULARS"]),
+    ("LOA", ["LOA"]),
+    ("NOA", ["NOA"]),
+    ("SPECIAL_DECLARATION", ["CURRENCY"]),
+    ("CARGO_MANIFEST", ["MANIFEST"]),
+]
+
+# Danh sách tổng hợp (tương thích ngược)
 ANCHOR_KEYWORDS: List[Tuple[str, List[str]]] = [
-    ("VGM", ["VERIFIED GROSS MASS", "VGM DECLARATION"]),
-    ("MANIFEST", ["CARGO MANIFEST", "LƯỢC KHAI HÀNG HÓA", "LUOC KHAI HANG HOA"]),
-    ("BL", ["BILL OF LADING", "OCEAN BILL"]),
-    ("CREW_LIST", ["CREW LIST", "IMO FAL FORM 5"]),
-    ("PORT_CLEARANCE", ["PORT CLEARANCE", "GIẤY PHÉP RỜI CẢNG", "GIAY PHEP ROI CANG"]),
-    ("STOWAGE_PLAN", ["STOWAGE PLAN", "SƠ ĐỒ XẾP HÀNG", "SO DO XEP HANG"]),
-    ("MATES_RECEIPT", ["MATE'S RECEIPT", "MATES RECEIPT", "BIÊN LAI THUYỀN PHÓ", "BIEN LAI THUYEN PHO"]),
+    (
+        doc_type,
+        kws + next((sk for st, sk in ANCHOR_KEYWORDS_SECONDARY if st == doc_type), []),
+    )
+    for doc_type, kws in ANCHOR_KEYWORDS_PRIMARY
 ]
 
 # Từ khóa dự phòng (Fallback) khi quét tên file gốc nếu nội dung không khớp
 FILENAME_FALLBACK_PATTERNS: List[Tuple[str, str]] = [
-    ("VGM", r"(?:VERIFIED[\s_\-]*GROSS[\s_\-]*MASS|VGM[\s_\-]*DECLARATION|\bVGM\b)"),
-    ("MANIFEST", r"(?:CARGO[\s_\-]*MANIFEST|LƯỢC[\s_\-]*KHAI|LUOC[\s_\-]*KHAI|\bMANIFEST\b)"),
-    ("BL", r"(?:BILL[\s_\-]*OF[\s_\-]*LADING|OCEAN[\s_\-]*BILL|\bBL\b|\bB_L\b)"),
-    ("CREW_LIST", r"(?:CREW[\s_\-]*LIST|IMO[\s_\-]*FAL[\s_\-]*FORM[\s_\-]*5|\bCREW\b)"),
-    ("PORT_CLEARANCE", r"(?:PORT[\s_\-]*CLEARANCE|GIẤY[\s_\-]*PHÉP[\s_\-]*RỜI[\s_\-]*CẢNG|GIAY[\s_\-]*PHEP[\s_\-]*ROI[\s_\-]*CANG|\bCLEARANCE\b)"),
-    ("STOWAGE_PLAN", r"(?:STOWAGE[\s_\-]*PLAN|\bSTOWAGE\b)"),
-    ("MATES_RECEIPT", r"(?:MATE'?S?[\s_\-]*RECEIPT|\bMATES\b)"),
+    ("SHIP_PARTICULARS", r"(?:SHIP'?S?[\s_\-]*PARTICULARS|THONG[\s_\-]*TIN[\s_\-]*TAU|(?:^|[^A-Z0-9])PARTICULARS(?:$|[^A-Z0-9]))"),
+    ("LOA", r"(?:LETTER[\s_\-]*(?:OF[\s_\-]*)?APPOINTMENT|UY[\s_\-]*QUYEN|(?:^|[^A-Z0-9])LOA(?:$|[^A-Z0-9]))"),
+    ("SI", r"(?:SHIPPING[\s_\-]*INSTRUCTIONS?|(?:^|[^A-Z0-9])SI(?:$|[^A-Z0-9]))"),
+    (
+        "CREW_LIST",
+        r"(?:CREW[\s_\-]*(?:LIST|EFFECT)|IMO[\s_\-]*FAL[\s_\-]*FORM[\s_\-]*[45]|THUYEN[\s_\-]*VIEN|HANH[\s_\-]*LY|(?:^|[^A-Z0-9])CREW(?:$|[^A-Z0-9]))",
+    ),
+    (
+        "SPECIAL_DECLARATION",
+        r"(?:SPECIAL[\s_\-]*DECLARATION|DANH[\s_\-]*MUC[\s_\-]*DAC[\s_\-]*BIET|ARMS[\s_\-]*(?:AND[\s_\-]*)?AMMUNITION|SHIP'?S?[\s_\-]*STORES|VU[\s_\-]*KHI|(?:^|[^A-Z0-9])CURRENCY(?:$|[^A-Z0-9]))",
+    ),
+    (
+        "HEALTH_DECLARATION",
+        r"(?:(?:MARITIME[\s_\-]*)?DECLARATION[\s_\-]*OF[\s_\-]*HEALTH|KIEM[\s_\-]*DICH[\s_\-]*Y[\s_\-]*TE|Y[\s_\-]*TE[\s_\-]*TAU|(?:^|[^A-Z0-9])HEALTH(?:$|[^A-Z0-9]))",
+    ),
+    ("NOA", r"(?:NOTICE[\s_\-]*OF[\s_\-]*ARRIVAL|THONG[\s_\-]*BAO[\s_\-]*TAU[\s_\-]*DEN|(?:^|[^A-Z0-9])NOA(?:$|[^A-Z0-9]))"),
+    (
+        "STOWAGE_PLAN",
+        r"(?:STOWAGE[\s_\-]*PLAN|HOLD[\s_\-]*PLAN|HATCH[\s_\-]*COVER|SO[\s_\-]*DO[\s_\-]*(?:XEP|HAM)[\s_\-]*HANG|(?:^|[^A-Z0-9])STOWAGE(?:$|[^A-Z0-9]))",
+    ),
+    ("CARGO_MANIFEST", r"(?:CARGO[\s_\-]*MANIFEST|LUOC[\s_\-]*KHAI|(?:^|[^A-Z0-9])MANIFEST(?:$|[^A-Z0-9]))"),
+    ("BILL_OF_LADING", r"(?:BILL[\s_\-]*OF[\s_\-]*LADING|OCEAN[\s_\-]*BILL|VAN[\s_\-]*DON|(?:^|[^A-Z0-9])B[_\-]?L(?:$|[^A-Z0-9]))"),
 ]
 
 
@@ -45,11 +96,11 @@ def sanitize_token(text: str) -> str:
 
 def build_standardized_filename(doc_type: str, vessel_name: str, seq_num: int = 1, ext: str = ".pdf") -> str:
     """
-    Quy tắc đặt tên file chuẩn rút gọn (không kèm mã chuyến V01 và không gắn _01 mặc định):
+    Quy tắc đặt tên file chuẩn rút gọn:
     - File thứ nhất (seq_num == 1): [{LOAI_GIAY_TO}]_{Ten_Tau}.{ext}
-      Ví dụ: [MANIFEST]_MV_BINH_HOA.pdf
-    - File thứ 2 trở đi cùng loại (seq_num >= 2): [{LOAI_GIAY_TO}]_{Ten_Tau}_({seq_num}).{ext}
-      Ví dụ: [VGM]_MV_BINH_HOA_(2).pdf
+      Ví dụ: [CARGO_MANIFEST]_MV_BINH_HOA.pdf
+    - File thứ 2 trở đi cùng loại & cùng định dạng (seq_num >= 2): [{LOAI_GIAY_TO}]_{Ten_Tau}_({seq_num}).{ext}
+      Ví dụ: [CARGO_MANIFEST]_MV_BINH_HOA_(2).pdf
     """
     clean_ext = ext if ext.startswith(".") else f".{ext}"
     clean_vessel = sanitize_token(vessel_name)
@@ -94,12 +145,20 @@ def is_same_vessel(vessel_in_file: str, current_vessel: str) -> bool:
 
 
 def normalize_extracted_text(text: str) -> str:
-    """Chuẩn hóa các ký tự khoảng trắng đặc biệt (\\xa0) và dấu gạch ngang Unicode (\\xad, –...) khi rút trích."""
+    """Chuẩn hóa khoảng trắng đặc biệt (\\xa0), dấu nháy đơn Unicode (’‘) và dấu gạch ngang (–—) khi rút trích."""
     if not text:
         return ""
     text = text.replace("\xa0", " ").replace("\u200b", "")
+    text = text.replace("\u2018", "'").replace("\u2019", "'").replace("\u02bc", "'")
     text = re.sub(r"[\xad\u2010\u2011\u2012\u2013\u2014\u2212]", "-", text)
     return text
+
+
+def _contains_token_with_boundary(text: str, token: str) -> bool:
+    """Kiểm tra từ khóa ngắn (như LOA, NOA, MANIFEST) theo ranh giới không phải chữ-số để tránh khớp nhầm từ khác."""
+    escaped = re.escape(token)
+    pattern = rf"(?:^|[^A-Z0-9]){escaped}(?:$|[^A-Z0-9])"
+    return bool(re.search(pattern, text))
 
 
 def extract_text_from_pdf(file_path: str) -> Tuple[str, str]:
@@ -156,14 +215,20 @@ def extract_text_from_excel(file_path: str) -> Tuple[str, str]:
 
 def extract_text_from_docx(file_path: str) -> Tuple[str, str]:
     """
-    Đọc text từ file Word (.docx) bằng python-docx (bao gồm cả đoạn văn và bảng biểu).
-    Giữ nguyên định dạng gốc của file tải lên, không convert sang PDF/Word khác.
+    Đọc text từ file Word (.docx) bằng python-docx (bao gồm đoạn văn, header và bảng biểu).
+    Giữ nguyên định dạng gốc của file tải lên.
     Trả về (first_section_text, full_text).
     """
     para_lines = []
     table_lines = []
     try:
         doc = docx.Document(file_path)
+        for section in doc.sections:
+            for p in section.header.paragraphs:
+                txt = normalize_extracted_text(p.text.strip())
+                if txt:
+                    para_lines.append(txt)
+
         for p in doc.paragraphs:
             txt = normalize_extracted_text(p.text.strip())
             if txt:
@@ -185,37 +250,45 @@ def extract_text_from_docx(file_path: str) -> Tuple[str, str]:
 
     all_lines = para_lines + table_lines
     full_text = "\n".join(all_lines)
-    first_page_text = "\n".join(all_lines[:40])
+    first_page_text = "\n".join(all_lines[:50])
     return first_page_text, full_text
 
 
 def classify_document(first_page_text: str, original_filename: str) -> Tuple[str, str, str]:
     """
-    Phân loại chứng từ dựa trên:
-    1. Quét từ khóa mỏ neo (Anchor Keywords) ở trang đầu tiên.
-    2. Fallback: Quét tên file gốc nếu nội dung không khớp.
-    3. Nếu vẫn không nhận diện được -> UNCLASSIFIED.
-    Trả về: (doc_type, detected_method, detected_keyword)
+    Phân loại chứng từ dựa trên bộ 10 chứng từ Pre-Arrival:
+    1. Quét cụm từ khóa mỏ neo đa từ đặc hiệu ở trang đầu tiên (Primary).
+    2. Quét từ khóa ngắn theo ranh giới từ (Secondary).
+    3. Fallback: Quét tên file gốc nếu nội dung không khớp.
+    4. Nếu vẫn không nhận diện được -> UNCLASSIFIED (Ngoài checklist tiêu chuẩn).
     """
     if first_page_text and first_page_text.strip():
         upper_text = first_page_text.upper()
         unaccented_text = strip_accents(first_page_text)
-        for doc_type, keywords in ANCHOR_KEYWORDS:
+
+        for doc_type, keywords in ANCHOR_KEYWORDS_PRIMARY:
             for kw in keywords:
                 kw_upper = kw.upper()
-                if kw_upper in upper_text or strip_accents(kw_upper) in unaccented_text:
+                kw_unacc = strip_accents(kw_upper)
+                if kw_upper in upper_text or kw_unacc in unaccented_text:
+                    return doc_type, "CONTENT_REGEX", kw
+
+        for doc_type, keywords in ANCHOR_KEYWORDS_SECONDARY:
+            for kw in keywords:
+                kw_upper = kw.upper()
+                kw_unacc = strip_accents(kw_upper)
+                if _contains_token_with_boundary(upper_text, kw_upper) or _contains_token_with_boundary(unaccented_text, kw_unacc):
                     return doc_type, "CONTENT_REGEX", kw
 
     base_name = os.path.splitext(original_filename or "")[0]
-    upper_name = base_name.upper()
-    unaccented_name = strip_accents(base_name)
+    upper_name = normalize_extracted_text(base_name).upper()
+    unaccented_name = strip_accents(normalize_extracted_text(base_name))
 
-    for doc_type, keywords in ANCHOR_KEYWORDS:
+    for doc_type, keywords in ANCHOR_KEYWORDS_PRIMARY:
         for kw in keywords:
-            kw_norm = kw.upper().replace(" ", "[\\s_\\-]*")
-            if re.search(kw_norm, upper_name, re.IGNORECASE) or re.search(
-                strip_accents(kw).replace(" ", "[\\s_\\-]*"), unaccented_name, re.IGNORECASE
-            ):
+            kw_norm = re.escape(kw.upper()).replace(r"\ ", r"[\s_\-\.]*")
+            kw_unacc_norm = re.escape(strip_accents(kw)).replace(r"\ ", r"[\s_\-\.]*")
+            if re.search(kw_norm, upper_name, re.IGNORECASE) or re.search(kw_unacc_norm, unaccented_name, re.IGNORECASE):
                 return doc_type, "FILENAME_FALLBACK", f"Filename: {kw}"
 
     for doc_type, pattern in FILENAME_FALLBACK_PATTERNS:
@@ -228,12 +301,12 @@ def classify_document(first_page_text: str, original_filename: str) -> Tuple[str
 
 def extract_vessel_name_from_text(text: str) -> str:
     """
-    Dùng Regex tìm chuỗi đứng sau 'Vessel Name:', 'Vessel:' hoặc 'M/V:' trong nội dung file.
+    Dùng Regex tìm chuỗi đứng sau 'Vessel Name:', 'Vessel:', 'M/V:' hoặc 'Name of Ship:' trong nội dung file.
     """
     if not text:
         return ""
     pattern = re.compile(
-        r"(?:Vessel\s*Name|Vessel|M/V)\s*[:\-]\s*([^\r\n\|\;\,]+)",
+        r"(?:Vessel\s*Name|Name\s*of\s*Ship|Vessel|M/V)\s*[:\-]\s*([^\r\n\|\;\,]+)",
         re.IGNORECASE,
     )
     match = pattern.search(text)
@@ -249,48 +322,6 @@ def extract_vessel_name_from_text(text: str) -> str:
     return raw_vessel
 
 
-def extract_shipment_counts_and_codes(text: str, doc_type: str) -> Tuple[int, List[str]]:
-    """
-    Đối chiếu số lượng lô hàng (B/L hoặc Container):
-    - Tìm 'Total B/Ls: (\\d+)' (đặc biệt trong MANIFEST)
-    - Đếm các mã vận đơn chuẩn 'BL-\\d+'
-    - Hoặc đếm số mã Container chuẩn ISO '[A-Z]{4}\\d{7}'
-    Trả về: (extracted_count, unique_codes_list)
-    """
-    if not text:
-        return 0, []
-
-    bl_matches = re.findall(r"\bBL-\d+\b", text, flags=re.IGNORECASE)
-    unique_bls = []
-    seen_bls = set()
-    for code in bl_matches:
-        c_up = code.upper()
-        if c_up not in seen_bls:
-            seen_bls.add(c_up)
-            unique_bls.append(c_up)
-
-    cont_matches = re.findall(r"\b[A-Z]{4}\d{7}\b", text)
-    unique_conts = []
-    seen_conts = set()
-    for code in cont_matches:
-        c_up = code.upper()
-        if c_up not in seen_conts:
-            seen_conts.add(c_up)
-            unique_conts.append(c_up)
-
-    codes = unique_bls if len(unique_bls) > 0 else unique_conts
-
-    total_bl_match = re.search(r"Total\s+B/Ls?\s*[:\-]\s*(\d+)", text, flags=re.IGNORECASE)
-    declared_total = int(total_bl_match.group(1)) if total_bl_match else 0
-
-    if doc_type == "MANIFEST" and declared_total > 0:
-        count = max(declared_total, len(codes))
-    else:
-        count = len(codes) if len(codes) > 0 else declared_total
-
-    return count, codes
-
-
 def parse_and_validate_file(
     file_path: str,
     original_filename: str,
@@ -300,9 +331,8 @@ def parse_and_validate_file(
     """
     Hàm tổng hợp xử lý 1 file (.pdf, .xlsx, .docx):
     1. Trích xuất văn bản (PyMuPDF cho PDF, openpyxl cho Excel, python-docx cho Word).
-    2. Tự động phân loại chứng từ bằng Anchor Keywords (hoặc dùng forced_doc_type khi chọn 1-click).
+    2. Tự động phân loại chứng từ theo bộ 10 chứng từ Pre-Arrival (hoặc UNCLASSIFIED nếu ngoài checklist).
     3. Kiểm tra chéo tên tàu (Cross-validation WRONG_VESSEL).
-    4. Đếm số lượng B/L hoặc Container phục vụ đối chiếu với Manifest.
     """
     ext = os.path.splitext(original_filename or file_path)[1].lower()
     if ext == ".pdf":
@@ -317,7 +347,7 @@ def parse_and_validate_file(
     if forced_doc_type and forced_doc_type != "UNCLASSIFIED":
         doc_type = forced_doc_type
         detected_method = "MANUAL_1CLICK"
-        detected_keyword = f"1-Click: {forced_doc_type}"
+        detected_keyword = f"Manual: {forced_doc_type}"
     else:
         doc_type, detected_method, detected_keyword = classify_document(first_page_text, original_filename)
 
@@ -329,7 +359,16 @@ def parse_and_validate_file(
     error_code = ""
     error_message = ""
 
-    if detected_vessel and not is_same_vessel(detected_vessel, current_vessel_name):
+    vessel_mismatch = bool(detected_vessel and not is_same_vessel(detected_vessel, current_vessel_name))
+
+    if vessel_mismatch and doc_type == "UNCLASSIFIED":
+        is_wrong_vessel = 1
+        error_code = "WRONG_VESSEL"
+        error_message = (
+            f"Cảnh báo: File không nằm trong checklist tiêu chuẩn! "
+            f"(Nội dung file ghi tàu {detected_vessel}, không khớp với tàu {current_vessel_name})"
+        )
+    elif vessel_mismatch:
         is_wrong_vessel = 1
         error_code = "WRONG_VESSEL"
         error_message = (
@@ -338,9 +377,7 @@ def parse_and_validate_file(
         )
     elif doc_type == "UNCLASSIFIED":
         error_code = "UNCLASSIFIED"
-        error_message = "Không nhận diện được loại chứng từ tự động. Vui lòng chọn loại giấy tờ bằng nút Dropdown (1-click)."
-
-    extracted_count, extracted_codes = extract_shipment_counts_and_codes(full_text or first_page_text, doc_type)
+        error_message = "Cảnh báo: File không nằm trong checklist tiêu chuẩn!"
 
     preview_source = (first_page_text or full_text or "").strip()
     preview_text = re.sub(r"\n{3,}", "\n\n", preview_source)[:600]
@@ -353,7 +390,7 @@ def parse_and_validate_file(
         "is_wrong_vessel": is_wrong_vessel,
         "error_code": error_code,
         "error_message": error_message,
-        "extracted_count": extracted_count,
-        "extracted_codes": extracted_codes,
+        "extracted_count": 0,
+        "extracted_codes": [],
         "extracted_text_preview": preview_text,
     }

@@ -2,7 +2,7 @@ import os
 import json
 import base64
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 
 import requests
@@ -137,7 +137,7 @@ def _call_bridge(payload: Dict[str, Any], timeout: int = 45) -> Dict[str, Any]:
 
         data = resp.json()
         if data.get("ok"):
-            _last_sync_info["last_sync_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            _last_sync_info["last_sync_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             _last_sync_info["last_sync_status"] = "OK"
             _last_sync_info["last_error"] = ""
             if data.get("rootFolderUrl"):
@@ -292,8 +292,9 @@ def bg_upload_doc_and_sync(
     local_file_path: str,
     stored_filename: str,
     mime_type: str,
+    sub_folder_name: str = "",
 ) -> None:
-    """BackgroundTask: Đẩy file chứng từ hợp lệ đã đổi tên chuẩn lên thư mục tàu trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Đẩy file chứng từ lên thư mục tàu (hoặc subfolder Hồ sơ bổ sung) trên Google Drive và đồng bộ DB."""
     if not is_bridge_enabled():
         return
     if not os.path.exists(local_file_path):
@@ -308,6 +309,7 @@ def bg_upload_doc_and_sync(
             {
                 "action": "UPLOAD_DOC",
                 "vesselFolderName": vessel_folder_name,
+                "subFolderName": sub_folder_name,
                 "fileName": stored_filename,
                 "mimeType": mime_type,
                 "fileBase64": b64_data,
@@ -333,8 +335,9 @@ def bg_rename_doc_and_sync(
     local_file_path: str,
     mime_type: str,
     replace_existing: bool = True,
+    target_sub_folder_name: str = "",
 ) -> None:
-    """BackgroundTask: Đổi tên file trên Google Drive (hoặc upload lên Drive khi vừa xác nhận file) và đồng bộ DB."""
+    """BackgroundTask: Đổi tên/chuyển thư mục trên Google Drive (hoặc upload mới khi vừa xác nhận file) và đồng bộ DB."""
     if not is_bridge_enabled():
         return
     if gdrive_file_id:
@@ -343,6 +346,8 @@ def bg_rename_doc_and_sync(
                 "action": "RENAME_DOC",
                 "fileId": gdrive_file_id,
                 "newFileName": new_stored_filename,
+                "vesselFolderName": vessel_folder_name,
+                "targetSubFolderName": target_sub_folder_name,
                 "replaceExistingInFolder": replace_existing,
             },
             timeout=30,
@@ -359,6 +364,7 @@ def bg_rename_doc_and_sync(
         local_file_path=local_file_path,
         stored_filename=new_stored_filename,
         mime_type=mime_type,
+        sub_folder_name=target_sub_folder_name,
     )
 
 
@@ -396,7 +402,12 @@ def fetch_vessel_folder_from_gdrive(
     )
 
 
-def bg_delete_doc_and_sync(gdrive_file_id: str, vessel_folder_name: str, stored_filename: str) -> None:
+def bg_delete_doc_and_sync(
+    gdrive_file_id: str,
+    vessel_folder_name: str,
+    stored_filename: str,
+    sub_folder_name: str = "",
+) -> None:
     """BackgroundTask: Xóa file chứng từ trên Google Drive và đồng bộ DB."""
     if not is_bridge_enabled():
         return
@@ -406,6 +417,7 @@ def bg_delete_doc_and_sync(gdrive_file_id: str, vessel_folder_name: str, stored_
                 "action": "DELETE_DOC",
                 "fileId": gdrive_file_id,
                 "vesselFolderName": vessel_folder_name,
+                "subFolderName": sub_folder_name,
                 "fileName": stored_filename,
             },
             timeout=30,
@@ -421,12 +433,14 @@ def bg_batch_delete_docs_and_sync(items: List[Dict[str, str]]) -> None:
         fid = it.get("gdrive_file_id") or ""
         vfolder = it.get("vessel_folder_name") or ""
         sname = it.get("stored_filename") or ""
+        sub_f = it.get("sub_folder") or ""
         if fid or sname:
             _call_bridge(
                 {
                     "action": "DELETE_DOC",
                     "fileId": fid,
                     "vesselFolderName": vfolder,
+                    "subFolderName": sub_f,
                     "fileName": sname,
                 },
                 timeout=25,
@@ -461,6 +475,22 @@ def bg_delete_vessel_folder_and_sync(gdrive_folder_id: str, vessel_folder_name: 
         },
         timeout=30,
     )
+    sync_db_to_gdrive()
+
+
+def bg_batch_delete_vessel_folders_and_sync(folders: List[Dict[str, str]]) -> None:
+    """BackgroundTask: Xóa hàng loạt thư mục tàu trên Google Drive và đồng bộ DB."""
+    if not is_bridge_enabled():
+        return
+    for fld in folders:
+        _call_bridge(
+            {
+                "action": "DELETE_VESSEL_FOLDER",
+                "folderId": fld.get("gdrive_folder_id", ""),
+                "vesselFolderName": fld.get("folder_name", ""),
+            },
+            timeout=25,
+        )
     sync_db_to_gdrive()
 
 

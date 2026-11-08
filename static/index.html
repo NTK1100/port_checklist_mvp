@@ -60,6 +60,7 @@
         'bg-[#10B981]': toast.type === 'success',
         'bg-[#F59E0B]': toast.type === 'warning',
         'bg-[#EF4444]': toast.type === 'error',
+        'bg-[#0284C7]': toast.type === 'sky',
         'bg-slate-400': toast.type === 'info'
       }"
     ></span>
@@ -76,39 +77,45 @@
     class="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#F8FAFC] overflow-y-auto"
   >
     <div class="w-full max-w-[400px] bg-white rounded-xl enterprise-border shadow-sm p-6 sm:p-7">
-      <!-- Brand Header -->
-      <div class="flex items-center gap-3 mb-6">
-        <div class="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center font-mono-code text-xs font-bold shadow-sm">
-          PC
+      <!-- Top right language switch on login -->
+      <div class="flex items-center justify-between mb-6">
+        <div class="flex items-center gap-3">
+          <div class="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center font-mono-code text-xs font-bold shadow-sm">
+            PC
+          </div>
+          <div>
+            <h1 class="text-base font-semibold text-slate-900 tracking-tight">PortCall Docs</h1>
+            <p class="text-xs text-slate-500" x-text="t('loginSubtitle')"></p>
+          </div>
         </div>
-        <div>
-          <h1 class="text-base font-semibold text-slate-900 tracking-tight">PortCall Docs</h1>
-          <p class="text-xs text-slate-500">Đăng nhập hệ thống quản lý chứng từ tàu</p>
+        <div class="flex items-center bg-slate-100 p-0.5 rounded-md text-[11px] font-medium">
+          <button type="button" @click="setLang('vi')" class="px-1.5 py-0.5 rounded transition" :class="lang === 'vi' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">🇻🇳 VI</button>
+          <button type="button" @click="setLang('en')" class="px-1.5 py-0.5 rounded transition" :class="lang === 'en' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">🇬🇧 EN</button>
         </div>
       </div>
 
       <!-- Login Form -->
       <form @submit.prevent="submitLogin()" class="space-y-4">
         <div>
-          <label class="block text-xs font-medium text-slate-700 mb-1.5">Tên đăng nhập</label>
+          <label class="block text-xs font-medium text-slate-700 mb-1.5" x-text="t('username')"></label>
           <input
             type="text"
             x-model="loginForm.username"
             required
             autocomplete="username"
-            placeholder="admin, ops_kien hoặc viewer"
+            placeholder="admin, ops_kien, viewer"
             class="w-full h-9 px-3 rounded-lg enterprise-border text-xs font-mono-code text-slate-900 bg-white focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 transition"
           />
         </div>
 
         <div>
           <div class="flex items-center justify-between mb-1.5">
-            <label class="block text-xs font-medium text-slate-700">Mật khẩu</label>
+            <label class="block text-xs font-medium text-slate-700" x-text="t('password')"></label>
             <button
               type="button"
               @click="showPassword = !showPassword"
               class="text-[11px] text-slate-400 hover:text-slate-700 transition"
-              x-text="showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'"
+              x-text="showPassword ? t('hidePassword') : t('showPassword')"
             ></button>
           </div>
           <input
@@ -116,7 +123,7 @@
             x-model="loginForm.password"
             required
             autocomplete="current-password"
-            placeholder="Nhập mật khẩu"
+            :placeholder="t('enterPassword')"
             class="w-full h-9 px-3 rounded-lg enterprise-border text-xs font-mono-code text-slate-900 bg-white focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 transition"
           />
         </div>
@@ -134,15 +141,15 @@
           :disabled="isLoading"
           class="w-full h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-medium shadow-sm transition flex items-center justify-center"
         >
-          <span x-show="!isLoading">Đăng nhập</span>
-          <span x-show="isLoading" class="font-mono-code">Đang xác thực...</span>
+          <span x-show="!isLoading" x-text="t('signIn')"></span>
+          <span x-show="isLoading" class="font-mono-code" x-text="t('authenticating')"></span>
         </button>
       </form>
 
-      <!-- Quick-fill Demo Accounts (1-Click) -->
+      <!-- Quick-fill Demo Accounts -->
       <div class="mt-6 pt-5 border-t border-[#E2E8F0]">
         <div class="flex items-center justify-between mb-2.5">
-          <span class="text-[11px] font-medium text-slate-500">Tài khoản Demo (Bấm để đăng nhập 1-Click):</span>
+          <span class="text-[11px] font-medium text-slate-500" x-text="t('demoAccountsHint')"></span>
         </div>
 
         <div class="space-y-1.5">
@@ -152,7 +159,7 @@
             class="w-full px-3 py-2 rounded-lg enterprise-border hover:border-slate-400 hover:bg-slate-50 flex items-center justify-between text-left transition"
           >
             <div>
-              <div class="text-xs font-semibold text-slate-900">Quản trị viên (Full Access)</div>
+              <div class="text-xs font-semibold text-slate-900" x-text="t('roleAdminLabel')"></div>
               <div class="text-[11px] font-mono-code text-slate-500">admin / Admin@123</div>
             </div>
             <span class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-slate-900 text-white">ADMIN</span>
@@ -164,7 +171,7 @@
             class="w-full px-3 py-2 rounded-lg enterprise-border hover:border-slate-400 hover:bg-slate-50 flex items-center justify-between text-left transition"
           >
             <div>
-              <div class="text-xs font-semibold text-slate-900">Chuyên viên Chứng từ</div>
+              <div class="text-xs font-semibold text-slate-900" x-text="t('roleOpsLabel')"></div>
               <div class="text-[11px] font-mono-code text-slate-500">ops_kien / Ops@123</div>
             </div>
             <span class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-blue-50 text-blue-700 border border-blue-200">OPS</span>
@@ -176,7 +183,7 @@
             class="w-full px-3 py-2 rounded-lg enterprise-border hover:border-slate-400 hover:bg-slate-50 flex items-center justify-between text-left transition"
           >
             <div>
-              <div class="text-xs font-semibold text-slate-900">Ban Giám đốc / Cảng vụ (Chỉ xem)</div>
+              <div class="text-xs font-semibold text-slate-900" x-text="t('roleViewerLabel')"></div>
               <div class="text-[11px] font-mono-code text-slate-500">viewer / View@123</div>
             </div>
             <span class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-slate-100 text-slate-600 border border-slate-200">VIEWER</span>
@@ -187,142 +194,131 @@
   </div>
 
   <!-- ========================================================================= -->
-  <!-- AUTHENTICATED SHELL (TOP BAR 48PX + 3 VIEWS)                              -->
+  <!-- AUTHENTICATED SHELL (TOP BAR + 3 VIEWS)                                   -->
   <!-- ========================================================================= -->
   <div x-cloak x-show="authChecked && currentUser" class="flex-1 flex flex-col min-h-screen">
 
     <!-- TOP NAVIGATION BAR (48px) -->
-    <header class="h-12 bg-white border-b border-[#E2E8F0] px-4 flex items-center justify-between sticky top-0 z-30">
-      <!-- Left: Brand + View Tabs -->
-      <div class="flex items-center gap-5">
-        <div class="flex items-center gap-2">
+    <header class="h-12 bg-white border-b border-[#E2E8F0] px-3.5 flex items-center justify-between sticky top-0 z-30 gap-2">
+      <!-- Left: Brand + View Tabs + Storage Indicator -->
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="flex items-center gap-2 shrink-0">
           <div class="w-6 h-6 rounded bg-slate-900 text-white flex items-center justify-center font-mono-code text-[11px] font-bold">
             PC
           </div>
-          <span class="text-sm font-semibold tracking-tight text-slate-900">PortCall Docs</span>
+          <span class="text-sm font-semibold tracking-tight text-slate-900 hidden sm:inline">PortCall Docs</span>
         </div>
 
-        <nav class="flex items-center gap-1">
+        <nav class="flex items-center gap-0.5">
           <button
             type="button"
             @click="switchTab('vessels')"
-            class="px-2.5 py-1 rounded-md text-xs font-medium transition"
+            class="px-2 py-1 rounded-md text-xs font-medium transition whitespace-nowrap"
             :class="activeTab === 'vessels' ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-900'"
-          >
-            Lịch Tàu
-          </button>
+            x-text="t('navVessels')"
+          ></button>
           <button
             type="button"
             x-show="currentUser && currentUser.role === 'ADMIN'"
             @click="switchTab('users')"
-            class="px-2.5 py-1 rounded-md text-xs font-medium transition"
+            class="px-2 py-1 rounded-md text-xs font-medium transition whitespace-nowrap"
             :class="activeTab === 'users' ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-900'"
-          >
-            Quản lý User & Cloud
-          </button>
+            x-text="t('navUsers')"
+          ></button>
           <button
             type="button"
             x-show="currentUser && currentUser.role === 'ADMIN'"
             @click="switchTab('audit')"
-            class="px-2.5 py-1 rounded-md text-xs font-medium transition"
+            class="px-2 py-1 rounded-md text-xs font-medium transition whitespace-nowrap"
             :class="activeTab === 'audit' ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-900'"
-          >
-            Audit Logs
-          </button>
+            x-text="t('navAudit')"
+          ></button>
         </nav>
 
-        <!-- Storage Mode Indicator (Google Drive Cloud vs Local Hybrid) -->
         <div
-          class="hidden lg:flex items-center gap-1.5 px-2 py-0.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code"
-          :title="gdriveStatus.enabled ? ('Đồng bộ Google Drive 2 chiều: ' + (gdriveStatus.last_sync_at || 'Sẵn sàng')) : 'Chế độ ổ cứng cục bộ (Hybrid Local)'"
+          class="hidden xl:flex items-center gap-1.5 px-2 py-0.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code shrink-0"
+          :title="gdriveStatus.enabled ? ('Google Drive 2-Way Sync: ' + formatDateTime(gdriveStatus.last_sync_at, true)) : 'Local Storage'"
         >
-          <span
-            class="w-1.5 h-1.5 rounded-full"
-            :class="gdriveStatus.enabled ? 'bg-[#10B981]' : 'bg-slate-400'"
-          ></span>
-          <span
-            class="text-slate-600"
-            x-text="gdriveStatus.enabled ? 'GDrive 2-Way Sync' : 'Local Storage'"
-          ></span>
+          <span class="w-1.5 h-1.5 rounded-full" :class="gdriveStatus.enabled ? 'bg-[#10B981]' : 'bg-slate-400'"></span>
+          <span class="text-slate-600" x-text="gdriveStatus.enabled ? 'GDrive Sync' : 'Local'"></span>
         </div>
       </div>
 
-      <!-- Right: Quick Filter + Action Buttons + User Profile -->
-      <div class="flex items-center gap-2.5">
+      <!-- Right: Filter + Action Buttons + Timezone + Language + Profile -->
+      <div class="flex items-center gap-2 shrink-0">
         <!-- Quick Status Filter -->
-        <div x-show="activeTab === 'vessels'" class="hidden md:flex items-center bg-slate-100 p-0.5 rounded-lg text-xs">
+        <div x-show="activeTab === 'vessels'" class="hidden xl:flex items-center bg-slate-100 p-0.5 rounded-lg text-[11px]">
           <button
             type="button"
             @click="filterColor = 'ALL'"
-            class="px-2 py-1 rounded-md transition"
+            class="px-2 py-1 rounded-md transition whitespace-nowrap"
             :class="filterColor === 'ALL' ? 'bg-white text-slate-900 font-medium shadow-sm' : 'text-slate-500 hover:text-slate-800'"
           >
-            Tất cả <span class="font-mono-code text-[11px] ml-0.5 text-slate-400" x-text="stats.total"></span>
+            <span x-text="t('filterAll')"></span> <span class="font-mono-code text-[10px] ml-0.5 text-slate-400" x-text="stats.total"></span>
           </button>
           <button
             type="button"
             @click="filterColor = 'RED'"
-            class="px-2 py-1 rounded-md transition flex items-center gap-1.5"
+            class="px-2 py-1 rounded-md transition flex items-center gap-1 whitespace-nowrap"
             :class="filterColor === 'RED' ? 'bg-white text-slate-900 font-medium shadow-sm' : 'text-slate-500 hover:text-slate-800'"
           >
             <span class="w-2 h-2 rounded-full bg-[#EF4444]"></span>
-            <span>Cần xử lý</span>
-            <span class="font-mono-code text-[11px] text-slate-400" x-text="stats.red"></span>
+            <span x-text="t('filterRed')"></span>
+            <span class="font-mono-code text-[10px] text-slate-400" x-text="stats.red"></span>
           </button>
           <button
             type="button"
             @click="filterColor = 'ORANGE'"
-            class="px-2 py-1 rounded-md transition flex items-center gap-1.5"
+            class="px-2 py-1 rounded-md transition flex items-center gap-1 whitespace-nowrap"
             :class="filterColor === 'ORANGE' ? 'bg-white text-slate-900 font-medium shadow-sm' : 'text-slate-500 hover:text-slate-800'"
           >
             <span class="w-2 h-2 rounded-full bg-[#F59E0B]"></span>
-            <span>Thiếu chứng từ</span>
-            <span class="font-mono-code text-[11px] text-slate-400" x-text="stats.orange"></span>
+            <span x-text="t('filterOrange')"></span>
+            <span class="font-mono-code text-[10px] text-slate-400" x-text="stats.orange"></span>
           </button>
           <button
             type="button"
             @click="filterColor = 'GREEN'"
-            class="px-2 py-1 rounded-md transition flex items-center gap-1.5"
+            class="px-2 py-1 rounded-md transition flex items-center gap-1 whitespace-nowrap"
             :class="filterColor === 'GREEN' ? 'bg-white text-slate-900 font-medium shadow-sm' : 'text-slate-500 hover:text-slate-800'"
           >
             <span class="w-2 h-2 rounded-full bg-[#10B981]"></span>
-            <span>Đủ hồ sơ</span>
-            <span class="font-mono-code text-[11px] text-slate-400" x-text="stats.green"></span>
+            <span x-text="t('filterGreen')"></span>
+            <span class="font-mono-code text-[10px] text-slate-400" x-text="stats.green"></span>
           </button>
         </div>
 
-        <!-- + Tạo tàu (Only ADMIN & OPS) -->
+        <!-- + Tạo tàu -->
         <button
           type="button"
           x-show="canEdit() && activeTab === 'vessels'"
           @click="openBatchCreateModal()"
-          class="h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition flex items-center gap-1"
+          class="h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition flex items-center gap-1 whitespace-nowrap"
         >
-          <span>+ Tạo tàu</span>
+          <span x-text="t('btnCreateVessel')"></span>
         </button>
 
-        <!-- Nạp File Demo Secondary Dropdown Menu (Only ADMIN & OPS) -->
+        <!-- Nạp File Demo Dropdown -->
         <div x-show="canEdit() && activeTab === 'vessels'" class="relative" @click.away="showDemoMenu = false">
           <button
             type="button"
             @click="showDemoMenu = !showDemoMenu"
-            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-50 text-slate-700 enterprise-border text-xs font-medium transition flex items-center gap-1.5"
+            class="h-7 px-2.5 rounded-md bg-white hover:bg-slate-50 text-slate-700 enterprise-border text-xs font-medium transition flex items-center gap-1 whitespace-nowrap"
           >
-            <span>Nạp File Demo</span>
+            <span x-text="t('btnDemoMenu')"></span>
             <svg class="w-3 h-3 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
             </svg>
           </button>
 
-          <!-- Dropdown Menu -->
           <div
             x-cloak
             x-show="showDemoMenu"
             x-transition.opacity.duration.100ms
-            class="absolute right-0 mt-1.5 w-72 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs"
+            class="absolute right-0 mt-1.5 w-80 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs max-h-[80vh] overflow-y-auto"
           >
             <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Kịch bản nhanh (<span x-text="selectedVessel?.vessel_name || 'Chưa chọn tàu'"></span>)
+              <span x-text="t('demoScenarioTitle')"></span> (<span x-text="selectedVessel?.vessel_name || '—'"></span>)
             </div>
             <button
               type="button"
@@ -330,7 +326,7 @@
               class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
             >
               <span class="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"></span>
-              <span>Nạp Manifest + VGM thiếu (3/5 B/L)</span>
+              <span x-text="t('demoPartial')"></span>
             </button>
             <button
               type="button"
@@ -338,7 +334,15 @@
               class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
             >
               <span class="w-2 h-2 rounded-full bg-[#10B981] shrink-0"></span>
-              <span>Nạp đủ 100% bộ hồ sơ (5/5 B/L)</span>
+              <span x-text="t('demoFull10')"></span>
+            </button>
+            <button
+              type="button"
+              @click="runDemoScenario('SUPPLEMENTARY_TEST'); showDemoMenu = false"
+              class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+            >
+              <span class="w-2 h-2 rounded-full bg-[#0284C7] shrink-0"></span>
+              <span x-text="t('demoOutChecklist')"></span>
             </button>
             <button
               type="button"
@@ -346,21 +350,11 @@
               class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
             >
               <span class="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"></span>
-              <span>Nạp file sai tên tàu (Chặn lưu Drive)</span>
-            </button>
-            <button
-              type="button"
-              @click="runDemoScenario('UNCLASSIFIED_TEST'); showDemoMenu = false"
-              class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
-            >
-              <span class="w-2 h-2 rounded-full bg-slate-400 shrink-0"></span>
-              <span>Nạp file scan mờ (Test xác nhận & Lưu Drive)</span>
+              <span x-text="t('demoWrongVessel')"></span>
             </button>
 
             <div class="my-1 border-t border-[#E2E8F0]"></div>
-            <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              Nạp từng file lẻ (.pdf, .xlsx, .docx)
-            </div>
+            <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('demoSingleFileTitle')"></div>
             <template x-for="s in sampleFiles" :key="s.filename">
               <button
                 type="button"
@@ -368,7 +362,7 @@
                 class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center justify-between gap-2"
               >
                 <span class="font-mono-code text-[11px] text-slate-800 truncate" x-text="s.filename"></span>
-                <span class="text-[10px] text-slate-400 truncate max-w-[130px]" x-text="s.description"></span>
+                <span class="text-[10px] text-slate-400 truncate max-w-[140px]" x-text="s.description"></span>
               </button>
             </template>
 
@@ -377,17 +371,46 @@
               type="button"
               @click="resetDemoData(); showDemoMenu = false"
               class="w-full px-3 py-1.5 text-left hover:bg-slate-50 text-slate-500 hover:text-slate-900 font-medium"
-            >
-              Khôi phục dữ liệu mẫu mặc định
-            </button>
+              x-text="t('demoReset')"
+            ></button>
           </div>
         </div>
 
-        <div class="h-4 w-[1px] bg-[#E2E8F0] mx-0.5"></div>
+        <!-- SETTINGS: TIMEZONE SELECTOR + VI/EN SWITCH (Persisted in localStorage) -->
+        <div class="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
+          <select
+            :value="String(tzOffset)"
+            @change="setTimezone($event.target.value)"
+            class="h-7 px-1.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code text-slate-700 focus:outline-none focus:border-slate-900 cursor-pointer"
+            :title="t('tzTitle')"
+          >
+            <option value="7">GMT+7 (VN)</option>
+            <option value="0">UTC (GMT+0)</option>
+            <option value="8">GMT+8 (SGP)</option>
+            <option value="9">GMT+9 (TYO)</option>
+            <option value="5.5">GMT+5:30</option>
+            <option value="-5">GMT-5</option>
+          </select>
 
-        <!-- Logged-in User Info + Role Badge + Logout -->
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-medium text-slate-700 hidden sm:inline" x-text="currentUser?.full_name || currentUser?.username"></span>
+          <div class="flex items-center bg-slate-100 p-0.5 rounded-md text-[11px] font-medium">
+            <button
+              type="button"
+              @click="setLang('vi')"
+              class="px-1.5 py-0.5 rounded transition whitespace-nowrap"
+              :class="lang === 'vi' ? 'bg-white text-slate-900 shadow-sm font-semibold' : 'text-slate-500 hover:text-slate-800'"
+            >🇻🇳 VI</button>
+            <button
+              type="button"
+              @click="setLang('en')"
+              class="px-1.5 py-0.5 rounded transition whitespace-nowrap"
+              :class="lang === 'en' ? 'bg-white text-slate-900 shadow-sm font-semibold' : 'text-slate-500 hover:text-slate-800'"
+            >🇬🇧 EN</button>
+          </div>
+        </div>
+
+        <!-- User Profile & Logout -->
+        <div class="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
+          <span class="text-xs font-medium text-slate-700 hidden lg:inline max-w-[120px] truncate" x-text="currentUser?.full_name || currentUser?.username"></span>
           <span
             class="px-1.5 py-0.5 rounded text-[10px] font-mono-code font-semibold uppercase border"
             :class="{
@@ -400,11 +423,10 @@
           <button
             type="button"
             @click="logout()"
-            class="text-xs text-slate-400 hover:text-slate-900 px-1.5 py-1 rounded transition"
-            title="Đăng xuất"
-          >
-            Đăng xuất
-          </button>
+            class="text-xs text-slate-400 hover:text-slate-900 px-1.5 py-1 rounded transition whitespace-nowrap"
+            :title="t('signOut')"
+            x-text="t('signOut')"
+          ></button>
         </div>
       </div>
     </header>
@@ -414,32 +436,105 @@
     <!-- ========================================================================= -->
     <div x-show="activeTab === 'vessels'" class="flex-1 flex overflow-hidden">
 
-      <!-- LEFT PANE: COMPACT VESSEL LIST WITH SORTING (WIDTH 320PX) -->
-      <aside class="w-80 shrink-0 bg-white border-r border-[#E2E8F0] flex flex-col h-[calc(100vh-48px)]">
+      <!-- LEFT PANE: VESSEL LIST + BULK SELECT + SORTING (WIDTH 328PX) -->
+      <aside class="w-[328px] shrink-0 bg-white border-r border-[#E2E8F0] flex flex-col h-[calc(100vh-48px)]">
         <div class="px-3.5 py-2.5 border-b border-[#E2E8F0] space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Danh sách tàu</span>
-            <span class="font-mono-code text-[11px] text-slate-400" x-text="sortedFilteredVessels().length + ' tàu'"></span>
+          <!-- Title Bar with Select All Checkbox -->
+          <div class="flex items-center justify-between gap-2">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                :checked="isAllVesselsSelected()"
+                @change="toggleSelectAllVessels()"
+                class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer"
+                :title="t('selectAll')"
+              />
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500" x-text="t('vesselsListTitle')"></span>
+              <span class="text-[11px] text-slate-400" x-show="sortedFilteredVessels().length > 0" x-text="'(' + t('selectAll') + ')'"></span>
+            </label>
+            <span class="font-mono-code text-[11px] text-slate-400" x-text="sortedFilteredVessels().length + ' ' + t('vesselUnit')"></span>
           </div>
 
-          <!-- Sorting Controls (ETA / Status / Name + Asc/Desc Toggle) -->
+          <!-- Bulk Vessel Actions Bar (Shown when >= 1 vessel is checked) -->
+          <div
+            x-cloak
+            x-show="selectedVesselIds.length > 0"
+            class="bg-slate-900 text-white rounded-lg p-2 space-y-1.5 text-[11px]"
+          >
+            <div class="flex items-center justify-between">
+              <span>
+                <span x-text="t('selectedCountPrefix')"></span>
+                <strong class="font-mono-code text-emerald-400" x-text="selectedVesselIds.length"></strong>
+                <span x-text="t('vesselUnit')"></span>
+              </span>
+              <button
+                type="button"
+                @click="selectedVesselIds = []"
+                class="text-slate-400 hover:text-white text-[10px]"
+                x-text="t('deselectAll')"
+              ></button>
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <div class="relative flex-1 min-w-[140px]" @click.away="showBulkExportMenu = false">
+                <button
+                  type="button"
+                  @click="showBulkExportMenu = !showBulkExportMenu"
+                  class="w-full h-7 px-2 rounded bg-white/10 hover:bg-white/20 text-white font-medium transition flex items-center justify-center gap-1"
+                >
+                  <span x-text="t('bulkExportBtn')"></span>
+                </button>
+                <div
+                  x-cloak
+                  x-show="showBulkExportMenu"
+                  class="absolute left-0 mt-1 w-44 bg-white text-slate-800 rounded-lg enterprise-border shadow-lg py-1 z-40 text-xs"
+                >
+                  <a
+                    :href="bulkExportUrl('pdf')"
+                    @click="showBulkExportMenu = false"
+                    class="block px-3 py-1.5 hover:bg-slate-50 font-medium flex items-center justify-between"
+                  >
+                    <span x-text="t('exportPdf')"></span>
+                    <span class="text-[10px] font-mono-code px-1 rounded bg-red-50 text-red-700">PDF</span>
+                  </a>
+                  <a
+                    :href="bulkExportUrl('xlsx')"
+                    @click="showBulkExportMenu = false"
+                    class="block px-3 py-1.5 hover:bg-slate-50 font-medium flex items-center justify-between"
+                  >
+                    <span x-text="t('exportXlsx')"></span>
+                    <span class="text-[10px] font-mono-code px-1 rounded bg-emerald-50 text-emerald-700">XLSX</span>
+                  </a>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                x-show="currentUser && currentUser.role === 'ADMIN'"
+                @click="batchDeleteSelectedVessels()"
+                :disabled="isLoading"
+                class="h-7 px-2.5 rounded bg-[#EF4444] hover:bg-red-600 text-white font-semibold transition flex items-center gap-1"
+              >
+                <span x-text="t('bulkDeleteVesselsBtn')"></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Sorting Controls -->
           <div class="flex items-center gap-1.5">
             <select
               x-model="sortBy"
               class="flex-1 h-7 px-2 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] text-slate-700 font-medium focus:outline-none focus:border-slate-900"
-              title="Tiêu chí sắp xếp danh sách tàu"
             >
-              <option value="ETA">Sắp xếp: Giờ cập cảng (ETA)</option>
-              <option value="STATUS">Sắp xếp: Trạng thái hồ sơ</option>
-              <option value="NAME">Sắp xếp: Tên tàu (A → Z)</option>
+              <option value="ETA" x-text="t('sortEta')"></option>
+              <option value="STATUS" x-text="t('sortStatus')"></option>
+              <option value="NAME" x-text="t('sortName')"></option>
             </select>
             <button
               type="button"
               @click="sortDir = (sortDir === 'asc' ? 'desc' : 'asc')"
-              class="h-7 px-2 rounded-md enterprise-border bg-[#F8FAFC] hover:bg-slate-100 text-[11px] font-mono-code font-semibold text-slate-700 transition flex items-center gap-1"
-              :title="sortDir === 'asc' ? 'Đang sắp xếp Tăng dần (Bấm để đảo chiều Giảm dần)' : 'Đang sắp xếp Giảm dần (Bấm để đảo chiều Tăng dần)'"
+              class="h-7 px-2 rounded-md enterprise-border bg-[#F8FAFC] hover:bg-slate-100 text-[11px] font-mono-code font-semibold text-slate-700 transition flex items-center gap-1 whitespace-nowrap"
             >
-              <span x-text="sortDir === 'asc' ? '↑ Tăng' : '↓ Giảm'"></span>
+              <span x-text="sortDir === 'asc' ? t('sortAsc') : t('sortDesc')"></span>
             </button>
           </div>
         </div>
@@ -451,15 +546,22 @@
               @dragover.prevent="if (canEdit()) dragOverVesselId = vessel.id"
               @dragleave.prevent="if (dragOverVesselId === vessel.id) dragOverVesselId = null"
               @drop.prevent="if (canEdit()) handleDropOnVesselCard($event, vessel.id)"
-              class="px-3.5 py-3 cursor-pointer transition-colors"
+              class="px-3.5 py-2.5 cursor-pointer transition-colors"
               :class="[
                 selectedVesselId === vessel.id ? 'bg-slate-100/90' : 'hover:bg-slate-50/80',
                 dragOverVesselId === vessel.id ? 'dropzone-hover' : ''
               ]"
             >
-              <!-- Row 1: 8px Status Dot + Vessel Name -->
+              <!-- Row 1: Checkbox + 8px Status Dot + Vessel Name + Progress Counter -->
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
+                  <input
+                    type="checkbox"
+                    :value="vessel.id"
+                    :checked="selectedVesselIds.includes(vessel.id)"
+                    @click.stop="toggleVesselSelection(vessel.id)"
+                    class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
+                  />
                   <span
                     class="w-2 h-2 rounded-full shrink-0"
                     :class="{
@@ -470,16 +572,26 @@
                   ></span>
                   <span class="text-xs font-semibold text-slate-900 truncate" x-text="vessel.vessel_name"></span>
                 </div>
-                <span
-                  class="font-mono-code text-[11px] text-slate-600 font-medium shrink-0"
-                  x-text="vessel.completed_checklist_count + '/' + vessel.total_checklist_count"
-                ></span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span
+                    x-show="(vessel.supplementary_count || 0) > 0"
+                    class="px-1 py-0.5 rounded bg-sky-50 text-[#0284C7] border border-sky-200 font-mono-code text-[9px] font-semibold"
+                    :title="t('supplementaryDocs')"
+                    x-text="'+' + vessel.supplementary_count"
+                  ></span>
+                  <span
+                    class="font-mono-code text-[11px] text-slate-600 font-medium"
+                    x-text="vessel.completed_checklist_count + '/' + vessel.total_checklist_count"
+                  ></span>
+                </div>
               </div>
 
-              <!-- Row 2: ETA (Mono) + Thin Progress Bar -->
-              <div class="mt-2 flex items-center justify-between gap-3">
-                <span class="font-mono-code text-[11px] text-slate-500" x-text="'ETA: ' + vessel.eta"></span>
-                <div class="w-20 h-1 bg-slate-200 rounded-full overflow-hidden">
+              <!-- Row 2: Vessel Type + ETA (Selected Timezone) + Progress Bar -->
+              <div class="mt-1.5 pl-5 flex items-center justify-between gap-2">
+                <div class="min-w-0 flex items-center gap-1.5 truncate">
+                  <span class="font-mono-code text-[10px] text-slate-500 truncate" x-text="'ETA: ' + formatDateTime(vessel.eta, false)"></span>
+                </div>
+                <div class="w-16 h-1 bg-slate-200 rounded-full overflow-hidden shrink-0">
                   <div
                     class="h-full rounded-full transition-all duration-300"
                     :class="{
@@ -494,36 +606,31 @@
             </div>
           </template>
 
-          <div x-show="sortedFilteredVessels().length === 0" class="p-6 text-center text-xs text-slate-400">
-            Không có tàu nào khớp bộ lọc.
-          </div>
+          <div x-show="sortedFilteredVessels().length === 0" class="p-6 text-center text-xs text-slate-400" x-text="t('noVesselsMatch')"></div>
         </div>
       </aside>
 
       <!-- RIGHT PANE: VESSEL DETAIL & DATA TABLE -->
-      <main class="flex-1 overflow-y-auto h-[calc(100vh-48px)] p-6">
-        <div x-show="selectedVessel" class="max-w-5xl mx-auto space-y-4">
+      <main class="flex-1 overflow-y-auto h-[calc(100vh-48px)] p-5">
+        <div x-show="selectedVessel" class="max-w-6xl mx-auto space-y-3">
 
-          <!-- VESSEL COMPACT HEADER (WITH EDIT ETA BUTTON, 2-WAY DRIVE SYNC & DROPDOWN EXPORT REPORT) -->
-          <div class="bg-white rounded-xl enterprise-border px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div class="space-y-1.5">
+          <!-- VESSEL COMPACT HEADER (NO B/L COUNT!) -->
+          <div class="bg-white rounded-xl enterprise-border px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div class="space-y-1">
               <div class="flex items-center gap-2.5 flex-wrap">
                 <h2 class="text-base font-bold text-slate-900 tracking-tight" x-text="selectedVessel?.vessel_name"></h2>
-                <span class="px-2 py-0.5 rounded bg-slate-100 text-xs text-slate-600 font-medium" x-text="selectedVessel?.vessel_type_label"></span>
+                <span class="px-2 py-0.5 rounded bg-slate-100 text-xs text-slate-700 font-medium" x-text="vesselTypeLabel(selectedVessel)"></span>
 
-                <!-- Nút sửa thông tin tàu & giờ cập cảng (ETA) -->
                 <button
                   type="button"
                   x-show="canEdit()"
                   @click="openEditVesselModal()"
                   class="px-2 py-0.5 rounded enterprise-border bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-600 hover:text-slate-900 transition flex items-center gap-1"
-                  title="Chỉnh sửa Tên tàu, Loại tàu hoặc Giờ cập cảng (ETA)"
                 >
-                  <span>✎ Sửa thông tin / ETA</span>
+                  <span x-text="t('btnEditVessel')"></span>
                 </button>
 
                 <div class="h-3.5 w-[1px] bg-[#E2E8F0]"></div>
-                <!-- 8px Status Dot + Status Label -->
                 <div class="flex items-center gap-1.5">
                   <span
                     class="w-2 h-2 rounded-full"
@@ -546,23 +653,31 @@
               </div>
 
               <div class="flex items-center gap-4 text-xs text-slate-500 flex-wrap">
-                <span>Giờ cập cảng (ETA): <strong class="font-mono-code font-semibold text-slate-800" x-text="selectedVessel?.eta"></strong></span>
-                <span>Tổng B/L theo Manifest: <strong class="font-mono-code font-semibold text-slate-800" x-text="(selectedVessel?.expected_bl_count || 0) + ' B/L'"></strong></span>
+                <span>
+                  <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>):
+                  <strong class="font-mono-code font-semibold text-slate-800" x-text="formatDateTime(selectedVessel?.eta, false)"></strong>
+                </span>
+                <span>
+                  <span x-text="t('preArrivalProgress')"></span>:
+                  <strong class="font-mono-code font-semibold text-slate-800" x-text="(selectedVessel?.completed_checklist_count || 0) + '/' + (selectedVessel?.total_checklist_count || 10)"></strong>
+                </span>
+                <span x-show="(selectedVessel?.supplementary_count || 0) > 0" class="text-[#0284C7] font-medium">
+                  · <span x-text="t('supplementaryDocs')"></span>:
+                  <strong class="font-mono-code" x-text="selectedVessel?.supplementary_count"></strong>
+                </span>
               </div>
             </div>
 
-            <!-- Header Actions: 2-Way Sync Drive, Folder Drive, Dropdown Xuất báo cáo ▾, Làm trống, Xóa tàu -->
+            <!-- Header Actions -->
             <div class="flex flex-wrap items-center gap-2">
-              <!-- Nút Đồng bộ 2 chiều Google Drive -->
               <button
                 type="button"
                 @click="syncVesselFromDrive(selectedVessel.id, false)"
-                :disabled="isLoading"
+                :disabled="isLoading || isSyncingDrive"
                 class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-700 font-medium transition flex items-center gap-1.5"
-                title="Quét thư mục tàu trên Google Drive để nhận file mới, tự động đọc nội dung & đổi tên chuẩn"
               >
                 <span :class="isSyncingDrive ? 'animate-spin inline-block' : ''">↻</span>
-                <span>Đồng bộ Drive</span>
+                <span x-text="t('btnSyncDrive')"></span>
               </button>
 
               <a
@@ -571,20 +686,19 @@
                 target="_blank"
                 rel="noopener"
                 class="h-7 px-2.5 rounded-md enterprise-border bg-emerald-50/70 hover:bg-emerald-50 border-emerald-200 text-xs text-emerald-800 font-medium transition flex items-center gap-1.5"
-                title="Mở thư mục tàu trên Google Drive"
               >
                 <span class="w-1.5 h-1.5 rounded-full bg-[#10B981]"></span>
-                <span>Folder Drive ↗</span>
+                <span x-text="t('btnDriveFolder')"></span>
               </a>
 
-              <!-- Gom nút "Xuất báo cáo ▾" (PDF / Word / Excel) -->
+              <!-- Export Report Dropdown -->
               <div class="relative" @click.away="showExportMenu = false">
                 <button
                   type="button"
                   @click="showExportMenu = !showExportMenu"
                   class="h-7 px-2.5 rounded-md enterprise-border bg-slate-900 hover:bg-slate-800 text-xs text-white font-medium transition flex items-center gap-1.5"
                 >
-                  <span>Xuất báo cáo ▾</span>
+                  <span x-text="t('btnExportReport')"></span>
                 </button>
 
                 <div
@@ -594,27 +708,27 @@
                   class="absolute right-0 mt-1.5 w-48 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs"
                 >
                   <a
-                    :href="selectedVessel ? `/api/vessels/${selectedVessel.id}/export/pdf` : '#'"
+                    :href="exportVesselUrl(selectedVessel?.id, 'pdf')"
                     @click="showExportMenu = false"
                     class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
                   >
-                    <span>Xuất PDF (.pdf)</span>
+                    <span x-text="t('exportPdf')"></span>
                     <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-red-50 text-red-700">PDF</span>
                   </a>
                   <a
-                    :href="selectedVessel ? `/api/vessels/${selectedVessel.id}/export/docx` : '#'"
+                    :href="exportVesselUrl(selectedVessel?.id, 'docx')"
                     @click="showExportMenu = false"
                     class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
                   >
-                    <span>Xuất Word (.docx)</span>
+                    <span x-text="t('exportDocx')"></span>
                     <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">DOCX</span>
                   </a>
                   <a
-                    :href="selectedVessel ? `/api/vessels/${selectedVessel.id}/export/xlsx` : '#'"
+                    :href="exportVesselUrl(selectedVessel?.id, 'xlsx')"
                     @click="showExportMenu = false"
                     class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
                   >
-                    <span>Xuất Excel (.xlsx)</span>
+                    <span x-text="t('exportXlsx')"></span>
                     <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">XLSX</span>
                   </a>
                 </div>
@@ -626,9 +740,8 @@
                 @click="clearVesselFiles(selectedVessel.id)"
                 :disabled="isLoading"
                 class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-600 font-medium transition"
-              >
-                Làm trống
-              </button>
+                x-text="t('btnClearFiles')"
+              ></button>
 
               <button
                 type="button"
@@ -636,22 +749,104 @@
                 @click="deleteVessel(selectedVessel.id)"
                 :disabled="isLoading"
                 class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-red-50 hover:text-red-600 hover:border-red-200 text-xs text-slate-500 font-medium transition"
-              >
-                Xóa tàu
-              </button>
+                x-text="t('btnDeleteVessel')"
+              ></button>
             </div>
           </div>
 
-          <!-- COMPACT DROPZONE (SUPPORTS .PDF, .XLSX, .DOCX + OVERWRITE MODE TOGGLE) -->
+          <!-- COMPACT OUT-OF-CHECKLIST & CONFLICT BARS (ABOVE DROPZONE SO TABLE HEADER STAYS AT TOP OF LIST) -->
+          <template x-for="conf in recentConflicts" :key="conf.file_id">
+            <div class="bg-blue-50/90 border border-blue-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-blue-600 shrink-0"></span>
+                <span>
+                  <span x-text="t('conflictDupPrefix')"></span>
+                  (<strong class="font-mono-code" x-text="conf.base_standard_filename"></strong>) ·
+                  <strong class="font-mono-code" x-text="conf.stored_filename"></strong>
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  @click="replaceExistingFile(conf.file_id)"
+                  class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-medium transition"
+                  x-text="t('btnReplaceOld')"
+                ></button>
+                <button
+                  type="button"
+                  @click="dismissConflict(conf.file_id)"
+                  class="px-2 py-1 rounded bg-white border border-blue-200 text-slate-700 hover:bg-blue-100 font-medium transition"
+                  x-text="t('btnKeepBoth')"
+                ></button>
+              </div>
+            </div>
+          </template>
+
+          <!-- OUT-OF-CHECKLIST STAGED FILES ("Cảnh báo: File không nằm trong checklist tiêu chuẩn!" -> Assign 1 of 10 docs OR Hồ sơ bổ sung #0284C7) -->
+          <template x-for="uFile in (selectedVessel?.unclassified_files || [])" :key="uFile.id">
+            <div class="bg-amber-50/95 border border-amber-300 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2 min-w-0">
+                <input
+                  type="checkbox"
+                  x-show="canEdit()"
+                  :value="uFile.id"
+                  :checked="selectedFileIds.includes(uFile.id)"
+                  @change="toggleFileSelection(uFile.id)"
+                  class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
+                />
+                <span class="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"></span>
+                <span class="font-mono-code font-semibold text-amber-950 truncate max-w-[200px]" x-text="uFile.original_filename"></span>
+                <span class="text-amber-900 font-medium" x-text="formatUnclassifiedWarning(uFile)"></span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5 shrink-0" x-show="canEdit()">
+                <a
+                  :href="uFile.download_url"
+                  target="_blank"
+                  class="text-amber-800 hover:underline font-mono-code text-[11px] mr-1"
+                  x-text="t('viewFile')"
+                ></a>
+                <select
+                  x-model="stagedDocTypes[uFile.id]"
+                  x-init="if (!stagedDocTypes[uFile.id]) stagedDocTypes[uFile.id] = 'SHIP_PARTICULARS'"
+                  class="h-7 px-2 rounded bg-white border border-amber-300 text-[11px] font-mono-code text-slate-800 max-w-[190px] focus:outline-none"
+                >
+                  <template x-for="code in standardDocCodes" :key="code">
+                    <option :value="code" x-text="code + ' · ' + docTypeShortLabel(code)"></option>
+                  </template>
+                </select>
+                <button
+                  type="button"
+                  @click="confirmStagedFile(uFile.id, stagedDocTypes[uFile.id] || 'SHIP_PARTICULARS')"
+                  class="h-7 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
+                  x-text="t('btnAssignDoc')"
+                ></button>
+                <button
+                  type="button"
+                  @click="confirmStagedFile(uFile.id, 'SUPPLEMENTARY')"
+                  class="h-7 px-2.5 rounded bg-[#0284C7] hover:bg-sky-700 text-white font-semibold transition"
+                  x-text="t('btnConfirmSupplementary')"
+                ></button>
+                <button
+                  type="button"
+                  @click="deleteFile(uFile.id)"
+                  class="h-7 px-2 rounded bg-white border border-amber-300 text-red-600 hover:bg-red-600 hover:text-white font-semibold transition"
+                  :title="t('removeFileTip')"
+                >✕</button>
+              </div>
+            </div>
+          </template>
+
+          <!-- COMPACT DROPZONE -->
           <div
             x-show="canEdit()"
-            class="bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition"
+            class="bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 transition"
             :class="isDraggingOverMain ? 'dropzone-hover' : ''"
             @dragover.prevent="isDraggingOverMain = true"
             @dragleave.prevent="isDraggingOverMain = false"
             @drop.prevent="handleMainDrop($event)"
           >
-            <div @click="$refs.fileInput.click()" class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[260px]">
+            <div @click="$refs.fileInput.click()" class="flex items-center gap-2.5 cursor-pointer flex-1 min-w-[240px]">
               <input
                 type="file"
                 x-ref="fileInput"
@@ -664,69 +859,38 @@
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
               </svg>
               <span class="text-xs font-medium text-slate-600">
-                Kéo thả chứng từ (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>) hoặc <span class="text-slate-900 underline font-semibold">Chọn file tải lên</span>
-                <span class="text-[11px] text-slate-400 ml-1">(Khác đuôi mở rộng tự giữ tên gốc, không gắn _(2))</span>
+                <span x-text="t('dropzoneText')"></span>
+                (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>)
+                <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')"></span>
               </span>
             </div>
 
-            <!-- Tùy chọn khi upload trùng loại chứng từ & trùng định dạng -->
-            <div class="flex items-center gap-2 text-[11px] text-slate-600 shrink-0" @click.stop>
-              <span class="text-slate-400">Khi trùng định dạng:</span>
+            <div class="flex items-center gap-1.5 text-[11px] text-slate-600 shrink-0" @click.stop>
+              <span class="text-slate-400" x-text="t('dupModeLabel')"></span>
               <button
                 type="button"
                 @click="replaceOnUpload = false"
                 class="px-2 py-1 rounded border font-medium transition"
                 :class="!replaceOnUpload ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'"
-              >
-                Lưu bổ sung _(2)
-              </button>
+                x-text="t('dupModeKeep')"
+              ></button>
               <button
                 type="button"
                 @click="replaceOnUpload = true"
                 class="px-2 py-1 rounded border font-medium transition"
                 :class="replaceOnUpload ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'"
-              >
-                Ghi đè file cũ
-              </button>
+                x-text="t('dupModeReplace')"
+              ></button>
             </div>
           </div>
 
-          <!-- CONFLICT PROMPT BANNER (KHI VỪA UPLOAD FILE TRÙNG LOẠI & TRÙNG ĐỊNH DẠNG) -->
-          <template x-for="conf in recentConflicts" :key="conf.file_id">
-            <div class="bg-blue-50/90 border border-blue-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div class="flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-blue-600 shrink-0"></span>
-                <span>
-                  Đã có chứng từ cùng loại và cùng định dạng (<strong class="font-mono-code" x-text="conf.base_standard_filename"></strong>).
-                  File mới đang lưu bổ sung là <strong class="font-mono-code" x-text="conf.stored_filename"></strong>.
-                </span>
-              </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  @click="replaceExistingFile(conf.file_id)"
-                  class="px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white font-medium transition"
-                >
-                  ⇄ Ghi đè (Thay thế file cũ trên Drive)
-                </button>
-                <button
-                  type="button"
-                  @click="dismissConflict(conf.file_id)"
-                  class="px-2.5 py-1 rounded bg-white border border-blue-200 text-slate-700 hover:bg-blue-100 font-medium transition"
-                >
-                  Giữ lưu bổ sung _(2)
-                </button>
-              </div>
-            </div>
-          </template>
-
-          <!-- BATCH ACTION TOOLBAR (HIỂN THỊ KHI TÍCH CHỌN >= 1 FILE) -->
+          <!-- BATCH FILE ACTION TOOLBAR (Compact, only shown when >= 1 file checked) -->
           <div
             x-cloak
             x-show="canEdit() && selectedFileIds.length > 0"
-            class="bg-slate-900 text-white rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-sm"
+            class="bg-slate-900 text-white rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm"
           >
-            <div class="flex items-center gap-2.5">
+            <div class="flex items-center gap-2">
               <input
                 type="checkbox"
                 :checked="isAllFilesSelected()"
@@ -734,159 +898,45 @@
                 class="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
               />
               <span class="font-medium">
-                Đã chọn <strong class="font-mono-code text-emerald-400" x-text="selectedFileIds.length"></strong> chứng từ
+                <span x-text="t('selectedCountPrefix')"></span>
+                <strong class="font-mono-code text-emerald-400" x-text="selectedFileIds.length"></strong>
+                <span x-text="t('fileUnit')"></span>
               </span>
             </div>
-
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 @click="batchConfirmSelectedFiles()"
                 :disabled="isLoading"
-                class="h-7 px-3 rounded-md bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition flex items-center gap-1"
-              >
-                <span>✓ Xác nhận các mục đã chọn</span>
-              </button>
+                class="h-7 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
+                x-text="t('batchConfirmFiles')"
+              ></button>
               <button
                 type="button"
                 @click="batchDeleteSelectedFiles()"
                 :disabled="isLoading"
-                class="h-7 px-3 rounded-md bg-[#EF4444] hover:bg-red-600 text-white font-semibold transition flex items-center gap-1"
-              >
-                <span>✕ Gỡ các file đã chọn</span>
-              </button>
+                class="h-7 px-2.5 rounded bg-[#EF4444] hover:bg-red-600 text-white font-semibold transition"
+                x-text="t('batchDeleteFiles')"
+              ></button>
               <button
                 type="button"
                 @click="selectedFileIds = []"
-                class="h-7 px-2.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
-              >
-                Bỏ chọn
-              </button>
+                class="h-7 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                x-text="t('deselectAll')"
+              ></button>
             </div>
           </div>
 
-          <!-- STAGED WARNING BAR FOR WRONG_VESSEL (CHẶN LƯU DRIVE TỰ ĐỘNG - CHO PHÉP XÁC NHẬN HOẶC XÓA) -->
-          <template x-for="errFile in (selectedVessel?.wrong_vessel_files || [])" :key="errFile.id">
-            <div class="bg-red-50/95 border border-red-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <input
-                  type="checkbox"
-                  x-show="canEdit()"
-                  :value="errFile.id"
-                  :checked="selectedFileIds.includes(errFile.id)"
-                  @change="toggleFileSelection(errFile.id)"
-                  class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
-                />
-                <span class="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"></span>
-                <span class="font-mono-code font-semibold text-red-950 truncate" x-text="errFile.original_filename"></span>
-                <span class="text-red-700" x-text="errFile.error_message"></span>
-                <span class="px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-mono-code text-[10px] border border-red-200 shrink-0">
-                  Chưa lưu lên Drive
-                </span>
-              </div>
-              <div class="flex flex-wrap items-center gap-2 shrink-0">
-                <a
-                  :href="errFile.download_url"
-                  target="_blank"
-                  class="text-red-700 hover:underline font-mono-code text-[11px] mr-1"
-                >Xem file</a>
-
-                <div x-show="canEdit()" class="flex items-center gap-1.5">
-                  <select
-                    x-model="stagedDocTypes[errFile.id]"
-                    x-init="if (!stagedDocTypes[errFile.id]) stagedDocTypes[errFile.id] = (errFile.doc_type !== 'UNCLASSIFIED' ? errFile.doc_type : 'VGM')"
-                    class="h-7 px-2 rounded bg-white border border-red-300 text-xs font-mono-code text-slate-800 focus:outline-none"
-                  >
-                    <option value="MANIFEST">MANIFEST</option>
-                    <option value="BL">BL</option>
-                    <option value="VGM">VGM</option>
-                    <option value="CREW_LIST">CREW_LIST</option>
-                    <option value="PORT_CLEARANCE">PORT_CLEARANCE</option>
-                    <option value="STOWAGE_PLAN">STOWAGE_PLAN</option>
-                    <option value="MATES_RECEIPT">MATES_RECEIPT</option>
-                  </select>
-                  <button
-                    type="button"
-                    @click="confirmStagedFile(errFile.id, stagedDocTypes[errFile.id] || errFile.doc_type || 'VGM')"
-                    class="h-7 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
-                  >
-                    ✓ Vẫn xác nhận là đúng & Lưu Drive
-                  </button>
-                  <button
-                    type="button"
-                    @click="deleteFile(errFile.id)"
-                    class="h-7 px-2.5 rounded bg-white border border-red-300 text-red-700 hover:bg-red-600 hover:text-white font-semibold transition"
-                  >
-                    ✕ Xóa bỏ
-                  </button>
-                </div>
-              </div>
-            </div>
-          </template>
-
-          <!-- STAGED BAR FOR UNCLASSIFIED FILES (CHỌN LOẠI -> XÁC NHẬN & LƯU DRIVE) -->
-          <template x-for="uFile in (selectedVessel?.unclassified_files || [])" :key="uFile.id">
-            <div class="bg-amber-50/95 border border-amber-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <input
-                  type="checkbox"
-                  x-show="canEdit()"
-                  :value="uFile.id"
-                  :checked="selectedFileIds.includes(uFile.id)"
-                  @change="toggleFileSelection(uFile.id)"
-                  class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
-                />
-                <span class="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"></span>
-                <span class="font-mono-code font-semibold text-amber-950" x-text="uFile.original_filename"></span>
-                <span class="text-amber-800">Chưa rõ loại chứng từ (Chưa lưu lên Drive)</span>
-              </div>
-              <div class="flex flex-wrap items-center gap-2 shrink-0" x-show="canEdit()">
-                <a
-                  :href="uFile.download_url"
-                  target="_blank"
-                  class="text-amber-800 hover:underline font-mono-code text-[11px] mr-1"
-                >Xem file</a>
-                <select
-                  x-model="stagedDocTypes[uFile.id]"
-                  x-init="if (!stagedDocTypes[uFile.id]) stagedDocTypes[uFile.id] = 'MANIFEST'"
-                  class="h-7 px-2 rounded bg-white border border-amber-300 text-xs font-mono-code text-slate-800 focus:outline-none"
-                >
-                  <option value="MANIFEST">MANIFEST (Lược khai)</option>
-                  <option value="BL">BL (Vận đơn)</option>
-                  <option value="VGM">VGM (Phiếu cân)</option>
-                  <option value="CREW_LIST">CREW_LIST (Thuyền viên)</option>
-                  <option value="PORT_CLEARANCE">PORT_CLEARANCE (Rời cảng)</option>
-                  <option value="STOWAGE_PLAN">STOWAGE_PLAN (Sơ đồ xếp hàng)</option>
-                  <option value="MATES_RECEIPT">MATES_RECEIPT (Biên lai thuyền phó)</option>
-                </select>
-                <button
-                  type="button"
-                  @click="confirmStagedFile(uFile.id, stagedDocTypes[uFile.id] || 'MANIFEST')"
-                  class="h-7 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
-                >
-                  ✓ Xác nhận & Lưu Drive
-                </button>
-                <button
-                  type="button"
-                  @click="deleteFile(uFile.id)"
-                  class="h-7 px-2.5 rounded bg-white border border-amber-300 text-red-600 hover:bg-red-600 hover:text-white font-semibold transition"
-                >
-                  ✕ Xóa bỏ
-                </button>
-              </div>
-            </div>
-          </template>
-
-          <!-- CHECKLIST DATA TABLE (4 COLUMNS WITH SELECT ALL CHECKBOX & SIMPLIFIED UNIFIED STATUS) -->
+          <!-- CHECKLIST DATA TABLE (HEADER ALWAYS ON TOP OF ALL 10 DOCS + SKY-BLUE SUPPLEMENTARY ROW) -->
           <div class="bg-white rounded-xl enterprise-border overflow-hidden">
-            <table class="w-full text-left border-collapse">
+            <table class="w-full text-left border-collapse table-fixed">
               <thead>
                 <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  <th class="py-2.5 px-4 w-44">Mã chuẩn</th>
-                  <th class="py-2.5 px-4 w-52">Loại chứng từ</th>
-                  <th class="py-2.5 px-4">
+                  <th class="py-2.5 px-3.5 w-44" x-text="t('colCode')"></th>
+                  <th class="py-2.5 px-3.5 w-56" x-text="t('colDocType')"></th>
+                  <th class="py-2.5 px-3.5">
                     <div class="flex items-center justify-between gap-2">
-                      <span>Chứng từ đã nộp</span>
+                      <span x-text="t('colSubmitted')"></span>
                       <label
                         x-show="canEdit() && getAllVesselFileIds().length > 0"
                         class="inline-flex items-center gap-1.5 text-[11px] font-normal normal-case text-slate-600 cursor-pointer select-none"
@@ -897,19 +947,21 @@
                           @change="toggleSelectAllFiles()"
                           class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer"
                         />
-                        <span>Chọn tất cả (<span class="font-mono-code" x-text="getAllVesselFileIds().length"></span>)</span>
+                        <span><span x-text="t('selectAll')"></span> (<span class="font-mono-code" x-text="getAllVesselFileIds().length"></span>)</span>
                       </label>
                     </div>
                   </th>
-                  <th class="py-2.5 px-4 w-56 text-right">Đối chiếu</th>
+                  <th class="py-2.5 px-3.5 w-36 text-right" x-text="t('colVerification')"></th>
                 </tr>
               </thead>
+
               <tbody class="divide-y divide-[#E2E8F0] text-xs">
+                <!-- 10 STANDARD PRE-ARRIVAL ITEMS -->
                 <template x-for="item in (selectedVessel?.checklist || [])" :key="item.id">
                   <tr class="hover:bg-slate-50/60 transition-colors align-top">
-                    <!-- Column 1: [Chấm trạng thái 8px + Mã chuẩn] -->
-                    <td class="py-3 px-4">
-                      <div class="flex items-center gap-2">
+                    <!-- Col 1: Status Dot + Doc Code -->
+                    <td class="py-2.5 px-3.5">
+                      <div class="flex items-center gap-2 min-w-0">
                         <span
                           class="w-2 h-2 rounded-full shrink-0"
                           :class="{
@@ -918,21 +970,28 @@
                             'bg-[#EF4444]': item.match_state === 'RED'
                           }"
                         ></span>
-                        <span class="font-mono-code font-semibold text-slate-900" x-text="item.doc_type"></span>
+                        <span class="font-mono-code text-[11px] font-semibold text-slate-900 truncate" x-text="item.doc_type"></span>
                       </div>
                     </td>
 
-                    <!-- Column 2: [Tên loại chứng từ] -->
-                    <td class="py-3 px-4 text-slate-700 font-medium" x-text="item.doc_name"></td>
+                    <!-- Col 2: Document Name (VI/EN) -->
+                    <td class="py-2.5 px-3.5 text-slate-700 font-medium leading-snug" x-text="itemDocName(item)"></td>
 
-                    <!-- Column 3: [Checkbox + Danh sách file chuẩn hóa + Nút Ghi đè / Đổi loại / Xóa rõ ràng] -->
-                    <td class="py-3 px-4">
-                      <span x-show="!item.files || item.files.length === 0" class="text-slate-400">—</span>
+                    <!-- Col 3: Submitted Files (Compact 1-Line 28px Pill UI + Pending Warning Pills Inside Row) -->
+                    <td class="py-2.5 px-3.5">
+                      <span
+                        x-show="(!item.files || item.files.length === 0) && (!item.pending_files || item.pending_files.length === 0)"
+                        class="text-slate-300 font-mono-code"
+                      >—</span>
 
-                      <div class="space-y-2" x-show="item.files && item.files.length > 0">
-                        <template x-for="f in item.files" :key="f.id">
-                          <div class="flex items-center justify-between gap-2 bg-slate-50/70 hover:bg-slate-100/80 px-2.5 py-1.5 rounded-lg border border-slate-200/80">
-                            <div class="flex items-center gap-2 min-w-0 flex-wrap">
+                      <div
+                        x-show="(item.files && item.files.length > 0) || (item.pending_files && item.pending_files.length > 0)"
+                        class="space-y-1"
+                      >
+                        <!-- Valid files (1 compact line 28px each) -->
+                        <template x-for="f in (item.files || [])" :key="f.id">
+                          <div class="h-7 px-2 rounded-md border border-slate-200/90 bg-slate-50/80 hover:bg-slate-100/90 flex items-center justify-between gap-2 overflow-hidden">
+                            <div class="flex items-center gap-1.5 min-w-0 flex-1">
                               <input
                                 type="checkbox"
                                 x-show="canEdit()"
@@ -941,93 +1000,198 @@
                                 @change="toggleFileSelection(f.id)"
                                 class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
                               />
+                              <span class="text-[11px] shrink-0" aria-hidden="true">📄</span>
                               <a
                                 :href="f.download_url"
                                 target="_blank"
-                                class="font-mono-code text-xs font-semibold text-slate-900 hover:text-blue-600 hover:underline truncate"
-                                :title="'File gốc: ' + f.original_filename"
+                                class="font-mono-code text-[11px] font-semibold text-slate-900 hover:text-blue-600 hover:underline truncate"
+                                :title="f.stored_filename + ' (' + f.original_filename + ')'"
                                 x-text="f.stored_filename"
                               ></a>
-                              <span class="text-[11px] text-slate-400 font-mono-code" x-text="'(' + f.original_filename + ')'"></span>
-                              <span class="text-[11px] text-slate-400">
-                                · <span class="font-mono-code text-slate-500" x-text="f.uploaded_by || 'ops_kien'"></span>
-                                · <span class="font-mono-code" x-text="formatShortTime(f.uploaded_at)"></span>
-                              </span>
+                              <span
+                                class="text-[10px] text-slate-400 font-mono-code truncate shrink"
+                                x-text="f.original_filename + ' · ' + formatTimeOnly(f.uploaded_at)"
+                              ></span>
+                            </div>
+
+                            <div class="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                x-show="canEdit() && f.stored_filename && f.stored_filename.includes('_(')"
+                                @click="replaceExistingFile(f.id)"
+                                class="w-5 h-5 rounded inline-flex items-center justify-center text-blue-600 hover:bg-blue-100 text-[11px] transition"
+                                :title="t('btnReplaceOld')"
+                              >⇄</button>
                               <a
                                 x-show="f.gdrive_view_url"
                                 :href="f.gdrive_view_url"
                                 target="_blank"
                                 rel="noopener"
-                                class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono-code text-[10px] hover:bg-emerald-100 transition"
-                                title="Mở file chuẩn hóa trên Google Drive"
-                              >Drive ↗</a>
+                                class="w-5 h-5 rounded inline-flex items-center justify-center text-emerald-700 hover:bg-emerald-100 font-mono-code text-[11px] font-bold transition"
+                                :title="t('openDriveTip')"
+                              >↗</a>
+                              <button
+                                type="button"
+                                x-show="canEdit()"
+                                @click="deleteFile(f.id)"
+                                class="w-5 h-5 rounded inline-flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 text-[11px] transition"
+                                :title="t('removeFileTip')"
+                              >✕</button>
+                            </div>
+                          </div>
+                        </template>
+
+                        <!-- Pending warning files belonging to this row (e.g. Wrong Vessel - NOT on Drive yet) -->
+                        <template x-for="pf in (item.pending_files || [])" :key="pf.id">
+                          <div class="h-7 px-2 rounded-md border border-amber-300 bg-amber-50/90 flex items-center justify-between gap-2 overflow-hidden">
+                            <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                              <input
+                                type="checkbox"
+                                x-show="canEdit()"
+                                :value="pf.id"
+                                :checked="selectedFileIds.includes(pf.id)"
+                                @change="toggleFileSelection(pf.id)"
+                                class="w-3.5 h-3.5 rounded accent-amber-600 cursor-pointer shrink-0"
+                              />
+                              <span class="text-[11px] text-amber-600 shrink-0">⚠</span>
+                              <a
+                                :href="pf.download_url"
+                                target="_blank"
+                                class="font-mono-code text-[11px] font-semibold text-amber-950 hover:underline truncate"
+                                :title="pf.error_message"
+                                x-text="pf.original_filename"
+                              ></a>
+                              <span
+                                class="text-[10px] text-amber-800 truncate shrink"
+                                x-text="'(' + (pf.detected_vessel_name ? t('wrongVesselShort') + ': ' + pf.detected_vessel_name : t('pendingConfirm')) + ' · ' + formatTimeOnly(pf.uploaded_at) + ')'"
+                              ></span>
                             </div>
 
-                            <!-- Nút Ghi đè (nếu là file _(2)) & Nút Gỡ rõ ràng -->
-                            <div class="flex items-center gap-1.5 shrink-0" x-show="canEdit()">
+                            <div class="flex items-center gap-0.5 shrink-0">
                               <button
                                 type="button"
-                                x-show="f.stored_filename && f.stored_filename.includes('_(')"
-                                @click="replaceExistingFile(f.id)"
-                                class="px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-200 text-[11px] font-medium transition"
-                                title="Ghi đè và thay thế file cũ cùng định dạng trên Google Drive"
-                              >
-                                ⇄ Ghi đè bản cũ
-                              </button>
+                                x-show="canEdit()"
+                                @click="confirmStagedFile(pf.id, item.doc_type)"
+                                class="w-5 h-5 rounded inline-flex items-center justify-center text-emerald-700 hover:bg-emerald-100 text-[11px] font-bold transition"
+                                :title="t('btnVerifyPass')"
+                              >✓</button>
                               <button
                                 type="button"
-                                @click="deleteFile(f.id)"
-                                class="px-2 py-0.5 rounded bg-white hover:bg-red-600 text-red-600 hover:text-white border border-red-200 text-[11px] font-medium transition flex items-center gap-1"
-                                title="Gỡ chứng từ này khỏi Web và Google Drive"
-                              >
-                                <span>✕ Gỡ</span>
-                              </button>
+                                x-show="canEdit()"
+                                @click="deleteFile(pf.id)"
+                                class="w-5 h-5 rounded inline-flex items-center justify-center text-red-500 hover:bg-red-100 text-[11px] transition"
+                                :title="t('removeFileTip')"
+                              >✕</button>
                             </div>
                           </div>
                         </template>
                       </div>
                     </td>
 
-                    <!-- Column 4: [Cột ĐỐI CHIẾU chuẩn hóa 3 trạng thái + Nút User chủ động Xác nhận Đạt] -->
-                    <td class="py-3 px-4 text-right">
+                    <!-- Col 4: ĐỐI CHIẾU (NO B/L COUNTS; NO ✓ Xác nhận Đạt when empty; NO ↺ Tự động!) -->
+                    <td class="py-2.5 px-3.5 text-right">
                       <div class="flex flex-col items-end gap-1">
-                        <!-- Nhãn đối chiếu chuẩn hóa (✓ Đạt / — Thiếu / — Chờ Manifest / ✕ Chưa nộp / ✕ Sai tàu) -->
                         <span
-                          class="font-mono-code text-xs font-semibold inline-flex items-center gap-1"
+                          class="font-mono-code text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
                           :class="{
                             'text-[#10B981]': item.match_state === 'GREEN',
                             'text-[#F59E0B]': item.match_state === 'ORANGE',
                             'text-[#EF4444]': item.match_state === 'RED'
                           }"
-                          x-text="item.match_label"
+                          x-text="itemMatchLabel(item)"
                         ></span>
 
-                        <!-- Nút cho phép User chủ động bấm "✓ Xác nhận Đạt" khi file không có từ khóa chuẩn hoặc số lượng B/L đặc thù -->
-                        <div x-show="canEdit()" class="flex items-center gap-1">
-                          <button
-                            type="button"
-                            x-show="item.status !== 'COMPLETED'"
-                            @click="verifyChecklistItem(item.doc_type, true)"
-                            class="px-2 py-0.5 rounded bg-emerald-50 hover:bg-[#10B981] text-emerald-700 hover:text-white border border-emerald-200 text-[10px] font-semibold transition"
-                            title="Chủ động xác nhận hạng mục này Đạt (Tick xanh)"
-                          >
-                            ✓ Xác nhận Đạt
-                          </button>
-
-                          <button
-                            type="button"
-                            x-show="item.is_manual_verified === 1"
-                            @click="verifyChecklistItem(item.doc_type, false)"
-                            class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-500 text-[10px] transition"
-                            title="Đã xác nhận thủ công - Bấm để quay về đối chiếu tự động"
-                          >
-                            ↺ Tự động
-                          </button>
-                        </div>
+                        <!-- Only show ✓ Xác nhận Đạt when pending confirmation (ORANGE)! Hidden when empty or already verified! -->
+                        <button
+                          type="button"
+                          x-show="canEdit() && item.match_state === 'ORANGE'"
+                          @click="verifyChecklistItem(item.doc_type, true)"
+                          class="px-2 py-0.5 rounded bg-amber-50 hover:bg-[#10B981] text-amber-800 hover:text-white border border-amber-300 hover:border-emerald-600 text-[10px] font-semibold transition whitespace-nowrap"
+                          x-text="t('btnVerifyPass')"
+                        ></button>
                       </div>
                     </td>
                   </tr>
                 </template>
+
+                <!-- ROW 11 (BOTTOM): HỒ SƠ BỔ SUNG / SUPPLEMENTARY DOCS (SKY-BLUE #0284C7) -->
+                <tr class="bg-sky-50/45 border-t-2 border-sky-200 hover:bg-sky-50/80 transition-colors align-top">
+                  <td class="py-2.5 px-3.5">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0 bg-[#0284C7]"
+                        :class="(selectedVessel?.supplementary_files?.length || 0) > 0 ? 'opacity-100' : 'opacity-45'"
+                      ></span>
+                      <span class="font-mono-code text-[11px] font-bold text-[#0284C7] truncate" x-text="t('suppCode')"></span>
+                    </div>
+                  </td>
+
+                  <td class="py-2.5 px-3.5 font-semibold text-[#0284C7] leading-snug">
+                    <div x-text="t('supplementaryDocs')"></div>
+                    <div class="text-[10px] font-normal font-mono-code text-[#0284C7]/80">Drive/Hồ sơ bổ sung/</div>
+                  </td>
+
+                  <td class="py-2.5 px-3.5">
+                    <span
+                      x-show="!selectedVessel?.supplementary_files || selectedVessel.supplementary_files.length === 0"
+                      class="text-[#0284C7]/50 font-mono-code"
+                    >—</span>
+
+                    <div x-show="selectedVessel?.supplementary_files && selectedVessel.supplementary_files.length > 0" class="space-y-1">
+                      <template x-for="sf in selectedVessel.supplementary_files" :key="sf.id">
+                        <div class="h-7 px-2 rounded-md border border-sky-200 bg-white/90 hover:bg-sky-50 flex items-center justify-between gap-2 overflow-hidden">
+                          <div class="flex items-center gap-1.5 min-w-0 flex-1">
+                            <input
+                              type="checkbox"
+                              x-show="canEdit()"
+                              :value="sf.id"
+                              :checked="selectedFileIds.includes(sf.id)"
+                              @change="toggleFileSelection(sf.id)"
+                              class="w-3.5 h-3.5 rounded accent-[#0284C7] cursor-pointer shrink-0"
+                            />
+                            <span class="text-[11px] shrink-0" aria-hidden="true">📄</span>
+                            <a
+                              :href="sf.download_url"
+                              target="_blank"
+                              class="font-mono-code text-[11px] font-semibold text-[#0284C7] hover:underline truncate"
+                              :title="sf.stored_filename"
+                              x-text="sf.stored_filename"
+                            ></a>
+                            <span
+                              class="text-[10px] text-slate-400 font-mono-code truncate shrink"
+                              x-text="(sf.uploaded_by || 'ops') + ' · ' + formatTimeOnly(sf.uploaded_at)"
+                            ></span>
+                          </div>
+
+                          <div class="flex items-center gap-0.5 shrink-0">
+                            <a
+                              x-show="sf.gdrive_view_url"
+                              :href="sf.gdrive_view_url"
+                              target="_blank"
+                              rel="noopener"
+                              class="w-5 h-5 rounded inline-flex items-center justify-center text-[#0284C7] hover:bg-sky-100 font-mono-code text-[11px] font-bold transition"
+                              :title="t('openDriveTip')"
+                            >↗</a>
+                            <button
+                              type="button"
+                              x-show="canEdit()"
+                              @click="deleteFile(sf.id)"
+                              class="w-5 h-5 rounded inline-flex items-center justify-center text-slate-400 hover:text-red-600 hover:bg-red-50 text-[11px] transition"
+                              :title="t('removeFileTip')"
+                            >✕</button>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </td>
+
+                  <td class="py-2.5 px-3.5 text-right">
+                    <span
+                      class="font-mono-code text-xs font-semibold text-[#0284C7] inline-flex items-center gap-1 whitespace-nowrap"
+                      x-text="(selectedVessel?.supplementary_files?.length || 0) > 0 ? t('suppSaved') : t('suppOptional')"
+                    ></span>
+                  </td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -1043,28 +1207,27 @@
       <div class="max-w-5xl mx-auto space-y-5">
         <div class="flex items-center justify-between">
           <div>
-            <h2 class="text-sm font-bold text-slate-900">Quản lý Tài khoản & Phân quyền (RBAC)</h2>
-            <p class="text-xs text-slate-500">Quản lý danh sách người dùng và cấp quyền truy cập hệ thống</p>
+            <h2 class="text-sm font-bold text-slate-900" x-text="t('usersTitle')"></h2>
+            <p class="text-xs text-slate-500" x-text="t('usersSubtitle')"></p>
           </div>
           <button
             type="button"
             @click="showCreateUserModal = true"
             class="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
-          >
-            + Tạo tài khoản
-          </button>
+            x-text="t('btnCreateUser')"
+          ></button>
         </div>
 
         <div class="bg-white rounded-xl enterprise-border overflow-hidden">
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                <th class="py-2.5 px-4">Username</th>
-                <th class="py-2.5 px-4">Họ và tên</th>
-                <th class="py-2.5 px-4">Vai trò (Role)</th>
-                <th class="py-2.5 px-4">Trạng thái</th>
-                <th class="py-2.5 px-4">Ngày tạo</th>
-                <th class="py-2.5 px-4 text-right">Thao tác</th>
+                <th class="py-2.5 px-4" x-text="t('username')"></th>
+                <th class="py-2.5 px-4" x-text="t('fullName')"></th>
+                <th class="py-2.5 px-4">Role</th>
+                <th class="py-2.5 px-4" x-text="t('statusHeader')"></th>
+                <th class="py-2.5 px-4"><span x-text="t('createdAt')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)</th>
+                <th class="py-2.5 px-4 text-right" x-text="t('actions')"></th>
               </tr>
             </thead>
             <tbody class="divide-y divide-[#E2E8F0] text-xs">
@@ -1086,10 +1249,10 @@
                   <td class="py-3 px-4">
                     <div class="flex items-center gap-1.5">
                       <span class="w-2 h-2 rounded-full" :class="u.is_active ? 'bg-[#10B981]' : 'bg-[#EF4444]'"></span>
-                      <span x-text="u.is_active ? 'Hoạt động' : 'Đã khóa'"></span>
+                      <span x-text="u.is_active ? t('userActive') : t('userLocked')"></span>
                     </div>
                   </td>
-                  <td class="py-3 px-4 font-mono-code text-slate-500" x-text="u.created_at"></td>
+                  <td class="py-3 px-4 font-mono-code text-slate-500" x-text="formatDateTime(u.created_at, true)"></td>
                   <td class="py-3 px-4 text-right">
                     <button
                       type="button"
@@ -1097,7 +1260,7 @@
                       @click="toggleUserActive(u)"
                       class="px-2.5 py-1 rounded enterprise-border text-xs font-medium transition"
                       :class="u.is_active ? 'text-red-600 hover:bg-red-50' : 'text-emerald-700 hover:bg-emerald-50'"
-                      x-text="u.is_active ? 'Khóa' : 'Mở khóa'"
+                      x-text="u.is_active ? t('lockUser') : t('unlockUser')"
                     ></button>
                   </td>
                 </tr>
@@ -1106,7 +1269,7 @@
           </table>
         </div>
 
-        <!-- GOOGLE DRIVE STATELESS CLOUD BRIDGE (ADMIN ONLY - SECRET KEY HIDDEN) -->
+        <!-- GOOGLE DRIVE STATELESS CLOUD BRIDGE -->
         <div class="bg-white rounded-xl enterprise-border p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1119,8 +1282,8 @@
                 ></span>
               </div>
               <p class="text-xs text-slate-500 mt-0.5">
-                Thư mục chứng từ: <span class="font-mono-code">PortCall_Checklist_Storage</span> ·
-                Thư mục sao lưu DB hệ thống (ẩn riêng biệt): <span class="font-mono-code">.PortCall_System_DB_DoNotDelete</span>
+                Folder: <span class="font-mono-code">PortCall_Checklist_Storage</span> ·
+                DB System Folder: <span class="font-mono-code">.PortCall_System_DB_DoNotDelete</span>
               </p>
             </div>
 
@@ -1131,29 +1294,25 @@
                 target="_blank"
                 rel="noopener"
                 class="h-8 px-3 rounded-lg enterprise-border bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-1.5 transition"
-              >
-                <span>Mở thư mục gốc Drive ↗</span>
-              </a>
+                x-text="t('openRootDrive')"
+              ></a>
               <button
                 type="button"
                 @click="syncGdriveManual('PUSH')"
                 :disabled="isLoading || !gdriveStatus.enabled"
                 class="h-8 px-3 rounded-lg enterprise-border bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-medium text-slate-800 transition"
-              >
-                Đồng bộ DB lên Drive ngay
-              </button>
+                x-text="t('pushDbDrive')"
+              ></button>
               <button
                 type="button"
                 @click="syncGdriveManual('PULL')"
                 :disabled="isLoading || !gdriveStatus.enabled"
                 class="h-8 px-3 rounded-lg enterprise-border bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-medium text-slate-700 transition"
-              >
-                Khôi phục DB từ Drive
-              </button>
+                x-text="t('pullDbDrive')"
+              ></button>
             </div>
           </div>
 
-          <!-- Form chỉ hiển thị GDRIVE_BRIDGE_URL, ẩn hoàn toàn BRIDGE_SECRET_KEY -->
           <form @submit.prevent="saveGdriveConfig()" class="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-[#E2E8F0] text-xs">
             <div class="md:col-span-10">
               <label class="block font-medium text-slate-700 mb-1">Google Apps Script Web App URL (<span class="font-mono-code">GDRIVE_BRIDGE_URL</span>)</label>
@@ -1169,54 +1328,55 @@
                 type="submit"
                 :disabled="isLoading"
                 class="w-full h-8 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
-              >
-                Lưu & Kết nối
-              </button>
+                x-text="t('saveConnect')"
+              ></button>
             </div>
           </form>
 
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-mono-code">
-            <span>Lần đồng bộ gần nhất: <strong class="text-slate-700" x-text="gdriveStatus.last_sync_at || 'Chưa đồng bộ'"></strong></span>
-            <span x-show="gdriveStatus.last_sync_error" class="text-red-600" x-text="'Cảnh báo: ' + gdriveStatus.last_sync_error"></span>
+            <span>
+              <span x-text="t('lastSyncLabel')"></span> (<span x-text="tzLabel()"></span>):
+              <strong class="text-slate-700" x-text="gdriveStatus.last_sync_at ? formatDateTime(gdriveStatus.last_sync_at, true) : '—'"></strong>
+            </span>
+            <span x-show="gdriveStatus.last_sync_error" class="text-red-600" x-text="'Error: ' + gdriveStatus.last_sync_error"></span>
           </div>
         </div>
       </div>
     </div>
 
     <!-- ========================================================================= -->
-    <!-- VIEW 3B: AUDIT LOGS (ADMIN ONLY)                                          -->
+    <!-- VIEW 3B: AUDIT LOGS (ADMIN ONLY - TIMEZONE CONVERTED)                     -->
     <!-- ========================================================================= -->
     <div x-show="activeTab === 'audit' && currentUser?.role === 'ADMIN'" class="flex-1 p-6 overflow-y-auto">
       <div class="max-w-5xl mx-auto space-y-4">
         <div class="flex items-center justify-between">
           <div>
-            <h2 class="text-sm font-bold text-slate-900">Nhật ký Bảo mật (Audit Logs)</h2>
-            <p class="text-xs text-slate-500">Ghi nhận thời gian thực mọi sự kiện đăng nhập, tạo tàu, tải lên và xóa chứng từ</p>
+            <h2 class="text-sm font-bold text-slate-900" x-text="t('auditTitle')"></h2>
+            <p class="text-xs text-slate-500" x-text="t('auditSubtitle')"></p>
           </div>
           <button
             type="button"
             @click="loadAuditLogs()"
             class="h-8 px-3 rounded-lg bg-white enterprise-border hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
-          >
-            Làm mới
-          </button>
+            x-text="t('refresh')"
+          ></button>
         </div>
 
         <div class="bg-white rounded-xl enterprise-border overflow-hidden">
           <table class="w-full text-left border-collapse">
             <thead>
               <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                <th class="py-2.5 px-4 w-44">Thời gian</th>
-                <th class="py-2.5 px-4 w-32">Tài khoản</th>
+                <th class="py-2.5 px-4 w-48"><span x-text="t('timeHeader')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)</th>
+                <th class="py-2.5 px-4 w-32" x-text="t('username')"></th>
                 <th class="py-2.5 px-4 w-24">Role</th>
-                <th class="py-2.5 px-4 w-36">Hành động</th>
-                <th class="py-2.5 px-4">Chi tiết</th>
+                <th class="py-2.5 px-4 w-36" x-text="t('actionHeader')"></th>
+                <th class="py-2.5 px-4" x-text="t('detailsHeader')"></th>
               </tr>
             </thead>
             <tbody class="divide-y divide-[#E2E8F0] text-xs">
               <template x-for="log in auditLogs" :key="log.id">
                 <tr class="hover:bg-slate-50/60">
-                  <td class="py-2.5 px-4 font-mono-code text-slate-500" x-text="log.timestamp"></td>
+                  <td class="py-2.5 px-4 font-mono-code text-slate-500" x-text="formatDateTime(log.timestamp, true)"></td>
                   <td class="py-2.5 px-4 font-mono-code font-semibold text-slate-900" x-text="log.username"></td>
                   <td class="py-2.5 px-4 font-mono-code text-slate-500" x-text="log.role"></td>
                   <td class="py-2.5 px-4">
@@ -1236,7 +1396,7 @@
                 </tr>
               </template>
               <tr x-show="auditLogs.length === 0">
-                <td colspan="5" class="py-6 text-center text-slate-400">Chưa có bản ghi nhật ký nào.</td>
+                <td colspan="5" class="py-6 text-center text-slate-400" x-text="t('noAuditLogs')"></td>
               </tr>
             </tbody>
           </table>
@@ -1247,7 +1407,7 @@
   </div>
 
   <!-- ========================================================================= -->
-  <!-- MODAL: TẠO LỊCH TÀU HÀNG LOẠT (Ô DATETIME-LOCAL RỘNG RÃI, KHÔNG CẮT CHỮ)   -->
+  <!-- MODAL: TẠO LỊCH TÀU HÀNG LOẠT (3 LOẠI TÀU MỚI + MÚI GIỜ ĐANG CHỌN)        -->
   <!-- ========================================================================= -->
   <div
     x-cloak
@@ -1259,28 +1419,29 @@
       class="bg-white rounded-xl enterprise-border shadow-xl max-w-2xl w-full overflow-hidden"
     >
       <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-        <h3 class="text-sm font-bold text-slate-900">Tạo lịch tàu cập cảng</h3>
+        <h3 class="text-sm font-bold text-slate-900" x-text="t('modalCreateTitle')"></h3>
         <button type="button" @click="showBatchModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
       </div>
 
       <div class="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
-        <div class="flex items-center justify-between">
-          <span class="text-xs text-slate-500">Nhập Tên tàu, Loại tàu và chọn Ngày giờ dự kiến cập cảng (ETA)</span>
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <span class="text-xs text-slate-500">
+            <span x-text="t('modalCreateHint')"></span>
+            (<span class="font-mono-code text-slate-700" x-text="tzLabel()"></span>)
+          </span>
           <div class="flex items-center gap-2">
             <button
               type="button"
               @click="fillSampleBatchRows()"
               class="px-2.5 py-1 rounded enterprise-border text-xs text-slate-600 hover:bg-slate-50"
-            >
-              Điền mẫu
-            </button>
+              x-text="t('btnFillSample')"
+            ></button>
             <button
               type="button"
               @click="addBatchRow()"
               class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-xs font-medium text-slate-800"
-            >
-              + Thêm dòng
-            </button>
+              x-text="t('btnAddRow')"
+            ></button>
           </div>
         </div>
 
@@ -1290,7 +1451,7 @@
               <input
                 type="text"
                 x-model="row.vessel_name"
-                placeholder="Tên tàu (VD: MV PACIFIC)"
+                :placeholder="t('vesselNamePlaceholder')"
                 class="w-full h-9 px-2.5 rounded-md enterprise-border text-xs uppercase font-medium focus:outline-none focus:border-slate-900"
               />
             </div>
@@ -1299,9 +1460,9 @@
                 x-model="row.vessel_type"
                 class="w-full h-9 px-2 rounded-md enterprise-border text-xs bg-white focus:outline-none focus:border-slate-900"
               >
-                <option value="CONTAINER_INTL">Container Quốc tế</option>
-                <option value="BULK">Tàu Hàng rời</option>
-                <option value="DOMESTIC">Tàu Nội địa</option>
+                <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')"></option>
+                <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')"></option>
+                <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')"></option>
               </select>
             </div>
             <div class="col-span-4">
@@ -1317,9 +1478,7 @@
                 @click="removeBatchRow(index)"
                 :disabled="batchRows.length <= 1"
                 class="text-slate-400 hover:text-red-600 disabled:opacity-30 text-xs px-1"
-              >
-                ✕
-              </button>
+              >✕</button>
             </div>
           </div>
         </template>
@@ -1330,23 +1489,21 @@
           type="button"
           @click="showBatchModal = false"
           class="h-8 px-3 rounded-md enterprise-border bg-white text-xs text-slate-600 hover:bg-slate-50"
-        >
-          Hủy
-        </button>
+          x-text="t('btnCancel')"
+        ></button>
         <button
           type="button"
           @click="submitBatchCreate()"
           :disabled="isLoading"
           class="h-8 px-3.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium"
-        >
-          Tạo lịch tàu
-        </button>
+          x-text="t('btnSubmitCreate')"
+        ></button>
       </div>
     </div>
   </div>
 
   <!-- ========================================================================= -->
-  <!-- MODAL: CHỈNH SỬA THÔNG TIN TÀU & GIỜ CẬP CẢNG (EDIT ETA)                  -->
+  <!-- MODAL: CHỈNH SỬA THÔNG TIN TÀU & ETA (3 LOẠI TÀU MỚI)                    -->
   <!-- ========================================================================= -->
   <div
     x-cloak
@@ -1358,13 +1515,13 @@
       class="bg-white rounded-xl enterprise-border shadow-xl max-w-md w-full overflow-hidden"
     >
       <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-        <h3 class="text-sm font-bold text-slate-900">Sửa thông tin tàu & Giờ cập cảng (ETA)</h3>
+        <h3 class="text-sm font-bold text-slate-900" x-text="t('modalEditTitle')"></h3>
         <button type="button" @click="showEditVesselModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
       </div>
 
       <form @submit.prevent="submitEditVessel()" class="p-5 space-y-3.5 text-xs">
         <div>
-          <label class="block font-medium text-slate-700 mb-1">Tên tàu</label>
+          <label class="block font-medium text-slate-700 mb-1" x-text="t('vesselNameLabel')"></label>
           <input
             type="text"
             x-model="editVesselForm.vessel_name"
@@ -1373,18 +1530,20 @@
           />
         </div>
         <div>
-          <label class="block font-medium text-slate-700 mb-1">Loại tàu</label>
+          <label class="block font-medium text-slate-700 mb-1" x-text="t('vesselTypeLabel')"></label>
           <select
             x-model="editVesselForm.vessel_type"
             class="w-full h-9 px-2.5 rounded-md enterprise-border bg-white focus:outline-none focus:border-slate-900"
           >
-            <option value="CONTAINER_INTL">Tàu Container Quốc tế</option>
-            <option value="BULK">Tàu Hàng rời (Bulk Carrier)</option>
-            <option value="DOMESTIC">Tàu Nội địa</option>
+            <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')"></option>
+            <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')"></option>
+            <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')"></option>
           </select>
         </div>
         <div>
-          <label class="block font-medium text-slate-700 mb-1">Giờ dự kiến cập cảng (ETA)</label>
+          <label class="block font-medium text-slate-700 mb-1">
+            <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)
+          </label>
           <input
             type="datetime-local"
             x-model="editVesselForm.eta"
@@ -1398,16 +1557,14 @@
             type="button"
             @click="showEditVesselModal = false"
             class="h-8 px-3 rounded-md enterprise-border bg-white text-slate-600 hover:bg-slate-50"
-          >
-            Hủy
-          </button>
+            x-text="t('btnCancel')"
+          ></button>
           <button
             type="submit"
             :disabled="isLoading"
             class="h-8 px-3.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-medium"
-          >
-            Lưu thay đổi
-          </button>
+            x-text="t('btnSave')"
+          ></button>
         </div>
       </form>
     </div>
@@ -1426,50 +1583,50 @@
       class="bg-white rounded-xl enterprise-border shadow-xl max-w-md w-full overflow-hidden"
     >
       <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-        <h3 class="text-sm font-bold text-slate-900">Tạo tài khoản mới</h3>
+        <h3 class="text-sm font-bold text-slate-900" x-text="t('btnCreateUser')"></h3>
         <button type="button" @click="showCreateUserModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
       </div>
 
       <form @submit.prevent="submitCreateUser()" class="p-5 space-y-3 text-xs">
         <div>
-          <label class="block font-medium text-slate-700 mb-1">Username</label>
+          <label class="block font-medium text-slate-700 mb-1" x-text="t('username')"></label>
           <input
             type="text"
             x-model="newUserForm.username"
             required
-            placeholder="VD: ops_lan"
+            placeholder="ops_lan"
             class="w-full h-8 px-2.5 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
           />
         </div>
         <div>
-          <label class="block font-medium text-slate-700 mb-1">Họ và tên</label>
+          <label class="block font-medium text-slate-700 mb-1" x-text="t('fullName')"></label>
           <input
             type="text"
             x-model="newUserForm.full_name"
             required
-            placeholder="VD: Trần Thị Lan"
+            placeholder="Nguyễn Văn A"
             class="w-full h-8 px-2.5 rounded-md enterprise-border focus:outline-none focus:border-slate-900"
           />
         </div>
         <div>
-          <label class="block font-medium text-slate-700 mb-1">Mật khẩu</label>
+          <label class="block font-medium text-slate-700 mb-1" x-text="t('password')"></label>
           <input
             type="password"
             x-model="newUserForm.password"
             required
-            placeholder="Tối thiểu 6 ký tự"
+            placeholder=">= 6 chars"
             class="w-full h-8 px-2.5 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
           />
         </div>
         <div>
-          <label class="block font-medium text-slate-700 mb-1">Vai trò (Role)</label>
+          <label class="block font-medium text-slate-700 mb-1">Role</label>
           <select
             x-model="newUserForm.role"
             class="w-full h-8 px-2 rounded-md enterprise-border font-mono-code bg-white focus:outline-none focus:border-slate-900"
           >
-            <option value="OPS">OPS (Chuyên viên Chứng từ)</option>
-            <option value="VIEWER">VIEWER (Chỉ xem)</option>
-            <option value="ADMIN">ADMIN (Quản trị viên)</option>
+            <option value="OPS">OPS</option>
+            <option value="VIEWER">VIEWER</option>
+            <option value="ADMIN">ADMIN</option>
           </select>
         </div>
 
@@ -1478,16 +1635,14 @@
             type="button"
             @click="showCreateUserModal = false"
             class="h-8 px-3 rounded-md enterprise-border bg-white text-slate-600"
-          >
-            Hủy
-          </button>
+            x-text="t('btnCancel')"
+          ></button>
           <button
             type="submit"
             :disabled="isLoading"
             class="h-8 px-3.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-medium"
-          >
-            Tạo tài khoản
-          </button>
+            x-text="t('btnCreateUser')"
+          ></button>
         </div>
       </form>
     </div>
@@ -1495,7 +1650,330 @@
 
   <!-- APPLICATION LOGIC -->
   <script>
+    const I18N_DICT = {
+      vi: {
+        loginSubtitle: 'Hệ thống kiểm tra chứng từ Pre-Arrival',
+        username: 'Tên đăng nhập',
+        password: 'Mật khẩu',
+        hidePassword: 'Ẩn mật khẩu',
+        showPassword: 'Hiện mật khẩu',
+        enterPassword: 'Nhập mật khẩu',
+        signIn: 'Đăng nhập',
+        authenticating: 'Đang xác thực...',
+        demoAccountsHint: 'Tài khoản Demo (Bấm để đăng nhập 1-Click):',
+        roleAdminLabel: 'Quản trị viên (Full Access)',
+        roleOpsLabel: 'Chuyên viên Chứng từ',
+        roleViewerLabel: 'Ban Giám đốc / Cảng vụ (Chỉ xem)',
+        navVessels: 'Lịch Tàu',
+        navUsers: 'Quản lý User & Cloud',
+        navAudit: 'Audit Logs',
+        filterAll: 'Tất cả',
+        filterRed: 'Cần xử lý',
+        filterOrange: 'Thiếu',
+        filterGreen: 'Đủ hồ sơ',
+        btnCreateVessel: '+ Tạo tàu',
+        btnDemoMenu: 'Nạp File Demo',
+        demoScenarioTitle: 'Kịch bản nhanh',
+        demoPartial: 'Nạp 6/10 chứng từ Pre-Arrival',
+        demoFull10: 'Nạp đủ 10/10 bộ Pre-Arrival',
+        demoOutChecklist: 'Nạp file ngoài checklist (Test Hồ sơ bổ sung)',
+        demoWrongVessel: 'Nạp file sai tên tàu (Chờ xác nhận)',
+        demoSingleFileTitle: 'Nạp từng file lẻ (.pdf, .xlsx, .docx)',
+        demoReset: 'Khôi phục dữ liệu 3 tàu mẫu mặc định',
+        tzTitle: 'Chọn Múi giờ hiển thị',
+        signOut: 'Đăng xuất',
+        vesselsListTitle: 'Danh sách tàu',
+        selectAll: 'Chọn tất cả',
+        deselectAll: 'Bỏ chọn',
+        vesselUnit: 'tàu',
+        fileUnit: 'chứng từ',
+        selectedCountPrefix: 'Đã chọn ',
+        bulkExportBtn: '↓ Xuất báo cáo các tàu đã chọn ▾',
+        bulkDeleteVesselsBtn: '✕ Xóa các tàu đã chọn',
+        sortEta: 'Sắp xếp: Giờ cập cảng (ETA)',
+        sortStatus: 'Sắp xếp: Trạng thái hồ sơ',
+        sortName: 'Sắp xếp: Tên tàu (A → Z)',
+        sortAsc: '↑ Tăng',
+        sortDesc: '↓ Giảm',
+        noVesselsMatch: 'Không có tàu nào khớp bộ lọc.',
+        btnEditVessel: '✎ Sửa thông tin / ETA',
+        statusGreen: '✓ Đủ hồ sơ',
+        statusOrange: '— Thiếu chứng từ',
+        statusRed: '✕ Cần xử lý',
+        etaLabel: 'Giờ cập cảng (ETA)',
+        preArrivalProgress: 'Tiến độ Pre-Arrival',
+        supplementaryDocs: 'Hồ sơ bổ sung',
+        suppCode: 'HỒ SƠ BỔ SUNG',
+        suppSaved: '✓ Đã lưu bổ sung',
+        suppOptional: '— Tùy chọn',
+        btnSyncDrive: 'Đồng bộ Drive',
+        btnDriveFolder: 'Folder Drive ↗',
+        btnExportReport: 'Xuất báo cáo ▾',
+        exportPdf: 'Xuất PDF (.pdf)',
+        exportDocx: 'Xuất Word (.docx)',
+        exportXlsx: 'Xuất Excel (.xlsx)',
+        btnClearFiles: 'Làm trống',
+        btnDeleteVessel: 'Xóa tàu',
+        conflictDupPrefix: 'Trùng loại & định dạng',
+        btnReplaceOld: '⇄ Ghi đè file cũ',
+        btnKeepBoth: 'Giữ bổ sung _(2)',
+        outChecklistWarn: 'Cảnh báo: File không nằm trong checklist tiêu chuẩn!',
+        viewFile: 'Xem file',
+        btnAssignDoc: '✓ Xác nhận & Lưu Drive',
+        btnConfirmSupplementary: '✓ Xác nhận là Hồ sơ bổ sung & Lưu Drive',
+        dropzoneText: 'Kéo thả chứng từ Pre-Arrival',
+        dropzonePick: 'Chọn file tải lên',
+        dupModeLabel: 'Khi trùng định dạng:',
+        dupModeKeep: 'Lưu bổ sung _(2)',
+        dupModeReplace: 'Ghi đè file cũ',
+        batchConfirmFiles: '✓ Xác nhận các mục đã chọn',
+        batchDeleteFiles: '✕ Gỡ các file đã chọn',
+        colCode: 'Mã chuẩn',
+        colDocType: 'Loại chứng từ',
+        colSubmitted: 'Chứng từ đã nộp',
+        colVerification: 'Đối chiếu',
+        openDriveTip: 'Mở file trên Google Drive',
+        removeFileTip: 'Gỡ chứng từ',
+        wrongVesselShort: 'Sai tàu',
+        pendingConfirm: 'Chờ xác nhận',
+        matchGreen: '✓ Đạt',
+        matchOrange: '— Chờ xác nhận',
+        matchRed: '✕ Chưa nộp',
+        btnVerifyPass: '✓ Xác nhận Đạt',
+        usersTitle: 'Quản lý Tài khoản & Phân quyền (RBAC)',
+        usersSubtitle: 'Quản lý danh sách người dùng và cấp quyền truy cập hệ thống',
+        btnCreateUser: '+ Tạo tài khoản',
+        fullName: 'Họ và tên',
+        statusHeader: 'Trạng thái',
+        createdAt: 'Ngày tạo',
+        actions: 'Thao tác',
+        userActive: 'Hoạt động',
+        userLocked: 'Đã khóa',
+        lockUser: 'Khóa',
+        unlockUser: 'Mở khóa',
+        openRootDrive: 'Mở thư mục gốc Drive ↗',
+        pushDbDrive: 'Đồng bộ DB lên Drive ngay',
+        pullDbDrive: 'Khôi phục DB từ Drive',
+        saveConnect: 'Lưu & Kết nối',
+        lastSyncLabel: 'Lần đồng bộ gần nhất',
+        auditTitle: 'Nhật ký Bảo mật (Audit Logs)',
+        auditSubtitle: 'Ghi nhận mọi sự kiện đăng nhập, tạo tàu, tải lên và xóa chứng từ',
+        refresh: 'Làm mới',
+        timeHeader: 'Thời gian',
+        actionHeader: 'Hành động',
+        detailsHeader: 'Chi tiết',
+        noAuditLogs: 'Chưa có bản ghi nhật ký nào.',
+        modalCreateTitle: 'Tạo lịch tàu cập cảng',
+        modalCreateHint: 'Nhập Tên tàu, Loại tàu và Giờ dự kiến đến (ETA)',
+        btnFillSample: 'Điền mẫu',
+        btnAddRow: '+ Thêm dòng',
+        vesselNamePlaceholder: 'Tên tàu (VD: MV PACIFIC)',
+        btnCancel: 'Hủy',
+        btnSubmitCreate: 'Tạo lịch tàu',
+        modalEditTitle: 'Sửa thông tin tàu & Giờ cập cảng (ETA)',
+        vesselNameLabel: 'Tên tàu',
+        vesselTypeLabel: 'Loại tàu',
+        btnSave: 'Lưu thay đổi',
+      },
+      en: {
+        loginSubtitle: 'Pre-Arrival Maritime Document Checklist',
+        username: 'Username',
+        password: 'Password',
+        hidePassword: 'Hide',
+        showPassword: 'Show',
+        enterPassword: 'Enter password',
+        signIn: 'Sign In',
+        authenticating: 'Authenticating...',
+        demoAccountsHint: 'Demo Accounts (Click for 1-Click Login):',
+        roleAdminLabel: 'Administrator (Full Access)',
+        roleOpsLabel: 'Documentation Officer',
+        roleViewerLabel: 'Director / Port Authority (Read-Only)',
+        navVessels: 'Vessels',
+        navUsers: 'Users & Cloud',
+        navAudit: 'Audit Logs',
+        filterAll: 'All',
+        filterRed: 'Action Needed',
+        filterOrange: 'Incomplete',
+        filterGreen: 'Verified',
+        btnCreateVessel: '+ New Vessel',
+        btnDemoMenu: 'Demo Files',
+        demoScenarioTitle: 'Quick Scenarios',
+        demoPartial: 'Load 6/10 Pre-Arrival Docs',
+        demoFull10: 'Load Full 10/10 Pre-Arrival Set',
+        demoOutChecklist: 'Load Out-of-Checklist File (Supplementary)',
+        demoWrongVessel: 'Load Wrong-Vessel File (Pending Confirm)',
+        demoSingleFileTitle: 'Load Single File (.pdf, .xlsx, .docx)',
+        demoReset: 'Reset 3 Default Sample Vessels',
+        tzTitle: 'Select Display Timezone',
+        signOut: 'Sign Out',
+        vesselsListTitle: 'Vessels List',
+        selectAll: 'Select All',
+        deselectAll: 'Clear',
+        vesselUnit: 'vessels',
+        fileUnit: 'files',
+        selectedCountPrefix: 'Selected ',
+        bulkExportBtn: '↓ Export Selected Vessels ▾',
+        bulkDeleteVesselsBtn: '✕ Delete Selected',
+        sortEta: 'Sort: Vessel ETA',
+        sortStatus: 'Sort: Compliance Status',
+        sortName: 'Sort: Vessel Name (A → Z)',
+        sortAsc: '↑ Asc',
+        sortDesc: '↓ Desc',
+        noVesselsMatch: 'No vessels match filter.',
+        btnEditVessel: '✎ Edit Info / ETA',
+        statusGreen: '✓ Verified',
+        statusOrange: '— Incomplete',
+        statusRed: '✕ Action Needed',
+        etaLabel: 'ETA',
+        preArrivalProgress: 'Pre-Arrival Progress',
+        supplementaryDocs: 'Supplementary Docs',
+        suppCode: 'SUPPLEMENTARY',
+        suppSaved: '✓ Supplementary Saved',
+        suppOptional: '— Optional',
+        btnSyncDrive: 'Sync Drive',
+        btnDriveFolder: 'Drive Folder ↗',
+        btnExportReport: 'Export Report ▾',
+        exportPdf: 'Export PDF (.pdf)',
+        exportDocx: 'Export Word (.docx)',
+        exportXlsx: 'Export Excel (.xlsx)',
+        btnClearFiles: 'Clear Files',
+        btnDeleteVessel: 'Delete Vessel',
+        conflictDupPrefix: 'Duplicate type & ext',
+        btnReplaceOld: '⇄ Replace Existing',
+        btnKeepBoth: 'Keep _(2)',
+        outChecklistWarn: 'Warning: File does not match the 10 standard Pre-Arrival documents!',
+        viewFile: 'Preview',
+        btnAssignDoc: '✓ Assign & Save Drive',
+        btnConfirmSupplementary: '✓ Save as Supplementary Docs to Drive',
+        dropzoneText: 'Drag & drop Pre-Arrival docs',
+        dropzonePick: 'Browse files',
+        dupModeLabel: 'On duplicate ext:',
+        dupModeKeep: 'Keep _(2)',
+        dupModeReplace: 'Replace old',
+        batchConfirmFiles: '✓ Confirm Selected',
+        batchDeleteFiles: '✕ Remove Selected',
+        colCode: 'Doc Code',
+        colDocType: 'Document Type',
+        colSubmitted: 'Submitted Files',
+        colVerification: 'Verification',
+        openDriveTip: 'Open file in Google Drive',
+        removeFileTip: 'Remove document',
+        wrongVesselShort: 'Mismatch',
+        pendingConfirm: 'Pending Confirm',
+        matchGreen: '✓ Verified',
+        matchOrange: '— Pending Confirm',
+        matchRed: '✕ Missing',
+        btnVerifyPass: '✓ Verify',
+        usersTitle: 'User Management & RBAC',
+        usersSubtitle: 'Manage portal users and access permissions',
+        btnCreateUser: '+ Create User',
+        fullName: 'Full Name',
+        statusHeader: 'Status',
+        createdAt: 'Created At',
+        actions: 'Actions',
+        userActive: 'Active',
+        userLocked: 'Locked',
+        lockUser: 'Lock',
+        unlockUser: 'Unlock',
+        openRootDrive: 'Open Drive Root ↗',
+        pushDbDrive: 'Backup DB to Drive',
+        pullDbDrive: 'Restore DB from Drive',
+        saveConnect: 'Save & Connect',
+        lastSyncLabel: 'Last Sync',
+        auditTitle: 'Security Audit Logs',
+        auditSubtitle: 'Real-time log of logins, vessel changes, uploads, and deletions',
+        refresh: 'Refresh',
+        timeHeader: 'Timestamp',
+        actionHeader: 'Action',
+        detailsHeader: 'Details',
+        noAuditLogs: 'No audit logs recorded.',
+        modalCreateTitle: 'Create Port-Call Schedule',
+        modalCreateHint: 'Enter Vessel Name, Vessel Type and ETA',
+        btnFillSample: 'Fill Sample',
+        btnAddRow: '+ Add Row',
+        vesselNamePlaceholder: 'Vessel Name (e.g. MV PACIFIC)',
+        btnCancel: 'Cancel',
+        btnSubmitCreate: 'Create Vessels',
+        modalEditTitle: 'Edit Vessel Info & ETA',
+        vesselNameLabel: 'Vessel Name',
+        vesselTypeLabel: 'Vessel Type',
+        btnSave: 'Save Changes',
+      }
+    };
+
+    const VESSEL_TYPE_LABELS = {
+      BULK_CARRIER: { vi: 'Tàu hàng rời', en: 'Bulk Carrier' },
+      EQUIPMENT_CARGO: { vi: 'Tàu hàng thiết bị', en: 'Equipment / Project Cargo Vessel' },
+      BAGGED_CARGO: { vi: 'Tàu hàng đóng bao', en: 'Bagged Cargo Vessel' },
+    };
+
+    const DOC_TYPE_LABELS = {
+      SHIP_PARTICULARS: {
+        vi: 'Bản khai thông tin tàu (Ship’s Particulars)',
+        en: 'Ship’s Particulars',
+        short_vi: 'Thông tin tàu',
+        short_en: 'Ship Particulars',
+      },
+      LOA: {
+        vi: 'Giấy ủy quyền Đại lý (LOA – Letter Appointment)',
+        en: 'Letter of Appointment (LOA)',
+        short_vi: 'Ủy quyền Đại lý',
+        short_en: 'Letter of Appointment',
+      },
+      SI: {
+        vi: 'Shipping Instruction - SI',
+        en: 'Shipping Instruction (SI)',
+        short_vi: 'Shipping Instruction',
+        short_en: 'Shipping Instruction',
+      },
+      CREW_LIST: {
+        vi: 'Danh sách thuyền viên & Bản khai hành lý (Crew List & Crew Effect Declaration)',
+        en: 'Crew List & Crew Effect Declaration',
+        short_vi: 'Thuyền viên & Hành lý',
+        short_en: 'Crew List & Effect',
+      },
+      SPECIAL_DECLARATION: {
+        vi: 'Bản khai các danh mục đặc biệt (Vũ khí, Tiền Mặt....)',
+        en: 'Special Declarations (Arms, Cash, etc.)',
+        short_vi: 'Danh mục đặc biệt',
+        short_en: 'Special Declarations',
+      },
+      HEALTH_DECLARATION: {
+        vi: 'Thông báo tình trạng y tế tàu (Maritime Declaration of Health)',
+        en: 'Maritime Declaration of Health',
+        short_vi: 'Y tế tàu',
+        short_en: 'Health Declaration',
+      },
+      NOA: {
+        vi: 'Thông báo tàu đến (NOA – Notice of Arrival)',
+        en: 'Notice of Arrival (NOA)',
+        short_vi: 'Thông báo tàu đến',
+        short_en: 'Notice of Arrival',
+      },
+      STOWAGE_PLAN: {
+        vi: 'Sơ đồ xếp hàng (SP - Stowage Plan) & Sơ đồ các hầm hàng (Hatch Cover/Hold Plan)',
+        en: 'Stowage Plan & Hatch Cover/Hold Plan',
+        short_vi: 'Sơ đồ xếp hàng / Hầm',
+        short_en: 'Stowage & Hold Plan',
+      },
+      CARGO_MANIFEST: {
+        vi: 'Bản lược khai hàng hóa (Cargo Manifest)',
+        en: 'Cargo Manifest',
+        short_vi: 'Lược khai hàng hóa',
+        short_en: 'Cargo Manifest',
+      },
+      BILL_OF_LADING: {
+        vi: 'Vận đơn đường biển (B/L – Bill of Lading)',
+        en: 'Bill of Lading (B/L)',
+        short_vi: 'Vận đơn B/L',
+        short_en: 'Bill of Lading',
+      },
+    };
+
     function portCallApp() {
+      const savedLang = localStorage.getItem('portcall_lang');
+      const savedTz = localStorage.getItem('portcall_tz');
+
       return {
         authChecked: true,
         currentUser: null,
@@ -1503,20 +1981,25 @@
         showPassword: false,
         loginError: '',
 
-        activeTab: 'vessels', // 'vessels' | 'users' | 'audit'
+        // Language & Timezone Preferences (persisted in localStorage)
+        lang: (savedLang === 'en' || savedLang === 'vi') ? savedLang : 'vi',
+        tzOffset: (savedTz !== null && !isNaN(parseFloat(savedTz))) ? parseFloat(savedTz) : 7,
+
+        activeTab: 'vessels',
         vessels: [],
         stats: { total: 0, red: 0, orange: 0, green: 0, total_files: 0 },
         sampleFiles: [],
+        standardDocCodes: Object.keys(DOC_TYPE_LABELS),
         selectedVesselId: null,
+        selectedVesselIds: [],
         filterColor: 'ALL',
 
-        // Sorting state for Vessel list
-        sortBy: 'ETA', // 'ETA' | 'STATUS' | 'NAME'
-        sortDir: 'asc', // 'asc' | 'desc'
+        sortBy: 'ETA',
+        sortDir: 'asc',
 
-        // UI Modals & Menus
         showDemoMenu: false,
         showExportMenu: false,
+        showBulkExportMenu: false,
         showBatchModal: false,
         showEditVesselModal: false,
         showCreateUserModal: false,
@@ -1525,14 +2008,13 @@
         isLoading: false,
         isSyncingDrive: false,
 
-        // Upload & Multi-select state
         replaceOnUpload: false,
         recentConflicts: [],
         selectedFileIds: [],
         stagedDocTypes: {},
 
         batchRows: [],
-        editVesselForm: { id: null, vessel_name: '', vessel_type: 'CONTAINER_INTL', eta: '' },
+        editVesselForm: { id: null, vessel_name: '', vessel_type: 'BULK_CARRIER', eta: '' },
         usersList: [],
         auditLogs: [],
         newUserForm: { username: '', full_name: '', password: '', role: 'OPS' },
@@ -1551,28 +2033,142 @@
           return this.vessels.find(v => v.id === this.selectedVesselId) || this.vessels[0] || null;
         },
 
+        t(key) {
+          return (I18N_DICT[this.lang] && I18N_DICT[this.lang][key]) || I18N_DICT.vi[key] || key;
+        },
+
+        setLang(newLang) {
+          this.lang = newLang === 'en' ? 'en' : 'vi';
+          localStorage.setItem('portcall_lang', this.lang);
+        },
+
+        setTimezone(val) {
+          const parsed = parseFloat(val);
+          this.tzOffset = isNaN(parsed) ? 7 : parsed;
+          localStorage.setItem('portcall_tz', String(this.tzOffset));
+        },
+
+        tzLabel() {
+          const offset = Number(this.tzOffset);
+          if (offset === 0) return 'UTC';
+          if (Number.isInteger(offset)) return offset > 0 ? `GMT+${offset}` : `GMT${offset}`;
+          const sign = offset > 0 ? '+' : '-';
+          const abs = Math.abs(offset);
+          const hrs = Math.floor(abs);
+          const mins = Math.round((abs - hrs) * 60);
+          return `GMT${sign}${hrs}:${String(mins).padStart(2, '0')}`;
+        },
+
+        parseToUtcMs(tsStr) {
+          if (!tsStr) return null;
+          const s = String(tsStr).trim();
+          if (s.endsWith('Z') || /[+\-]\d{2}:\d{2}$/.test(s)) {
+            const ms = Date.parse(s.includes('T') ? s : s.replace(' ', 'T'));
+            return isNaN(ms) ? null : ms;
+          }
+          // Naive timestamp (no Z): legacy default GMT+7
+          const normalized = (s.includes('T') ? s : s.replace(' ', 'T')) + '+07:00';
+          const ms = Date.parse(normalized);
+          return isNaN(ms) ? null : ms;
+        },
+
+        formatDateTime(tsStr, includeSeconds = false) {
+          const utcMs = this.parseToUtcMs(tsStr);
+          if (utcMs === null) return tsStr || '';
+          const shifted = new Date(utcMs + Number(this.tzOffset) * 3600 * 1000);
+          const yyyy = shifted.getUTCFullYear();
+          const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+          const dd = String(shifted.getUTCDate()).padStart(2, '0');
+          const hh = String(shifted.getUTCHours()).padStart(2, '0');
+          const mi = String(shifted.getUTCMinutes()).padStart(2, '0');
+          const ss = String(shifted.getUTCSeconds()).padStart(2, '0');
+          return includeSeconds ? `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}` : `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+        },
+
+        formatTimeOnly(tsStr) {
+          const full = this.formatDateTime(tsStr, false);
+          return full && full.length >= 16 ? full.slice(11, 16) : (full || '');
+        },
+
+        toDatetimeLocalValue(etaStr) {
+          const formatted = etaStr ? this.formatDateTime(etaStr, false) : this.formatDateTime(new Date().toISOString(), false);
+          if (!formatted || formatted.length < 16) {
+            return new Date().toISOString().slice(0, 16);
+          }
+          return formatted.slice(0, 16).replace(' ', 'T');
+        },
+
+        localInputToUtcIso(localDtStr) {
+          if (!localDtStr) return new Date().toISOString().slice(0, 19) + 'Z';
+          const clean = localDtStr.trim().replace(' ', 'T');
+          const [datePart, timePartRaw] = clean.split('T');
+          const [y, m, d] = datePart.split('-').map(Number);
+          const [hh, mm] = (timePartRaw || '00:00').split(':').map(Number);
+          const utcMs = Date.UTC(y, m - 1, d, hh, mm, 0) - Number(this.tzOffset) * 3600 * 1000;
+          return new Date(utcMs).toISOString().slice(0, 19) + 'Z';
+        },
+
         canEdit() {
           return Boolean(this.currentUser && (this.currentUser.role === 'ADMIN' || this.currentUser.role === 'OPS'));
         },
 
         statusLabel(color) {
-          if (color === 'GREEN') return '✓ Đủ hồ sơ';
-          if (color === 'ORANGE') return '— Thiếu chứng từ';
-          return '✕ Cần xử lý';
+          if (color === 'GREEN') return this.t('statusGreen');
+          if (color === 'ORANGE') return this.t('statusOrange');
+          return this.t('statusRed');
         },
 
-        formatShortTime(ts) {
-          if (!ts) return '';
-          return ts.length > 10 ? ts.slice(11, 16) : ts;
+        vesselTypeCodeLabel(code) {
+          const meta = VESSEL_TYPE_LABELS[code];
+          if (!meta) return code || '';
+          return this.lang === 'en' ? meta.en : meta.vi;
         },
 
-        toDatetimeLocalValue(etaStr) {
-          if (!etaStr) {
-            const today = new Date().toISOString().slice(0, 10);
-            return `${today}T14:00`;
+        vesselTypeLabel(vessel) {
+          if (!vessel) return '';
+          return this.vesselTypeCodeLabel(vessel.vessel_type) || vessel.vessel_type_label || '';
+        },
+
+        itemDocName(item) {
+          if (!item) return '';
+          const meta = DOC_TYPE_LABELS[item.doc_type];
+          if (meta) return this.lang === 'en' ? meta.en : meta.vi;
+          return this.lang === 'en' ? (item.doc_name_en || item.doc_name) : item.doc_name;
+        },
+
+        docTypeShortLabel(code) {
+          const meta = DOC_TYPE_LABELS[code];
+          if (!meta) return code;
+          return this.lang === 'en' ? meta.short_en : meta.short_vi;
+        },
+
+        itemMatchLabel(item) {
+          if (!item) return '';
+          if (item.match_state === 'GREEN') return this.t('matchGreen');
+          if (item.match_state === 'ORANGE') return this.t('matchOrange');
+          return this.t('matchRed');
+        },
+
+        formatUnclassifiedWarning(uFile) {
+          if (!uFile) return this.t('outChecklistWarn');
+          if (this.lang === 'en') {
+            if (uFile.is_wrong_vessel === 1 && uFile.detected_vessel_name) {
+              return `${this.t('outChecklistWarn')} (Vessel mismatch: ${uFile.detected_vessel_name})`;
+            }
+            return this.t('outChecklistWarn');
           }
-          const clean = etaStr.trim().replace(' ', 'T');
-          return clean.slice(0, 16);
+          return uFile.error_message || this.t('outChecklistWarn');
+        },
+
+        exportVesselUrl(vesselId, fmt) {
+          if (!vesselId) return '#';
+          return `/api/vessels/${vesselId}/export/${fmt}?lang=${encodeURIComponent(this.lang)}&tz_offset=${encodeURIComponent(this.tzOffset)}`;
+        },
+
+        bulkExportUrl(fmt) {
+          if (!this.selectedVesselIds || this.selectedVesselIds.length === 0) return '#';
+          const ids = this.selectedVesselIds.join(',');
+          return `/api/vessels/batch-export/${fmt}?ids=${encodeURIComponent(ids)}&lang=${encodeURIComponent(this.lang)}&tz_offset=${encodeURIComponent(this.tzOffset)}`;
         },
 
         showToast(message, type = 'info') {
@@ -1616,7 +2212,7 @@
         async submitLogin() {
           this.loginError = '';
           if (!this.loginForm.username || !this.loginForm.password) {
-            this.loginError = 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.';
+            this.loginError = this.lang === 'en' ? 'Please enter username and password.' : 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.';
             return;
           }
           this.isLoading = true;
@@ -1632,15 +2228,15 @@
             });
             const data = await res.json();
             if (!res.ok) {
-              this.loginError = data.detail || 'Tên đăng nhập hoặc mật khẩu không chính xác.';
+              this.loginError = data.detail || 'Authentication failed.';
               return;
             }
             this.currentUser = data.user;
             this.activeTab = 'vessels';
             this.loginForm.password = '';
-            this.showToast(`Đăng nhập thành công (${this.currentUser.role})`, 'success');
+            this.showToast(`${this.lang === 'en' ? 'Signed in' : 'Đăng nhập thành công'} (${this.currentUser.role})`, 'success');
           } catch (err) {
-            this.loginError = 'Không thể kết nối máy chủ. Vui lòng thử lại.';
+            this.loginError = 'Server connection failed.';
             this.isLoading = false;
             return;
           }
@@ -1666,6 +2262,7 @@
           this.usersList = [];
           this.auditLogs = [];
           this.selectedFileIds = [];
+          this.selectedVesselIds = [];
         },
 
         async switchTab(tab) {
@@ -1675,12 +2272,13 @@
           } else if (tab === 'audit' && this.currentUser?.role === 'ADMIN') {
             await this.loadAuditLogs();
           } else if (tab === 'vessels') {
-            await this.loadVessels(true);
+            await this.fetchVessels(true);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
           }
         },
 
         async loadWorkspaceData() {
-          await Promise.all([this.loadConfig(), this.loadVessels(false)]);
+          await Promise.all([this.loadConfig(), this.fetchVessels(false)]);
         },
 
         async loadConfig() {
@@ -1688,6 +2286,7 @@
           if (res.ok) {
             const data = await res.json();
             this.sampleFiles = data.sample_files || [];
+            if (data.standard_doc_codes) this.standardDocCodes = data.standard_doc_codes;
             if (data.gdrive) {
               this.gdriveStatus = data.gdrive;
               this.gdriveForm.bridge_url = data.gdrive.bridge_url || '';
@@ -1712,12 +2311,10 @@
               method: 'POST',
               credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                bridge_url: (this.gdriveForm.bridge_url || '').trim()
-              })
+              body: JSON.stringify({ bridge_url: (this.gdriveForm.bridge_url || '').trim() })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi lưu cấu hình Google Drive Bridge');
+            if (!res.ok) throw new Error(data.detail || 'Error');
             if (data.gdrive) this.gdriveStatus = data.gdrive;
             this.showToast(data.message, 'success');
           } catch (err) {
@@ -1737,9 +2334,10 @@
               body: JSON.stringify({ direction })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi đồng bộ Google Drive');
+            if (!res.ok) throw new Error(data.detail || 'Error');
             if (data.gdrive) this.gdriveStatus = data.gdrive;
-            await this.loadVessels(false);
+            await this.fetchVessels(false);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -1748,7 +2346,8 @@
           }
         },
 
-        async loadVessels(keepSelected = true) {
+        // ==================== CORE FETCH & ZERO-REFRESH HELPERS ====================
+        async fetchVessels(keepSelected = true) {
           const res = await fetch('/api/vessels', { credentials: 'same-origin' });
           if (res.status === 401) {
             this.currentUser = null;
@@ -1758,13 +2357,49 @@
             const data = await res.json();
             this.vessels = data.vessels || [];
             this.stats = data.stats || { total: 0, red: 0, orange: 0, green: 0, total_files: 0 };
-            if (data.gdrive_status) {
-              this.gdriveStatus = data.gdrive_status;
-            }
-            if (!keepSelected || !this.selectedVesselId || !this.vessels.some(v => v.id === this.selectedVesselId)) {
+            if (data.gdrive_status) this.gdriveStatus = data.gdrive_status;
+
+            const existingIds = new Set(this.vessels.map(v => v.id));
+            this.selectedVesselIds = this.selectedVesselIds.filter(id => existingIds.has(id));
+
+            if (!keepSelected || !this.selectedVesselId || !existingIds.has(this.selectedVesselId)) {
               const sorted = this.sortedFilteredVessels();
               this.selectedVesselId = sorted.length > 0 ? sorted[0].id : (this.vessels[0]?.id || null);
             }
+          }
+        },
+
+        async loadVesselDetail(vesselId) {
+          if (!vesselId) return;
+          const res = await fetch(`/api/vessels/${vesselId}`, { credentials: 'same-origin' });
+          if (res.ok) {
+            const detail = await res.json();
+            const idx = this.vessels.findIndex(v => v.id === detail.id);
+            if (idx >= 0) {
+              this.vessels = this.vessels.map(v => (v.id === detail.id ? detail : v));
+            } else {
+              this.vessels = [...this.vessels, detail];
+            }
+            const validFileIds = new Set((detail.files || []).map(f => f.id));
+            this.selectedFileIds = this.selectedFileIds.filter(fid => validFileIds.has(fid));
+            this.recentConflicts = this.recentConflicts.filter(c => validFileIds.has(c.file_id));
+          }
+        },
+
+        async refreshAfterMutation(vesselId = null) {
+          await this.fetchVessels(true);
+          const targetId = vesselId || this.selectedVesselId;
+          if (targetId && this.vessels.some(v => v.id === targetId)) {
+            await this.loadVesselDetail(targetId);
+          }
+          // If Google Drive Bridge is syncing asynchronously, gently refresh once more so ↗ Drive links appear automatically
+          const active = this.vessels.find(v => v.id === targetId);
+          if (this.gdriveStatus?.enabled && active && (active.files || []).some(f => f.sync_status === 'PENDING_SYNC')) {
+            setTimeout(async () => {
+              if (this.selectedVesselId === targetId) {
+                await this.loadVesselDetail(targetId);
+              }
+            }, 2600);
           }
         },
 
@@ -1778,17 +2413,16 @@
 
           list.sort((a, b) => {
             if (this.sortBy === 'ETA') {
-              const ea = (a.eta || '').replace('T', ' ');
-              const eb = (b.eta || '').replace('T', ' ');
-              return ea.localeCompare(eb) * dir;
+              const ma = this.parseToUtcMs(a.eta) || 0;
+              const mb = this.parseToUtcMs(b.eta) || 0;
+              return (ma - mb) * dir;
             }
             if (this.sortBy === 'STATUS') {
               const sa = statusWeight[a.status_color] || 9;
               const sb = statusWeight[b.status_color] || 9;
               if (sa !== sb) return (sa - sb) * dir;
-              return (a.eta || '').localeCompare(b.eta || '');
+              return ((this.parseToUtcMs(a.eta) || 0) - (this.parseToUtcMs(b.eta) || 0));
             }
-            // 'NAME'
             return (a.vessel_name || '').localeCompare(b.vessel_name || '', 'vi') * dir;
           });
           return list;
@@ -1803,7 +2437,53 @@
           }
         },
 
-        // ==================== EDIT VESSEL / ETA & BATCH CREATE ====================
+        // ==================== LEFT PANE BULK VESSEL SELECTION ====================
+        isAllVesselsSelected() {
+          const list = this.sortedFilteredVessels();
+          return list.length > 0 && list.every(v => this.selectedVesselIds.includes(v.id));
+        },
+
+        toggleSelectAllVessels() {
+          const list = this.sortedFilteredVessels();
+          if (this.isAllVesselsSelected()) {
+            this.selectedVesselIds = [];
+          } else {
+            this.selectedVesselIds = list.map(v => v.id);
+          }
+        },
+
+        toggleVesselSelection(vesselId) {
+          if (this.selectedVesselIds.includes(vesselId)) {
+            this.selectedVesselIds = this.selectedVesselIds.filter(id => id !== vesselId);
+          } else {
+            this.selectedVesselIds.push(vesselId);
+          }
+        },
+
+        async batchDeleteSelectedVessels() {
+          if (this.selectedVesselIds.length === 0) return;
+          this.isLoading = true;
+          try {
+            const res = await fetch('/api/vessels/batch-delete', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ vessel_ids: this.selectedVesselIds })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Error deleting vessels');
+            this.selectedVesselIds = [];
+            await this.fetchVessels(false);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
+            this.showToast(data.message, 'info');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        // ==================== EDIT VESSEL & BATCH CREATE ====================
         openEditVesselModal() {
           if (!this.selectedVessel) return;
           this.editVesselForm = {
@@ -1819,20 +2499,21 @@
           if (!this.editVesselForm.id) return;
           this.isLoading = true;
           try {
-            const res = await fetch(`/api/vessels/${this.editVesselForm.id}`, {
+            const targetId = this.editVesselForm.id;
+            const res = await fetch(`/api/vessels/${targetId}`, {
               method: 'PUT',
               credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 vessel_name: this.editVesselForm.vessel_name.trim(),
                 vessel_type: this.editVesselForm.vessel_type,
-                eta: this.editVesselForm.eta.replace('T', ' ')
+                eta: this.localInputToUtcIso(this.editVesselForm.eta)
               })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Không thể cập nhật thông tin tàu');
+            if (!res.ok) throw new Error(data.detail || 'Error updating vessel');
             this.showEditVesselModal = false;
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(targetId);
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -1842,19 +2523,19 @@
         },
 
         openBatchCreateModal() {
-          const today = new Date().toISOString().slice(0, 10);
+          const baseDate = this.formatDateTime(new Date().toISOString(), false).slice(0, 10);
           this.batchRows = [
-            { vessel_name: '', vessel_type: 'CONTAINER_INTL', eta: `${today}T16:30` }
+            { vessel_name: '', vessel_type: 'BULK_CARRIER', eta: `${baseDate}T16:30` }
           ];
           this.showBatchModal = true;
         },
 
         addBatchRow() {
-          const today = new Date().toISOString().slice(0, 10);
+          const baseDate = this.formatDateTime(new Date().toISOString(), false).slice(0, 10);
           this.batchRows.push({
             vessel_name: '',
-            vessel_type: 'BULK',
-            eta: `${today}T18:00`
+            vessel_type: 'EQUIPMENT_CARGO',
+            eta: `${baseDate}T18:00`
           });
         },
 
@@ -1863,10 +2544,11 @@
         },
 
         fillSampleBatchRows() {
-          const today = new Date().toISOString().slice(0, 10);
+          const baseDate = this.formatDateTime(new Date().toISOString(), false).slice(0, 10);
           this.batchRows = [
-            { vessel_name: 'MV PACIFIC STAR', vessel_type: 'BULK', eta: `${today}T15:30` },
-            { vessel_name: 'MV SAIGON EXPRESS', vessel_type: 'CONTAINER_INTL', eta: `${today}T19:00` }
+            { vessel_name: 'MV GOLDEN LOTUS', vessel_type: 'BULK_CARRIER', eta: `${baseDate}T15:30` },
+            { vessel_name: 'MV PROJECT STAR', vessel_type: 'EQUIPMENT_CARGO', eta: `${baseDate}T19:00` },
+            { vessel_name: 'MV MEKONG RICE', vessel_type: 'BAGGED_CARGO', eta: `${baseDate}T21:00` }
           ];
         },
 
@@ -1874,11 +2556,12 @@
           const validRows = this.batchRows
             .filter(r => r.vessel_name && r.vessel_name.trim() !== '')
             .map(r => ({
-              ...r,
-              eta: (r.eta || '').replace('T', ' ')
+              vessel_name: r.vessel_name.trim(),
+              vessel_type: r.vessel_type,
+              eta: this.localInputToUtcIso(r.eta)
             }));
           if (validRows.length === 0) {
-            this.showToast('Vui lòng nhập tên tàu.', 'warning');
+            this.showToast(this.lang === 'en' ? 'Please enter vessel name.' : 'Vui lòng nhập tên tàu.', 'warning');
             return;
           }
           this.isLoading = true;
@@ -1890,12 +2573,12 @@
               body: JSON.stringify({ vessels: validRows })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Không thể tạo tàu');
+            if (!res.ok) throw new Error(data.detail || 'Error creating vessels');
             this.showBatchModal = false;
-            await this.loadVessels(false);
-            if (data.created_vessels && data.created_vessels.length > 0) {
-              this.selectedVesselId = data.created_vessels[0].id;
-            }
+            const newId = data.created_vessels && data.created_vessels.length > 0 ? data.created_vessels[0].id : null;
+            if (newId) this.selectedVesselId = newId;
+            await this.fetchVessels(true);
+            if (newId) await this.loadVesselDetail(newId);
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -1904,7 +2587,7 @@
           }
         },
 
-        // ==================== UPLOAD, OVERWRITE & MANUAL VERIFY ====================
+        // ==================== UPLOAD, CLASSIFY, VERIFY & DELETE ====================
         async handleFileSelect(event) {
           const files = event.target.files;
           if (files && files.length > 0 && this.selectedVessel) {
@@ -1944,11 +2627,11 @@
               body: formData
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi tải chứng từ');
+            if (!res.ok) throw new Error(data.detail || 'Upload failed');
             if (data.conflicts && data.conflicts.length > 0) {
               this.recentConflicts = data.conflicts;
             }
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(vesselId);
             this.notifyAfterUpload(data);
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -1959,9 +2642,10 @@
 
         async simulateUploadFiles(filenames) {
           if (!this.selectedVessel) return;
+          const targetId = this.selectedVessel.id;
           this.isLoading = true;
           try {
-            const res = await fetch(`/api/vessels/${this.selectedVessel.id}/simulate-sample`, {
+            const res = await fetch(`/api/vessels/${targetId}/simulate-sample`, {
               method: 'POST',
               credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
@@ -1971,11 +2655,11 @@
               })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi nạp file mẫu');
+            if (!res.ok) throw new Error(data.detail || 'Demo upload failed');
             if (data.conflicts && data.conflicts.length > 0) {
               this.recentConflicts = data.conflicts;
             }
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(targetId);
             this.notifyAfterUpload(data);
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -1985,6 +2669,7 @@
         },
 
         async replaceExistingFile(fileId) {
+          const targetId = this.selectedVessel?.id;
           this.isLoading = true;
           try {
             const res = await fetch(`/api/files/${fileId}/replace-existing`, {
@@ -1992,9 +2677,9 @@
               credentials: 'same-origin'
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi ghi đè chứng từ');
+            if (!res.ok) throw new Error(data.detail || 'Overwrite failed');
             this.recentConflicts = this.recentConflicts.filter(c => c.file_id !== fileId);
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(targetId);
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2009,17 +2694,18 @@
 
         async verifyChecklistItem(docType, verified = true) {
           if (!this.selectedVessel) return;
+          const targetId = this.selectedVessel.id;
           this.isLoading = true;
           try {
-            const res = await fetch(`/api/vessels/${this.selectedVessel.id}/checklist/${docType}/verify`, {
+            const res = await fetch(`/api/vessels/${targetId}/checklist/${docType}/verify`, {
               method: 'POST',
               credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ verified })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Không thể cập nhật trạng thái xác nhận');
-            await this.loadVessels(true);
+            if (!res.ok) throw new Error(data.detail || 'Verification failed');
+            await this.refreshAfterMutation(targetId);
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2030,6 +2716,7 @@
 
         async confirmStagedFile(fileId, docType) {
           if (!docType) return;
+          const targetId = this.selectedVessel?.id;
           this.isLoading = true;
           try {
             const res = await fetch(`/api/files/${fileId}/classify`, {
@@ -2040,14 +2727,14 @@
                 doc_type: docType,
                 confirm_override: true,
                 replace_existing: this.replaceOnUpload,
-                mark_checklist_completed: true
+                mark_checklist_completed: docType !== 'SUPPLEMENTARY'
               })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi xác nhận chứng từ');
+            if (!res.ok) throw new Error(data.detail || 'Confirm failed');
             this.selectedFileIds = this.selectedFileIds.filter(id => id !== fileId);
-            await this.loadVessels(true);
-            this.showToast(data.message, 'success');
+            await this.refreshAfterMutation(targetId);
+            this.showToast(data.message, docType === 'SUPPLEMENTARY' ? 'sky' : 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
           } finally {
@@ -2055,7 +2742,7 @@
           }
         },
 
-        // ==================== MULTI-SELECT / BATCH ACTIONS ====================
+        // ==================== FILE MULTI-SELECT / BATCH ACTIONS ====================
         getAllVesselFileIds() {
           if (!this.selectedVessel || !this.selectedVessel.files) return [];
           return this.selectedVessel.files.map(f => f.id);
@@ -2085,6 +2772,7 @@
 
         async batchDeleteSelectedFiles() {
           if (this.selectedFileIds.length === 0) return;
+          const targetId = this.selectedVessel?.id;
           this.isLoading = true;
           try {
             const res = await fetch('/api/files/batch-delete', {
@@ -2094,9 +2782,9 @@
               body: JSON.stringify({ file_ids: this.selectedFileIds })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi gỡ hàng loạt');
+            if (!res.ok) throw new Error(data.detail || 'Batch delete failed');
             this.selectedFileIds = [];
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(targetId);
             this.showToast(data.message, 'info');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2107,6 +2795,7 @@
 
         async batchConfirmSelectedFiles() {
           if (this.selectedFileIds.length === 0) return;
+          const targetId = this.selectedVessel?.id;
           this.isLoading = true;
           try {
             const res = await fetch('/api/files/batch-confirm', {
@@ -2116,9 +2805,9 @@
               body: JSON.stringify({ file_ids: this.selectedFileIds })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi xác nhận hàng loạt');
+            if (!res.ok) throw new Error(data.detail || 'Batch confirm failed');
             this.selectedFileIds = [];
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(targetId);
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2138,10 +2827,10 @@
             });
             const data = await res.json();
             if (!res.ok) {
-              if (!silent) throw new Error(data.detail || 'Lỗi đồng bộ Google Drive');
+              if (!silent) throw new Error(data.detail || 'Drive sync error');
               return;
             }
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(vesselId);
             if (!silent || (data.new_from_drive && data.new_from_drive > 0)) {
               this.showToast(data.message, 'success');
             }
@@ -2157,41 +2846,51 @@
           const vid = this.selectedVessel.id;
           if (scenario === 'PARTIAL_ORANGE') {
             await this.clearVesselFiles(vid, true);
-            await this.simulateUploadFiles(['scan_001.pdf', 'file_gui_sep.xlsx']);
+            await this.simulateUploadFiles([
+              '01_ship_particulars.pdf',
+              '02_loa_appointment.pdf',
+              '03_shipping_instruction.docx',
+              '04_crew_list_effect.docx',
+              '07_notice_of_arrival.pdf',
+              '09_cargo_manifest.pdf'
+            ]);
           } else if (scenario === 'FULL_GREEN') {
             await this.clearVesselFiles(vid, true);
             await this.simulateUploadFiles([
-              'scan_001.pdf',
-              'file_gui_sep.xlsx',
-              'vgm_bo_sung.pdf',
-              'doc_bl_full.pdf',
-              'crew_list_word.docx',
-              'port_clearance_99.pdf'
+              '01_ship_particulars.pdf',
+              '02_loa_appointment.pdf',
+              '03_shipping_instruction.docx',
+              '04_crew_list_effect.docx',
+              '05_special_declaration.pdf',
+              '06_maritime_health_decl.pdf',
+              '07_notice_of_arrival.pdf',
+              '08_stowage_hatch_plan.xlsx',
+              '09_cargo_manifest.pdf',
+              '10_bill_of_lading.pdf'
             ]);
+          } else if (scenario === 'SUPPLEMENTARY_TEST') {
+            await this.simulateUploadFiles(['phu_luc_hop_dong_bo_sung.pdf']);
           } else if (scenario === 'WRONG_VESSEL_RED') {
             await this.simulateUploadFiles(['file_nham_tau.pdf']);
-          } else if (scenario === 'UNCLASSIFIED_TEST') {
-            await this.simulateUploadFiles(['__UNCLASSIFIED_DEMO__']);
           }
         },
 
         notifyAfterUpload(data) {
-          const wrongFiles = (data.processed_files || []).filter(f => f.is_wrong_vessel === 1);
           const unclassFiles = (data.processed_files || []).filter(f => f.doc_type === 'UNCLASSIFIED');
-          if (wrongFiles.length > 0) {
-            this.showToast(`${wrongFiles[0].error_message} (Đã chặn lưu lên Drive, chờ xác nhận)`, 'error');
-          } else if (unclassFiles.length > 0) {
-            this.showToast('Có file chưa rõ loại chứng từ (Đã giữ tạm, chọn loại để xác nhận & lưu Drive)', 'warning');
+          const wrongFiles = (data.processed_files || []).filter(f => f.is_wrong_vessel === 1 && f.doc_type !== 'UNCLASSIFIED');
+          if (unclassFiles.length > 0) {
+            this.showToast(this.t('outChecklistWarn'), 'warning');
+          } else if (wrongFiles.length > 0) {
+            this.showToast(wrongFiles[0].error_message, 'error');
           } else if (data.vessel?.status_color === 'GREEN') {
-            this.showToast(`✓ Đạt đủ hồ sơ: ${data.vessel.vessel_name}`, 'success');
-          } else if (data.vessel?.status_color === 'ORANGE') {
-            this.showToast(`${data.message} (${data.vessel.status_summary})`, 'warning');
+            this.showToast(`${this.t('statusGreen')}: ${data.vessel.vessel_name}`, 'success');
           } else {
             this.showToast(data.message, 'info');
           }
         },
 
         async deleteFile(fileId) {
+          const targetId = this.selectedVessel?.id;
           this.isLoading = true;
           try {
             const res = await fetch(`/api/files/${fileId}`, {
@@ -2199,9 +2898,9 @@
               credentials: 'same-origin'
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi gỡ chứng từ');
+            if (!res.ok) throw new Error(data.detail || 'Delete failed');
             this.selectedFileIds = this.selectedFileIds.filter(id => id !== fileId);
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(targetId);
             this.showToast(data.message, 'info');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2218,10 +2917,10 @@
               credentials: 'same-origin'
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi làm trống');
+            if (!res.ok) throw new Error(data.detail || 'Clear failed');
             this.selectedFileIds = [];
             this.recentConflicts = [];
-            await this.loadVessels(true);
+            await this.refreshAfterMutation(vesselId);
             if (!silent) this.showToast(data.message, 'info');
           } catch (err) {
             if (!silent) this.showToast(err.message, 'error');
@@ -2238,9 +2937,11 @@
               credentials: 'same-origin'
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi xóa tàu');
+            if (!res.ok) throw new Error(data.detail || 'Delete vessel failed');
             this.selectedFileIds = [];
-            await this.loadVessels(false);
+            this.selectedVesselIds = this.selectedVesselIds.filter(id => id !== vesselId);
+            await this.fetchVessels(false);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
             this.showToast(data.message, 'info');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2257,10 +2958,12 @@
               credentials: 'same-origin'
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi khôi phục');
+            if (!res.ok) throw new Error(data.detail || 'Reset failed');
             this.selectedFileIds = [];
+            this.selectedVesselIds = [];
             this.recentConflicts = [];
-            await this.loadVessels(false);
+            await this.fetchVessels(false);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2288,7 +2991,7 @@
               body: JSON.stringify(this.newUserForm)
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Không thể tạo tài khoản');
+            if (!res.ok) throw new Error(data.detail || 'Create user failed');
             this.usersList = data.users || [];
             this.showCreateUserModal = false;
             this.newUserForm = { username: '', full_name: '', password: '', role: 'OPS' };
@@ -2309,7 +3012,7 @@
               body: JSON.stringify({ role })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Không thể đổi quyền');
+            if (!res.ok) throw new Error(data.detail || 'Update failed');
             this.usersList = data.users || [];
             this.showToast(data.message, 'success');
           } catch (err) {
@@ -2327,7 +3030,7 @@
               body: JSON.stringify({ is_active: !user.is_active })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Lỗi cập nhật trạng thái');
+            if (!res.ok) throw new Error(data.detail || 'Update failed');
             this.usersList = data.users || [];
             this.showToast(data.message, 'info');
           } catch (err) {

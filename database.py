@@ -124,7 +124,7 @@ VESSEL_TYPES: Dict[str, Dict[str, Any]] = {
     "EQUIPMENT_CARGO": {
         "code": "EQUIPMENT_CARGO",
         "label": "Tàu hàng thiết bị",
-        "en_label": "Equipment / Project Cargo Vessel",
+        "en_label": "Equipment Cargo Vessel",
         "checklist": _build_pre_arrival_checklist(),
     },
     "BAGGED_CARGO": {
@@ -845,13 +845,14 @@ def _build_standardized_match_info(item: Dict[str, Any], pending_files: List[Dic
     2. Chờ xác nhận: ORANGE '— Chờ xác nhận' / '— Pending Confirm'
     3. Đạt: GREEN '✓ Đạt' / '✓ Verified'
     """
-    if len(pending_files) > 0 or item.get("status") == "INCOMPLETE":
+    valid_count = len(item.get("files") or [])
+    if len(pending_files) > 0 or (item.get("status") == "INCOMPLETE" and valid_count > 0):
         return {
             "match_state": "ORANGE",
             "match_label": "— Chờ xác nhận",
             "match_label_en": "— Pending Confirm",
         }
-    if item.get("status") == "COMPLETED" and len(item.get("files") or []) > 0:
+    if item.get("status") == "COMPLETED" and valid_count > 0:
         return {
             "match_state": "GREEN",
             "match_label": "✓ Đạt",

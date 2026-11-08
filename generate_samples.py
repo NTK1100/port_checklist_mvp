@@ -50,7 +50,10 @@ def create_pdf_file(filepath: str, title: str, subtitle: str, lines: list[str]) 
     page = doc.new_page(width=595, height=842)
 
     font_path = _find_sample_pdf_font()
-    f_obj = fitz.Font(fontfile=font_path) if font_path else fitz.Font("helv")
+    try:
+        f_obj = fitz.Font(fontfile=font_path) if font_path else fitz.Font("helv")
+    except Exception:
+        f_obj = fitz.Font("helv")
 
     def draw_text(x: float, y: float, txt: str, size: float = 10.0, color=(0.15, 0.15, 0.15)):
         clean = "".join(ch if f_obj.has_glyph(ord(ch)) > 0 else " " for ch in str(txt))

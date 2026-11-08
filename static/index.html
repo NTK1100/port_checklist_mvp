@@ -237,7 +237,7 @@
 
         <div
           class="hidden xl:flex items-center gap-1.5 px-2 py-0.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code shrink-0"
-          :title="gdriveStatus.enabled ? ('Google Drive 2-Way Sync: ' + formatDateTime(gdriveStatus.last_sync_at, true)) : 'Local Storage'"
+          :title="gdriveStatus.enabled ? ('Google Drive 2-Way Sync: ' + (gdriveStatus.last_sync_at ? formatDisplayTime(gdriveStatus.last_sync_at, true) : '—')) : 'Local Storage'"
         >
           <span class="w-1.5 h-1.5 rounded-full" :class="gdriveStatus.enabled ? 'bg-[#10B981]' : 'bg-slate-400'"></span>
           <span class="text-slate-600" x-text="gdriveStatus.enabled ? 'GDrive Sync' : 'Local'"></span>
@@ -376,36 +376,33 @@
           </div>
         </div>
 
-        <!-- SETTINGS: TIMEZONE SELECTOR + VI/EN SWITCH (Persisted in localStorage) -->
+        <!-- SETTINGS: 2 COMPACT DROPDOWNS (TIMEZONE + VI/EN LANGUAGE, Persisted in localStorage) -->
         <div class="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
           <select
+            id="timezoneSelect"
             :value="String(tzOffset)"
             @change="setTimezone($event.target.value)"
             class="h-7 px-1.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code text-slate-700 focus:outline-none focus:border-slate-900 cursor-pointer"
             :title="t('tzTitle')"
           >
             <option value="7">GMT+7 (VN)</option>
-            <option value="0">UTC (GMT+0)</option>
+            <option value="0">UTC</option>
             <option value="8">GMT+8 (SGP)</option>
             <option value="9">GMT+9 (TYO)</option>
             <option value="5.5">GMT+5:30</option>
             <option value="-5">GMT-5</option>
           </select>
 
-          <div class="flex items-center bg-slate-100 p-0.5 rounded-md text-[11px] font-medium">
-            <button
-              type="button"
-              @click="setLang('vi')"
-              class="px-1.5 py-0.5 rounded transition whitespace-nowrap"
-              :class="lang === 'vi' ? 'bg-white text-slate-900 shadow-sm font-semibold' : 'text-slate-500 hover:text-slate-800'"
-            >🇻🇳 VI</button>
-            <button
-              type="button"
-              @click="setLang('en')"
-              class="px-1.5 py-0.5 rounded transition whitespace-nowrap"
-              :class="lang === 'en' ? 'bg-white text-slate-900 shadow-sm font-semibold' : 'text-slate-500 hover:text-slate-800'"
-            >🇬🇧 EN</button>
-          </div>
+          <select
+            id="langSelect"
+            :value="lang"
+            @change="setLang($event.target.value)"
+            class="h-7 px-1.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-medium text-slate-700 focus:outline-none focus:border-slate-900 cursor-pointer"
+            title="Language / Ngôn ngữ (VI / EN)"
+          >
+            <option value="vi">🇻🇳 VI</option>
+            <option value="en">🇬🇧 EN</option>
+          </select>
         </div>
 
         <!-- User Profile & Logout -->
@@ -441,16 +438,17 @@
         <div class="px-3.5 py-2.5 border-b border-[#E2E8F0] space-y-2">
           <!-- Title Bar with Select All Checkbox -->
           <div class="flex items-center justify-between gap-2">
-            <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+            <label for="selectAllVessels" class="inline-flex items-center gap-2 cursor-pointer select-none">
               <input
+                id="selectAllVessels"
                 type="checkbox"
                 :checked="isAllVesselsSelected()"
                 @change="toggleSelectAllVessels()"
                 class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer"
                 :title="t('selectAll')"
               />
-              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500" x-text="t('vesselsListTitle')"></span>
-              <span class="text-[11px] text-slate-400" x-show="sortedFilteredVessels().length > 0" x-text="'(' + t('selectAll') + ')'"></span>
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500" x-text="t('vesselsListTitle')">Danh sách tàu</span>
+              <span class="text-[11px] text-slate-500 font-medium" x-text="'· ' + t('selectAll')">· Chọn tất cả</span>
             </label>
             <span class="font-mono-code text-[11px] text-slate-400" x-text="sortedFilteredVessels().length + ' ' + t('vesselUnit')"></span>
           </div>
@@ -568,7 +566,7 @@
                     :value="vessel.id"
                     :checked="selectedVesselIds.includes(vessel.id)"
                     @click.stop="toggleVesselSelection(vessel.id)"
-                    class="w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
+                    class="vessel-checkbox w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
                   />
                   <span
                     class="w-2 h-2 rounded-full shrink-0"
@@ -594,10 +592,10 @@
                 </div>
               </div>
 
-              <!-- Row 2: Vessel Type + ETA (Selected Timezone) + Progress Bar -->
+              <!-- Row 2: ETA (Formatted in Selected Timezone) + Progress Bar -->
               <div class="mt-1.5 pl-5 flex items-center justify-between gap-2">
                 <div class="min-w-0 flex items-center gap-1.5 truncate">
-                  <span class="font-mono-code text-[10px] text-slate-500 truncate" x-text="'ETA: ' + formatDateTime(vessel.eta, false)"></span>
+                  <span class="font-mono-code text-[10px] text-slate-500 truncate" x-text="'ETA: ' + formatDisplayTime(vessel.eta, false)"></span>
                 </div>
                 <div class="w-16 h-1 bg-slate-200 rounded-full overflow-hidden shrink-0">
                   <div
@@ -663,7 +661,7 @@
               <div class="flex items-center gap-4 text-xs text-slate-500 flex-wrap">
                 <span>
                   <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>):
-                  <strong class="font-mono-code font-semibold text-slate-800" x-text="formatDateTime(selectedVessel?.eta, false)"></strong>
+                  <strong class="font-mono-code font-semibold text-slate-800" x-text="formatDisplayTime(selectedVessel?.eta, false)"></strong>
                 </span>
                 <span>
                   <span x-text="t('preArrivalProgress')"></span>:
@@ -784,9 +782,9 @@
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
               </svg>
               <span class="text-xs font-medium text-slate-600 truncate">
-                <span x-text="t('dropzoneText')"></span>
+                <span x-text="t('dropzoneText')">Kéo thả chứng từ</span>
                 (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>)
-                <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')"></span>
+                <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')">hoặc Chọn file tải lên</span>
               </span>
             </div>
 
@@ -1032,14 +1030,15 @@
                           x-text="itemMatchLabel(item)"
                         ></span>
 
-                        <!-- Only show ✓ Xác nhận Đạt when pending confirmation (ORANGE)! Hidden when empty or already verified! -->
-                        <button
-                          type="button"
-                          x-show="canEdit() && item.match_state === 'ORANGE'"
-                          @click="verifyChecklistItem(item.doc_type, true)"
-                          class="px-2 py-0.5 rounded bg-amber-50 hover:bg-[#10B981] text-amber-800 hover:text-white border border-amber-300 hover:border-emerald-600 text-[10px] font-semibold transition whitespace-nowrap"
-                          x-text="t('btnVerifyPass')"
-                        ></button>
+                        <!-- Only render ✓ Xác nhận Đạt when files exist & item is pending confirmation (ORANGE). Never render on empty rows! -->
+                        <template x-if="canEdit() && item.match_state === 'ORANGE' && ((item.pending_files && item.pending_files.length > 0) || (item.files && item.files.length > 0))">
+                          <button
+                            type="button"
+                            @click="verifyChecklistItem(item.doc_type, true)"
+                            class="px-2 py-0.5 rounded bg-amber-50 hover:bg-[#10B981] text-amber-800 hover:text-white border border-amber-300 hover:border-emerald-600 text-[10px] font-semibold transition whitespace-nowrap"
+                            x-text="t('btnVerifyPass')"
+                          ></button>
+                        </template>
                       </div>
                     </td>
                   </tr>
@@ -1273,7 +1272,7 @@
                       <span x-text="u.is_active ? t('userActive') : t('userLocked')"></span>
                     </div>
                   </td>
-                  <td class="py-3 px-4 font-mono-code text-slate-500" x-text="formatDateTime(u.created_at, true)"></td>
+                  <td class="py-3 px-4 font-mono-code text-slate-500" x-text="formatDisplayTime(u.created_at, true)"></td>
                   <td class="py-3 px-4 text-right">
                     <button
                       type="button"
@@ -1357,7 +1356,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-mono-code">
             <span>
               <span x-text="t('lastSyncLabel')"></span> (<span x-text="tzLabel()"></span>):
-              <strong class="text-slate-700" x-text="gdriveStatus.last_sync_at ? formatDateTime(gdriveStatus.last_sync_at, true) : '—'"></strong>
+              <strong class="text-slate-700" x-text="gdriveStatus.last_sync_at ? formatDisplayTime(gdriveStatus.last_sync_at, true) : '—'"></strong>
             </span>
             <span x-show="gdriveStatus.last_sync_error" class="text-red-600" x-text="'Error: ' + gdriveStatus.last_sync_error"></span>
           </div>
@@ -1397,7 +1396,7 @@
             <tbody class="divide-y divide-[#E2E8F0] text-xs">
               <template x-for="log in auditLogs" :key="log.id">
                 <tr class="hover:bg-slate-50/60">
-                  <td class="py-2.5 px-4 font-mono-code text-slate-500" x-text="formatDateTime(log.timestamp, true)"></td>
+                  <td class="py-2.5 px-4 font-mono-code text-slate-500" x-text="formatDisplayTime(log.timestamp, true)"></td>
                   <td class="py-2.5 px-4 font-mono-code font-semibold text-slate-900" x-text="log.username"></td>
                   <td class="py-2.5 px-4 font-mono-code text-slate-500" x-text="log.role"></td>
                   <td class="py-2.5 px-4">
@@ -1481,9 +1480,9 @@
                 x-model="row.vessel_type"
                 class="w-full h-9 px-2 rounded-md enterprise-border text-xs bg-white focus:outline-none focus:border-slate-900"
               >
-                <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')"></option>
-                <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')"></option>
-                <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')"></option>
+                <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')">Tàu hàng rời</option>
+                <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')">Tàu hàng thiết bị</option>
+                <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')">Tàu hàng đóng bao</option>
               </select>
             </div>
             <div class="col-span-4">
@@ -1556,9 +1555,9 @@
             x-model="editVesselForm.vessel_type"
             class="w-full h-9 px-2.5 rounded-md enterprise-border bg-white focus:outline-none focus:border-slate-900"
           >
-            <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')"></option>
-            <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')"></option>
-            <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')"></option>
+            <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')">Tàu hàng rời</option>
+            <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')">Tàu hàng thiết bị</option>
+            <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')">Tàu hàng đóng bao</option>
           </select>
         </div>
         <div>
@@ -1710,7 +1709,7 @@
         fileUnit: 'chứng từ',
         selectedCountPrefix: 'Đã chọn ',
         bulkExportBtn: '↓ Xuất báo cáo ▾',
-        bulkDeleteVesselsBtn: '✕ Xóa các tàu đã chọn',
+        bulkDeleteVesselsBtn: '✕ Xóa tàu đã chọn',
         sortEta: 'Sắp xếp: Giờ cập cảng (ETA)',
         sortStatus: 'Sắp xếp: Trạng thái hồ sơ',
         sortName: 'Sắp xếp: Tên tàu (A → Z)',
@@ -1742,8 +1741,8 @@
         viewFile: 'Xem file',
         btnAssignDoc: '✓ Xác nhận & Lưu Drive',
         btnConfirmSupplementary: '✓ Xác nhận là Hồ sơ bổ sung & Lưu Drive',
-        dropzoneText: 'Kéo thả chứng từ Pre-Arrival',
-        dropzonePick: 'Chọn file tải lên',
+        dropzoneText: 'Kéo thả chứng từ',
+        dropzonePick: 'hoặc Chọn file tải lên',
         dupModeLabel: 'Khi trùng định dạng:',
         dupModeKeep: 'Lưu bổ sung _(2)',
         dupModeReplace: 'Ghi đè file cũ',
@@ -1873,8 +1872,8 @@
         viewFile: 'Preview',
         btnAssignDoc: '✓ Assign & Save Drive',
         btnConfirmSupplementary: '✓ Save as Supplementary Docs to Drive',
-        dropzoneText: 'Drag & drop Pre-Arrival docs',
-        dropzonePick: 'Browse files',
+        dropzoneText: 'Drag & drop files',
+        dropzonePick: 'or Browse files',
         dupModeLabel: 'On duplicate ext:',
         dupModeKeep: 'Keep _(2)',
         dupModeReplace: 'Replace old',
@@ -1938,7 +1937,7 @@
 
     const VESSEL_TYPE_LABELS = {
       BULK_CARRIER: { vi: 'Tàu hàng rời', en: 'Bulk Carrier' },
-      EQUIPMENT_CARGO: { vi: 'Tàu hàng thiết bị', en: 'Equipment / Project Cargo Vessel' },
+      EQUIPMENT_CARGO: { vi: 'Tàu hàng thiết bị', en: 'Equipment Cargo Vessel' },
       BAGGED_CARGO: { vi: 'Tàu hàng đóng bao', en: 'Bagged Cargo Vessel' },
     };
 
@@ -2107,9 +2106,12 @@
           return isNaN(ms) ? null : ms;
         },
 
-        formatDateTime(tsStr, includeSeconds = false) {
+        formatDisplayTime(tsStr, includeSeconds = false) {
+          if (!tsStr) return '';
           const utcMs = this.parseToUtcMs(tsStr);
-          if (utcMs === null) return tsStr || '';
+          if (utcMs === null) {
+            return String(tsStr).replace('T', ' ').replace(/Z$/, '').slice(0, includeSeconds ? 19 : 16);
+          }
           const shifted = new Date(utcMs + Number(this.tzOffset) * 3600 * 1000);
           const yyyy = shifted.getUTCFullYear();
           const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
@@ -2120,13 +2122,17 @@
           return includeSeconds ? `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}` : `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
         },
 
+        formatDateTime(tsStr, includeSeconds = false) {
+          return this.formatDisplayTime(tsStr, includeSeconds);
+        },
+
         formatTimeOnly(tsStr) {
-          const full = this.formatDateTime(tsStr, false);
+          const full = this.formatDisplayTime(tsStr, false);
           return full && full.length >= 16 ? full.slice(11, 16) : (full || '');
         },
 
         toDatetimeLocalValue(etaStr) {
-          const formatted = etaStr ? this.formatDateTime(etaStr, false) : this.formatDateTime(new Date().toISOString(), false);
+          const formatted = etaStr ? this.formatDisplayTime(etaStr, false) : this.formatDisplayTime(new Date().toISOString(), false);
           if (!formatted || formatted.length < 16) {
             return new Date().toISOString().slice(0, 16);
           }
@@ -2587,7 +2593,7 @@
         },
 
         openBatchCreateModal() {
-          const baseDate = this.formatDateTime(new Date().toISOString(), false).slice(0, 10);
+          const baseDate = this.formatDisplayTime(new Date().toISOString(), false).slice(0, 10);
           this.batchRows = [
             { vessel_name: '', vessel_type: 'BULK_CARRIER', eta: `${baseDate}T16:30` }
           ];
@@ -2595,10 +2601,10 @@
         },
 
         addBatchRow() {
-          const baseDate = this.formatDateTime(new Date().toISOString(), false).slice(0, 10);
+          const baseDate = this.formatDisplayTime(new Date().toISOString(), false).slice(0, 10);
           this.batchRows.push({
             vessel_name: '',
-            vessel_type: 'EQUIPMENT_CARGO',
+            vessel_type: 'BULK_CARRIER',
             eta: `${baseDate}T18:00`
           });
         },
@@ -2608,7 +2614,7 @@
         },
 
         fillSampleBatchRows() {
-          const baseDate = this.formatDateTime(new Date().toISOString(), false).slice(0, 10);
+          const baseDate = this.formatDisplayTime(new Date().toISOString(), false).slice(0, 10);
           this.batchRows = [
             { vessel_name: 'MV GOLDEN LOTUS', vessel_type: 'BULK_CARRIER', eta: `${baseDate}T15:30` },
             { vessel_name: 'MV PROJECT STAR', vessel_type: 'EQUIPMENT_CARGO', eta: `${baseDate}T19:00` },

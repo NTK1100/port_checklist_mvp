@@ -244,7 +244,10 @@ def on_startup() -> None:
         db_restore_state = load_db_from_gdrive_detailed(DB_PATH)
 
     init_db()
-    generate_all_sample_files()
+    try:
+        generate_all_sample_files()
+    except Exception as exc:
+        print(f"[Startup] Cảnh báo không thể tạo file mẫu: {exc}")
 
     conn = get_connection()
     row = conn.execute("SELECT COUNT(*) AS cnt FROM vessels").fetchone()
@@ -259,6 +262,16 @@ def on_startup() -> None:
         print(f"[Startup] Đã khôi phục DB thực từ Google Drive ({vessel_cnt} tàu) — bỏ qua bước seed dữ liệu mẫu.")
     elif db_restore_state == "ERROR":
         print(f"[Startup] Cảnh báo: Không thể kết nối Google Drive lúc khởi động — giữ nguyên DB hiện hành ({vessel_cnt} tàu).")
+
+
+@app.middleware("http")
+async def add_no_cache_for_html(request, call_next):
+    response = await call_next(request)
+    if request.url.path in ("/", "/static/index.html") or request.url.path.endswith(".html"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -1343,11 +1356,12 @@ def edit_vessel_endpoint(
     old_folder_name = updated.pop("_old_folder_name", folder_meta["folder_name"])
     new_folder_name = updated.pop("_new_folder_name", folder_meta["folder_name"])
 
+    eta_fmt_vn = format_timestamp_tz(updated["eta"], 7.0)
     log_audit_event(
         username=current_user["username"],
         role=current_user["role"],
         action="CREATE_VESSEL",
-        details=f"Cập nhật thông tin tàu: {updated['vessel_name']} (ETA: {updated['eta']})",
+        details=f"Cập nhật thông tin tàu: {updated['vessel_name']} (ETA: {eta_fmt_vn} GMT+7)",
     )
     background_tasks.add_task(
         bg_rename_vessel_folder_and_sync,
@@ -1404,8 +1418,14 @@ def _render_vessel_pdf_pages(
     now_str = _now_str_tz(tz_offset)
 
     font_paths = _resolve_vietnamese_fonts()
-    f_reg = fitz.Font(fontfile=font_paths["regular"]) if font_paths["regular"] else fitz.Font("helv")
-    f_bold = fitz.Font(fontfile=font_paths["bold"]) if font_paths["bold"] else f_reg
+    try:
+        f_reg = fitz.Font(fontfile=font_paths["regular"]) if font_paths["regular"] else fitz.Font("helv")
+    except Exception:
+        f_reg = fitz.Font("helv")
+    try:
+        f_bold = fitz.Font(fontfile=font_paths["bold"]) if font_paths["bold"] else f_reg
+    except Exception:
+        f_bold = f_reg
 
     page = doc.new_page(width=595, height=842)
 

@@ -160,13 +160,17 @@ def ping_bridge() -> Dict[str, Any]:
     return _call_bridge({"action": "PING"}, timeout=20)
 
 
-def load_db_from_gdrive_detailed(db_path: str = DB_PATH) -> str:
+def load_db_from_gdrive_detailed(
+    db_path: str = DB_PATH,
+    attempts: int = 2,
+    timeout: int = 25,
+) -> str:
     """
     Gọi LOAD_DB khi Server vừa khởi động (startup):
     - Nếu GDRIVE_BRIDGE_URL chưa cấu hình -> trả về 'DISABLED'.
     - Nếu trên Google Drive (.PortCall_System_DB_DoNotDelete) đã có file DB hợp lệ, tải về ghi đè làm DB hiện hành -> 'RESTORED'.
     - Nếu Google Drive xác nhận chưa từng có file backup DB (exists == False) -> 'NOT_FOUND'.
-    - Nếu gặp lỗi kết nối/timeout -> retry 2 lần; nếu vẫn lỗi trả về 'ERROR' và bật khóa bảo vệ không cho sync đè DB lên Drive.
+    - Nếu gặp lỗi kết nối/timeout -> retry nhanh; nếu vẫn lỗi trả về 'ERROR' và bật khóa bảo vệ không cho sync đè DB lên Drive.
     """
     global _db_sync_blocked
     if not is_bridge_enabled():
@@ -175,16 +179,17 @@ def load_db_from_gdrive_detailed(db_path: str = DB_PATH) -> str:
 
     print("[GDriveBridge] Đang kiểm tra và tải port_checklist_backup.db từ Google Drive...")
     res: Dict[str, Any] = {"ok": False, "error": "Not executed"}
-    for attempt in range(3):
+    total_attempts = max(1, int(attempts))
+    for attempt in range(total_attempts):
         res = _call_bridge(
             {"action": "LOAD_DB", "systemDbFolderName": ".PortCall_System_DB_DoNotDelete"},
-            timeout=60,
+            timeout=timeout,
         )
         if res.get("ok"):
             break
-        if attempt < 2:
-            print(f"[GDriveBridge] Retry LOAD_DB lần {attempt + 2}/3 sau lỗi tạm thời...")
-            time.sleep(2)
+        if attempt < total_attempts - 1:
+            print(f"[GDriveBridge] Retry LOAD_DB lần {attempt + 2}/{total_attempts} sau lỗi tạm thời...")
+            time.sleep(1.5)
 
     if not res.get("ok"):
         _db_sync_blocked = True

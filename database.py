@@ -713,6 +713,27 @@ def list_all_users() -> List[Dict[str, Any]]:
     return rows
 
 
+def count_active_admins() -> int:
+    """Đếm số lượng tài khoản ADMIN đang hoạt động (is_active = 1)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) AS cnt FROM users WHERE UPPER(role) = 'ADMIN' AND is_active = 1")
+    cnt = int(cursor.fetchone()["cnt"])
+    conn.close()
+    return cnt
+
+
+def delete_user_by_id(user_id: int) -> bool:
+    """Xóa bản ghi user trong bảng users (KHÔNG xóa cascade chứng từ đã upload hay audit_logs)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    deleted = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return deleted
+
+
 # ==================== INTERNAL STORAGE PATH HELPERS (NO PATH DISCLOSURE TO CLIENT) ====================
 
 def _resolve_vessel_storage_dir(storage_folder: str) -> Optional[str]:

@@ -1,17 +1,36 @@
 import os
 import io
+import math
 import json
 import base64
 import shutil
 from datetime import datetime, timezone, timedelta
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
+from xml.sax.saxutils import escape as _xml_escape
 
 import fitz  # PyMuPDF
 import docx
-from docx.shared import Pt, RGBColor
+from docx.shared import Pt, RGBColor, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 from openpyxl import Workbook
 from openpyxl.styles import Font as XlFont, PatternFill, Alignment, Border, Side
+from reportlab.lib import colors as rl_colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.enums import TA_LEFT, TA_CENTER
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Table,
+    TableStyle,
+    Paragraph,
+    Spacer,
+    PageBreak,
+    KeepTogether,
+)
 from fastapi import FastAPI, UploadFile, File, Form, Query, HTTPException, Depends, Response, BackgroundTasks, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -43,6 +62,8 @@ from database import (
     get_user_by_username,
     get_user_by_id,
     list_all_users,
+    count_active_admins,
+    delete_user_by_id,
     log_audit_event,
     get_audit_logs,
     now_utc_iso,
@@ -482,6 +503,42 @@ def api_update_user(
     background_tasks.add_task(sync_db_to_gdrive)
 
     return {"message": f"Đã cập nhật tài khoản '{target['username']}'.", "users": list_all_users()}
+
+
+@app.delete("/api/users/{user_id}")
+def api_delete_user(
+    user_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    """
+    Xóa vĩnh viễn tài khoản người dùng (CHỈ ADMIN) với 3 quy tắc khóa an toàn:
+    1. Chặn tự xóa tài khoản đang đăng nhập.
+    2. Chặn xóa tài khoản ADMIN đang hoạt động cuối cùng trong hệ thống.
+    3. Không xóa cascade dữ liệu nghiệp vụ (giữ nguyên uploaded_files & audit_logs cũ), ghi log DELETE_USER và đồng bộ Drive.
+    """
+    target = get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản.")
+
+    if target["id"] == current_user["id"]:
+        raise HTTPException(status_code=400, detail="Không thể tự xóa tài khoản đang đăng nhập.")
+
+    if (target.get("role") or "").upper() == "ADMIN" and int(target.get("is_active", 0)) == 1:
+        if count_active_admins() <= 1:
+            raise HTTPException(status_code=400, detail="Không thể xóa Quản trị viên hoạt động cuối cùng của hệ thống")
+
+    delete_user_by_id(user_id)
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="DELETE_USER",
+        details=f"Admin '{current_user['username']}' đã xóa vĩnh viễn tài khoản '{target['username']}' ({target['full_name']} · {target['role']})",
+    )
+    background_tasks.add_task(sync_db_to_gdrive)
+
+    return {"message": f"Đã xóa vĩnh viễn tài khoản '{target['username']}'.", "users": list_all_users()}
 
 
 @app.get("/api/audit-logs")
@@ -1003,6 +1060,240 @@ def _overall_status_text(color: str, tr: Dict[str, str]) -> str:
     return tr["status_red"]
 
 
+def _set_docx_table_fixed_widths(
+    table: Any,
+    col_widths_inches: List[float],
+    cell_pad_dxa: int = 90,
+) -> None:
+    """Cấu hình bảng Word độ rộng cột cố định, tự xuống dòng trong ô và có đệm trái/phải."""
+    table.autofit = False
+    tbl_pr = table._tbl.tblPr
+    tbl_layout = tbl_pr.find(qn("w:tblLayout"))
+    if tbl_layout is None:
+        tbl_layout = OxmlElement("w:tblLayout")
+        tbl_pr.append(tbl_layout)
+    tbl_layout.set(qn("w:type"), "fixed")
+
+    tbl_w = tbl_pr.find(qn("w:tblW"))
+    if tbl_w is None:
+        tbl_w = OxmlElement("w:tblW")
+        tbl_pr.append(tbl_w)
+    tbl_w.set(qn("w:w"), str(int(round(sum(col_widths_inches) * 1440))))
+    tbl_w.set(qn("w:type"), "dxa")
+
+    tbl_mar = tbl_pr.find(qn("w:tblCellMar"))
+    if tbl_mar is not None:
+        tbl_pr.remove(tbl_mar)
+    tbl_mar = OxmlElement("w:tblCellMar")
+    for side, val in (("top", 60), ("bottom", 60), ("left", cell_pad_dxa), ("right", cell_pad_dxa)):
+        node = OxmlElement(f"w:{side}")
+        node.set(qn("w:w"), str(val))
+        node.set(qn("w:type"), "dxa")
+        tbl_mar.append(node)
+    tbl_pr.append(tbl_mar)
+
+    for idx, width_in in enumerate(col_widths_inches):
+        if idx < len(table.columns):
+            table.columns[idx].width = Inches(width_in)
+    for row in table.rows:
+        for idx, width_in in enumerate(col_widths_inches):
+            if idx < len(row.cells):
+                row.cells[idx].width = Inches(width_in)
+
+
+def _calc_excel_row_height(
+    texts_and_widths: List[Tuple[Any, float]],
+    line_height: float = 15.5,
+    min_height: float = 22.0,
+) -> float:
+    """Tính chiều cao dòng Excel theo số dòng tự xuống chữ để không bao giờ bị cắt chữ."""
+    max_lines = 1
+    for raw_val, col_w in texts_and_widths:
+        txt = str(raw_val or "")
+        if not txt:
+            continue
+        eff_w = max(8.0, float(col_w) - 3.0)
+        lines_cnt = 0
+        for part in txt.splitlines() or [""]:
+            lines_cnt += max(1, math.ceil(len(part) / eff_w))
+        if lines_cnt > max_lines:
+            max_lines = lines_cnt
+    return max(min_height, round(max_lines * line_height + 6.0, 1))
+
+
+def _populate_excel_vessel_sheet(
+    ws: Any,
+    vessel: Dict[str, Any],
+    current_user: Dict[str, Any],
+    lang: str = "vi",
+    tz_offset: float = 7.0,
+) -> None:
+    """Điền đầy đủ Metadata (wrap_text + merge rộng) & Checklist vào 1 sheet Excel chuẩn."""
+    is_en = (lang or "vi").lower() == "en"
+    tr = _report_i18n(lang)
+    tz_str = _tz_label(tz_offset)
+    now_str = _now_str_tz(tz_offset)
+    meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
+
+    col_widths = [24, 42, 24, 42, 32]
+    for i, w in enumerate(col_widths, start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+
+    thin_border = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
+    meta_label_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+
+    ws.merge_cells("A1:E1")
+    ws["A1"] = f"{tr['title']} - {vessel['vessel_name']}"
+    ws["A1"].font = XlFont(name="Arial", size=13, bold=True, color="0F172A")
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[1].height = 28
+
+    meta_rows = [
+        (tr["vessel_name"], vessel["vessel_name"], tr["vessel_type"], meta["vtype"]),
+        (tr["port_op"], meta["port_op"], tr["port_name"], meta["port_name"]),
+        (tr["cargo_info"], meta["cargo_info"], tr["agricultural"], meta["agri"]),
+        (tr["sub_agent"], meta["sub_agent"], tr["boarding_agent"], meta["boarding_agent"]),
+        (
+            f"{tr['eta']} ({tz_str})",
+            f"{meta['eta_disp']} ({meta['alarm']})",
+            tr["progress"],
+            f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}",
+        ),
+        (
+            tr["overall_status"],
+            _overall_status_text(vessel["status_color"], tr),
+            tr["inspector"],
+            f"{current_user['full_name']} ({current_user['username']}) · {now_str} ({tz_str})",
+        ),
+    ]
+    st_hex = "10B981" if vessel["status_color"] == "GREEN" else ("F59E0B" if vessel["status_color"] == "ORANGE" else "EF4444")
+
+    for offset_idx, (la, va, lc, vc) in enumerate(meta_rows):
+        rr = 3 + offset_idx
+        ws.merge_cells(start_row=rr, start_column=4, end_row=rr, end_column=5)
+        ws.cell(row=rr, column=1, value=la)
+        ws.cell(row=rr, column=2, value=va)
+        ws.cell(row=rr, column=3, value=lc)
+        ws.cell(row=rr, column=4, value=vc)
+
+        for ci in range(1, 6):
+            cell = ws.cell(row=rr, column=ci)
+            cell.border = thin_border
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+            if ci in (1, 3):
+                cell.font = XlFont(name="Arial", size=10, bold=True, color="334155")
+                cell.fill = meta_label_fill
+            elif rr == 8 and ci == 2:
+                cell.font = XlFont(name="Arial", size=10, bold=True, color=st_hex)
+            elif rr == 3 and ci == 2:
+                cell.font = XlFont(name="Arial", size=10, bold=True, color="0F172A")
+            else:
+                cell.font = XlFont(name="Arial", size=10, color="0F172A")
+
+        ws.row_dimensions[rr].height = _calc_excel_row_height(
+            [(la, col_widths[0]), (va, col_widths[1]), (lc, col_widths[2]), (vc, col_widths[3] + col_widths[4])]
+        )
+
+    headers = [tr["col_code"], tr["col_name"], tr["col_match"], tr["col_files"], f"{tr['col_uploader']} ({tz_str})"]
+    for col_idx, h_text in enumerate(headers, start=1):
+        cell = ws.cell(row=10, column=col_idx, value=h_text)
+        cell.font = XlFont(name="Arial", size=10, bold=True, color="0F172A")
+        cell.fill = header_fill
+        cell.border = thin_border
+        cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    ws.row_dimensions[10].height = 26
+
+    row_num = 11
+    for item in vessel.get("checklist", []):
+        row_files = item.get("files", []) + item.get("pending_files", [])
+        m_state = item.get("match_state", "RED")
+        m_label = _item_match_text_i18n(item, tr)
+        doc_title = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
+
+        files_txt = "\n".join(f["stored_filename"] for f in row_files) if row_files else tr["not_submitted"]
+        uploader_txt = (
+            "\n".join(
+                f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                for f in row_files
+            )
+            if row_files
+            else "—"
+        )
+
+        c1 = ws.cell(row=row_num, column=1, value=item["doc_type"])
+        c2 = ws.cell(row=row_num, column=2, value=doc_title)
+        c3 = ws.cell(row=row_num, column=3, value=m_label)
+        c4 = ws.cell(row=row_num, column=4, value=files_txt)
+        c5 = ws.cell(row=row_num, column=5, value=uploader_txt)
+
+        color_hex = "10B981" if m_state == "GREEN" else ("F59E0B" if m_state == "ORANGE" else "EF4444")
+        c1.font = XlFont(name="Arial", size=10, bold=True)
+        c2.font = XlFont(name="Arial", size=10)
+        c3.font = XlFont(name="Arial", size=10, bold=True, color=color_hex)
+        c4.font = XlFont(name="Arial", size=9.5)
+        c5.font = XlFont(name="Arial", size=9.5)
+
+        for c in (c1, c2, c3, c4, c5):
+            c.border = thin_border
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+
+        ws.row_dimensions[row_num].height = _calc_excel_row_height(
+            [
+                (item["doc_type"], col_widths[0]),
+                (doc_title, col_widths[1]),
+                (m_label, col_widths[2]),
+                (files_txt, col_widths[3]),
+                (uploader_txt, col_widths[4]),
+            ]
+        )
+        row_num += 1
+
+    supp_files = vessel.get("supplementary_files", [])
+    supp_fill = PatternFill(start_color="F0F9FF", end_color="F0F9FF", fill_type="solid")
+    supp_status_txt = tr["supp_saved"] if supp_files else tr["supp_none"]
+    supp_files_txt = "\n".join(f["stored_filename"] for f in supp_files) if supp_files else "—"
+    supp_upl_txt = (
+        "\n".join(
+            f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+            for f in supp_files
+        )
+        if supp_files
+        else "—"
+    )
+
+    cs1 = ws.cell(row=row_num, column=1, value=tr["supp_code"])
+    cs2 = ws.cell(row=row_num, column=2, value=tr["supp_name"])
+    cs3 = ws.cell(row=row_num, column=3, value=supp_status_txt)
+    cs4 = ws.cell(row=row_num, column=4, value=supp_files_txt)
+    cs5 = ws.cell(row=row_num, column=5, value=supp_upl_txt)
+
+    cs1.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
+    cs2.font = XlFont(name="Arial", size=10, color="0284C7")
+    cs3.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
+    cs4.font = XlFont(name="Arial", size=9.5, color="0F172A")
+    cs5.font = XlFont(name="Arial", size=9.5, color="0F172A")
+    for c in (cs1, cs2, cs3, cs4, cs5):
+        c.fill = supp_fill
+        c.border = thin_border
+        c.alignment = Alignment(vertical="top", wrap_text=True)
+
+    ws.row_dimensions[row_num].height = _calc_excel_row_height(
+        [
+            (tr["supp_code"], col_widths[0]),
+            (tr["supp_name"], col_widths[1]),
+            (supp_status_txt, col_widths[2]),
+            (supp_files_txt, col_widths[3]),
+            (supp_upl_txt, col_widths[4]),
+        ]
+    )
+
+
 def _render_vessel_docx_section(
     doc: docx.Document,
     vessel: Dict[str, Any],
@@ -1016,48 +1307,72 @@ def _render_vessel_docx_section(
     now_str = _now_str_tz(tz_offset)
     meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
 
+    for sec in doc.sections:
+        sec.left_margin = Inches(0.6)
+        sec.right_margin = Inches(0.6)
+        sec.top_margin = Inches(0.55)
+        sec.bottom_margin = Inches(0.55)
+
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     r_title = title_p.add_run(f"{tr['title']}\n")
     r_title.bold = True
-    r_title.font.size = Pt(15)
+    r_title.font.size = Pt(14)
     r_sub = title_p.add_run(tr["subtitle"])
-    r_sub.font.size = Pt(9.5)
+    r_sub.font.size = Pt(9)
     r_sub.font.color.rgb = RGBColor(100, 116, 139)
 
-    info_p = doc.add_paragraph()
-    info_p.add_run(f"{tr['vessel_name']} ").bold = True
-    info_p.add_run(f"{vessel['vessel_name']}\t\t")
-    info_p.add_run(f"{tr['vessel_type']} ").bold = True
-    info_p.add_run(f"{meta['vtype']}\n")
+    # Bảng Metadata 2 cột cố định (50% - 50%), wrap text sạch sẽ, không dùng \t dễ đè chữ
+    meta_table = doc.add_table(rows=7, cols=2)
+    meta_table.style = "Table Grid"
+    meta_pairs = [
+        ((tr["vessel_name"], vessel["vessel_name"], True, None), (tr["vessel_type"], meta["vtype"], False, None)),
+        ((tr["port_op"], meta["port_op"], False, None), (tr["port_name"], meta["port_name"], False, None)),
+        ((tr["cargo_info"], meta["cargo_info"], False, None), (tr["agricultural"], meta["agri"], False, None)),
+        ((tr["sub_agent"], meta["sub_agent"], False, None), (tr["boarding_agent"], meta["boarding_agent"], False, None)),
+        (
+            (tr["eta"], f"{meta['eta_disp']} ({tz_str}) · {tr['alarm_label']} {meta['alarm']}", False, None),
+            (tr["progress"], f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}", False, None),
+        ),
+        (
+            (tr["overall_status"], _overall_status_text(vessel["status_color"], tr), True, vessel["status_color"]),
+            (tr["exported_at"], f"{now_str} ({tz_str})", False, None),
+        ),
+    ]
+    for r_idx, (left_item, right_item) in enumerate(meta_pairs):
+        for c_idx, (lbl, val, is_b, color_key) in enumerate((left_item, right_item)):
+            cell = meta_table.rows[r_idx].cells[c_idx]
+            p = cell.paragraphs[0]
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(1)
+            rl = p.add_run(f"{lbl} ")
+            rl.bold = True
+            rl.font.size = Pt(9.5)
+            rv = p.add_run(str(val))
+            rv.bold = is_b
+            rv.font.size = Pt(9.5)
+            if color_key == "GREEN":
+                rv.font.color.rgb = RGBColor(16, 185, 129)
+            elif color_key == "ORANGE":
+                rv.font.color.rgb = RGBColor(217, 119, 6)
+            elif color_key == "RED":
+                rv.font.color.rgb = RGBColor(220, 38, 38)
 
-    info_p.add_run(f"{tr['port_op']} ").bold = True
-    info_p.add_run(f"{meta['port_op']}\t\t")
-    info_p.add_run(f"{tr['port_name']} ").bold = True
-    info_p.add_run(f"{meta['port_name']}\n")
+    insp_cell = meta_table.rows[6].cells[0].merge(meta_table.rows[6].cells[1])
+    pi = insp_cell.paragraphs[0]
+    pi.paragraph_format.space_before = Pt(1)
+    pi.paragraph_format.space_after = Pt(1)
+    ri_lbl = pi.add_run(f"{tr['inspector']} ")
+    ri_lbl.bold = True
+    ri_lbl.font.size = Pt(9.5)
+    ri_val = pi.add_run(f"{current_user['full_name']} ({current_user['username']} · {current_user['role']})")
+    ri_val.font.size = Pt(9.5)
 
-    info_p.add_run(f"{tr['cargo_info']} ").bold = True
-    info_p.add_run(f"{meta['cargo_info']}\t\t")
-    info_p.add_run(f"{tr['agricultural']} ").bold = True
-    info_p.add_run(f"{meta['agri']}\n")
+    _set_docx_table_fixed_widths(meta_table, [3.5, 3.5], cell_pad_dxa=100)
 
-    info_p.add_run(f"{tr['sub_agent']} ").bold = True
-    info_p.add_run(f"{meta['sub_agent']}\t\t")
-    info_p.add_run(f"{tr['boarding_agent']} ").bold = True
-    info_p.add_run(f"{meta['boarding_agent']}\n")
-
-    info_p.add_run(f"{tr['eta']} ").bold = True
-    info_p.add_run(f"{meta['eta_disp']} ({tz_str}) · {tr['alarm_label']} {meta['alarm']}\t")
-    info_p.add_run(f"{tr['progress']} ").bold = True
-    info_p.add_run(f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}\n")
-
-    info_p.add_run(f"{tr['overall_status']} ").bold = True
-    info_p.add_run(f"{_overall_status_text(vessel['status_color'], tr)}\n")
-
-    info_p.add_run(f"{tr['inspector']} ").bold = True
-    info_p.add_run(f"{current_user['full_name']} ({current_user['username']} - {current_user['role']})\t\t")
-    info_p.add_run(f"{tr['exported_at']} ").bold = True
-    info_p.add_run(f"{now_str} ({tz_str})")
+    spacer_p = doc.add_paragraph()
+    spacer_p.paragraph_format.space_before = Pt(2)
+    spacer_p.paragraph_format.space_after = Pt(2)
 
     table = doc.add_table(rows=1, cols=4)
     table.style = "Table Grid"
@@ -1067,22 +1382,27 @@ def _render_vessel_docx_section(
         hdr[idx].text = h_txt
         for run in hdr[idx].paragraphs[0].runs:
             run.bold = True
+            run.font.size = Pt(9)
 
     for item in vessel.get("checklist", []):
         row_cells = table.add_row().cells
         row_cells[0].text = item["doc_type"]
         row_cells[1].text = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
+        for rc_p in row_cells[0].paragraphs + row_cells[1].paragraphs:
+            for r in rc_p.runs:
+                r.font.size = Pt(9)
 
         m_label = _item_match_text_i18n(item, tr)
         m_state = item.get("match_state", "RED")
         r_m = row_cells[2].paragraphs[0].add_run(m_label)
         r_m.bold = True
+        r_m.font.size = Pt(9)
         if m_state == "GREEN":
             r_m.font.color.rgb = RGBColor(16, 185, 129)
         elif m_state == "ORANGE":
-            r_m.font.color.rgb = RGBColor(245, 158, 11)
+            r_m.font.color.rgb = RGBColor(217, 119, 6)
         else:
-            r_m.font.color.rgb = RGBColor(239, 68, 68)
+            r_m.font.color.rgb = RGBColor(220, 38, 38)
 
         row_files = item.get("files", []) + item.get("pending_files", [])
         if not row_files:
@@ -1093,16 +1413,22 @@ def _render_vessel_docx_section(
                 for f in row_files
             ]
             row_cells[3].text = "\n".join(file_lines)
+        for rc_p in row_cells[3].paragraphs:
+            for r in rc_p.runs:
+                r.font.size = Pt(8.5)
 
     supp_files = vessel.get("supplementary_files", [])
     s_cells = table.add_row().cells
     rs0 = s_cells[0].paragraphs[0].add_run(tr["supp_code"])
     rs0.bold = True
+    rs0.font.size = Pt(9)
     rs0.font.color.rgb = RGBColor(2, 132, 199)
     rs1 = s_cells[1].paragraphs[0].add_run(tr["supp_name"])
+    rs1.font.size = Pt(9)
     rs1.font.color.rgb = RGBColor(2, 132, 199)
     rs2 = s_cells[2].paragraphs[0].add_run(tr["supp_saved"] if supp_files else tr["supp_none"])
     rs2.bold = True
+    rs2.font.size = Pt(9)
     rs2.font.color.rgb = RGBColor(2, 132, 199)
     if supp_files:
         s_cells[3].text = "\n".join(
@@ -1111,13 +1437,18 @@ def _render_vessel_docx_section(
         )
     else:
         s_cells[3].text = "—"
+    for rc_p in s_cells[3].paragraphs:
+        for r in rc_p.runs:
+            r.font.size = Pt(8.5)
+
+    _set_docx_table_fixed_widths(table, [1.35, 2.15, 1.30, 2.20], cell_pad_dxa=90)
 
     unclass_files = vessel.get("unclassified_files", [])
     if unclass_files:
         wp = doc.add_paragraph()
         w_run = wp.add_run(f"\n{tr['warnings_hdr']}\n")
         w_run.bold = True
-        w_run.font.color.rgb = RGBColor(245, 158, 11)
+        w_run.font.color.rgb = RGBColor(217, 119, 6)
         for uf in unclass_files:
             wp.add_run(f"• {uf['original_filename']}: {uf['error_message']}\n")
 
@@ -1133,6 +1464,7 @@ def _render_vessel_docx_section(
     p_right.add_run(f"\n{tr['sig_ops']}\n").bold = True
     p_right.add_run(f"{tr['sig_note']}\n\n\n")
     p_right.add_run(current_user["full_name"]).bold = True
+    _set_docx_table_fixed_widths(sig_table, [3.5, 3.5], cell_pad_dxa=90)
 
 
 @app.get("/api/vessels/batch-export/xlsx")
@@ -1165,10 +1497,15 @@ def batch_export_vessels_xlsx(
     )
     header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
 
+    sum_col_widths = [6, 22, 18, 22, 20, 30, 24, 22, 20, 22, 34]
+    for i, w in enumerate(sum_col_widths, start=1):
+        ws_sum.column_dimensions[chr(64 + i)].width = w
+
     ws_sum.merge_cells("A1:K1")
     ws_sum["A1"] = tr["batch_title"]
     ws_sum["A1"].font = XlFont(name="Arial", size=13, bold=True, color="0F172A")
     ws_sum["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws_sum.row_dimensions[1].height = 28
 
     ws_sum["A2"] = f"{tr['exported_at']} {now_str} ({tz_str}) · {current_user['full_name']}"
     ws_sum["A2"].font = XlFont(name="Arial", size=9.5, color="475569")
@@ -1207,6 +1544,8 @@ def batch_export_vessels_xlsx(
         cell.font = XlFont(name="Arial", size=10, bold=True, color="0F172A")
         cell.fill = header_fill
         cell.border = thin_border
+        cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    ws_sum.row_dimensions[4].height = 26
 
     for idx, v in enumerate(vessels, start=1):
         r = 4 + idx
@@ -1221,7 +1560,7 @@ def batch_export_vessels_xlsx(
             meta["sub_agent"],
             meta["boarding_agent"],
             meta["agri"],
-            meta["eta_disp"],
+            f"{meta['eta_disp']} ({meta['alarm']})",
             f"{v['completed_checklist_count']}/{v['total_checklist_count']} · {_overall_status_text(v['status_color'], tr)}",
         ]
         st_hex = "10B981" if v["status_color"] == "GREEN" else ("F59E0B" if v["status_color"] == "ORANGE" else "EF4444")
@@ -1233,9 +1572,7 @@ def batch_export_vessels_xlsx(
                 cell.font = XlFont(name="Arial", size=10, bold=True, color=st_hex)
             else:
                 cell.font = XlFont(name="Arial", size=10)
-
-    for i, w in enumerate([6, 20, 16, 18, 18, 26, 20, 18, 16, 18, 30], start=1):
-        ws_sum.column_dimensions[chr(64 + i)].width = w
+        ws_sum.row_dimensions[r].height = _calc_excel_row_height(list(zip(vals, sum_col_widths)))
 
     used_titles = {ws_sum.title}
     for v in vessels:
@@ -1247,89 +1584,7 @@ def batch_export_vessels_xlsx(
             suffix += 1
         used_titles.add(title)
         ws = wb.create_sheet(title=title)
-        meta = _vessel_report_meta(v, tr, lang, tz_offset)
-
-        ws.merge_cells("A1:E1")
-        ws["A1"] = f"{tr['title']} - {v['vessel_name']}"
-        ws["A1"].font = XlFont(name="Arial", size=12, bold=True, color="0F172A")
-
-        ws["A3"], ws["B3"], ws["C3"], ws["D3"] = tr["vessel_name"], v["vessel_name"], tr["vessel_type"], meta["vtype"]
-        ws["A4"], ws["B4"], ws["C4"], ws["D4"] = tr["port_op"], meta["port_op"], tr["port_name"], meta["port_name"]
-        ws["A5"], ws["B5"], ws["C5"], ws["D5"] = tr["cargo_info"], meta["cargo_info"], tr["agricultural"], meta["agri"]
-        ws["A6"], ws["B6"], ws["C6"], ws["D6"] = tr["sub_agent"], meta["sub_agent"], tr["boarding_agent"], meta["boarding_agent"]
-        ws["A7"], ws["B7"], ws["C7"], ws["D7"] = (
-            f"{tr['eta']} ({tz_str})",
-            f"{meta['eta_disp']} ({meta['alarm']})",
-            tr["overall_status"],
-            f"{v['completed_checklist_count']}/{v['total_checklist_count']} · {_overall_status_text(v['status_color'], tr)}",
-        )
-        for rr in range(3, 8):
-            ws[f"A{rr}"].font = XlFont(name="Arial", size=10, bold=True)
-            ws[f"C{rr}"].font = XlFont(name="Arial", size=10, bold=True)
-
-        d_headers = [tr["col_code"], tr["col_name"], tr["col_match"], tr["col_files"], f"{tr['col_uploader']} ({tz_str})"]
-        for c_idx, h in enumerate(d_headers, start=1):
-            c = ws.cell(row=9, column=c_idx, value=h)
-            c.font = XlFont(name="Arial", size=10, bold=True)
-            c.fill = header_fill
-            c.border = thin_border
-
-        rn = 10
-        for item in v.get("checklist", []):
-            files = item.get("files", [])
-            pending = item.get("pending_files", [])
-            all_row_files = files + pending
-            m_state = item.get("match_state", "RED")
-            m_text = _item_match_text_i18n(item, tr)
-            doc_title = item.get("doc_name_en") if is_en else item.get("doc_name")
-            c_hex = "10B981" if m_state == "GREEN" else ("F59E0B" if m_state == "ORANGE" else "EF4444")
-
-            ws.cell(row=rn, column=1, value=item["doc_type"]).font = XlFont(name="Arial", size=9.5, bold=True)
-            ws.cell(row=rn, column=2, value=doc_title)
-            c3 = ws.cell(row=rn, column=3, value=m_text)
-            c3.font = XlFont(name="Arial", size=9.5, bold=True, color=c_hex)
-            if all_row_files:
-                ws.cell(row=rn, column=4, value="\n".join(f["stored_filename"] for f in all_row_files))
-                ws.cell(
-                    row=rn,
-                    column=5,
-                    value="\n".join(
-                        f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
-                        for f in all_row_files
-                    ),
-                )
-            else:
-                ws.cell(row=rn, column=4, value=tr["not_submitted"])
-                ws.cell(row=rn, column=5, value="—")
-            for ci in range(1, 6):
-                cell = ws.cell(row=rn, column=ci)
-                cell.border = thin_border
-                cell.alignment = Alignment(vertical="top", wrap_text=True)
-            rn += 1
-
-        supp_files = v.get("supplementary_files", [])
-        ws.cell(row=rn, column=1, value=tr["supp_code"]).font = XlFont(name="Arial", size=9.5, bold=True, color="0284C7")
-        ws.cell(row=rn, column=2, value=tr["supp_name"]).font = XlFont(name="Arial", size=9.5, color="0284C7")
-        c3s = ws.cell(row=rn, column=3, value=tr["supp_saved"] if supp_files else tr["supp_none"])
-        c3s.font = XlFont(name="Arial", size=9.5, bold=True, color="0284C7")
-        ws.cell(row=rn, column=4, value="\n".join(f["stored_filename"] for f in supp_files) if supp_files else "—")
-        ws.cell(
-            row=rn,
-            column=5,
-            value="\n".join(
-                f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
-                for f in supp_files
-            )
-            if supp_files
-            else "—",
-        )
-        for ci in range(1, 6):
-            cell = ws.cell(row=rn, column=ci)
-            cell.border = thin_border
-            cell.alignment = Alignment(vertical="top", wrap_text=True)
-
-        for i, w in enumerate([22, 36, 20, 34, 28], start=1):
-            ws.column_dimensions[chr(64 + i)].width = w
+        _populate_excel_vessel_sheet(ws, v, current_user, lang=lang, tz_offset=tz_offset)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1355,12 +1610,7 @@ def batch_export_vessels_pdf(
     if not vessels:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu hợp lệ để xuất báo cáo.")
 
-    doc = fitz.open()
-    for v in vessels:
-        _render_vessel_pdf_pages(doc, v, current_user, lang=lang, tz_offset=tz_offset)
-
-    pdf_bytes = doc.tobytes(garbage=3, deflate=True)
-    doc.close()
+    pdf_bytes = _build_vessels_pdf_bytes(vessels, current_user, lang=lang, tz_offset=tz_offset)
     filename = f"Bao_Cao_Nhieu_Tau_{_now_str_tz(tz_offset)[:10]}.pdf"
     return Response(
         content=pdf_bytes,
@@ -1389,12 +1639,17 @@ def batch_export_vessels_docx(
     now_str = _now_str_tz(tz_offset)
 
     doc = docx.Document()
+    for sec in doc.sections:
+        sec.left_margin = Inches(0.55)
+        sec.right_margin = Inches(0.55)
+        sec.top_margin = Inches(0.55)
+        sec.bottom_margin = Inches(0.55)
 
     head_p = doc.add_paragraph()
     head_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     rh = head_p.add_run(f"{tr['batch_title']}\n")
     rh.bold = True
-    rh.font.size = Pt(15)
+    rh.font.size = Pt(14)
     rs = head_p.add_run(f"{tr['exported_at']} {now_str} ({tz_str}) · {current_user['full_name']}")
     rs.font.size = Pt(9.5)
     rs.font.color.rgb = RGBColor(100, 116, 139)
@@ -1411,6 +1666,7 @@ def batch_export_vessels_docx(
         cell.text = h_txt
         for run in cell.paragraphs[0].runs:
             run.bold = True
+            run.font.size = Pt(8.5)
 
     for idx, v in enumerate(vessels, start=1):
         rc = sum_table.add_row().cells
@@ -1420,17 +1676,24 @@ def batch_export_vessels_docx(
         rc[2].text = f"{meta['port_op']}\n{meta['port_name']}"
         rc[3].text = f"{meta['cargo_info']}\nPhito: {meta['agri']}"
         rc[4].text = f"{meta['sub_agent']}\n{meta['boarding_agent']}"
-        rc[5].text = meta["eta_disp"]
+        rc[5].text = f"{meta['eta_disp']}\n({meta['alarm']})"
         r_st = rc[6].paragraphs[0].add_run(
             f"{v['completed_checklist_count']}/{v['total_checklist_count']} · {_overall_status_text(v['status_color'], tr)}"
         )
         r_st.bold = True
+        r_st.font.size = Pt(8.5)
         if v["status_color"] == "GREEN":
             r_st.font.color.rgb = RGBColor(16, 185, 129)
         elif v["status_color"] == "ORANGE":
-            r_st.font.color.rgb = RGBColor(245, 158, 11)
+            r_st.font.color.rgb = RGBColor(217, 119, 6)
         else:
-            r_st.font.color.rgb = RGBColor(239, 68, 68)
+            r_st.font.color.rgb = RGBColor(220, 38, 38)
+        for ci in range(6):
+            for rp in rc[ci].paragraphs:
+                for rr in rp.runs:
+                    rr.font.size = Pt(8.5)
+
+    _set_docx_table_fixed_widths(sum_table, [0.45, 1.15, 1.05, 1.25, 1.10, 0.95, 1.20], cell_pad_dxa=75)
 
     for v in vessels:
         doc.add_page_break()
@@ -1578,190 +1841,362 @@ def download_file_by_id(
 
 # ==================== EXPORT INSPECTION REPORT (PDF / DOCX / XLSX) ====================
 
-def _render_vessel_pdf_pages(
-    doc: fitz.Document,
-    vessel: Dict[str, Any],
+def _pdf_esc(val: Any) -> str:
+    """Escape các ký tự XML (&, <, >) trước khi chèn vào ReportLab Paragraph."""
+    return _xml_escape(str("" if val is None else val))
+
+
+def _register_reportlab_fonts() -> Tuple[str, str]:
+    """Đăng ký bộ font Unicode Tiếng Việt (DejaVuSans / Bold) cho ReportLab."""
+    registered = set(pdfmetrics.getRegisteredFontNames())
+    if "DejaVuSans" in registered and "DejaVuSans-Bold" in registered:
+        return "DejaVuSans", "DejaVuSans-Bold"
+
+    font_paths = _resolve_vietnamese_fonts()
+    reg_path = font_paths.get("regular")
+    bold_path = font_paths.get("bold") or reg_path
+    if reg_path and os.path.exists(reg_path):
+        try:
+            if "DejaVuSans" not in registered:
+                pdfmetrics.registerFont(TTFont("DejaVuSans", reg_path))
+            if bold_path and os.path.exists(bold_path) and "DejaVuSans-Bold" not in registered:
+                pdfmetrics.registerFont(TTFont("DejaVuSans-Bold", bold_path))
+                pdfmetrics.registerFontFamily("DejaVuSans", normal="DejaVuSans", bold="DejaVuSans-Bold")
+                return "DejaVuSans", "DejaVuSans-Bold"
+            return "DejaVuSans", "DejaVuSans"
+        except Exception as exc:
+            print(f"[ExportPDF] Không thể nạp font DejaVuSans: {exc}")
+    return "Helvetica", "Helvetica-Bold"
+
+
+def _build_vessels_pdf_bytes(
+    vessels: List[Dict[str, Any]],
     current_user: Dict[str, Any],
     lang: str = "vi",
     tz_offset: float = 7.0,
-) -> None:
+) -> bytes:
+    """
+    Xuất PDF bằng ReportLab Table + Paragraph tự động xuống dòng (word-wrap):
+    - Bảng Metadata 2 cột tỷ lệ cố định 50% - 50%, padding tối thiểu 7pt mỗi bên, tuyệt đối không đè chữ.
+    - Hỗ trợ đầy đủ Tiếng Việt Unicode (DejaVuSans) và ngắt trang tự động khi bảng dài.
+    """
     is_en = (lang or "vi").lower() == "en"
     tr = _report_i18n(lang)
     tz_str = _tz_label(tz_offset)
     now_str = _now_str_tz(tz_offset)
-    meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
+    f_reg, f_bold = _register_reportlab_fonts()
 
-    font_paths = _resolve_vietnamese_fonts()
-    try:
-        f_reg = fitz.Font(fontfile=font_paths["regular"]) if font_paths["regular"] else fitz.Font("helv")
-    except Exception:
-        f_reg = fitz.Font("helv")
-    try:
-        f_bold = fitz.Font(fontfile=font_paths["bold"]) if font_paths["bold"] else f_reg
-    except Exception:
-        f_bold = f_reg
-
-    page = doc.new_page(width=595, height=842)
-
-    def draw_icon(kind: str, x: float, y: float, color):
-        if kind == "GREEN":
-            page.draw_line(fitz.Point(x, y - 3.5), fitz.Point(x + 2.8, y - 0.5), color=color, width=1.4)
-            page.draw_line(fitz.Point(x + 2.8, y - 0.5), fitz.Point(x + 7.5, y - 6.5), color=color, width=1.4)
-        elif kind == "ORANGE":
-            page.draw_line(fitz.Point(x, y - 3.5), fitz.Point(x + 7.0, y - 3.5), color=color, width=1.5)
-        else:
-            page.draw_line(fitz.Point(x, y - 6.5), fitz.Point(x + 6.5, y - 0.5), color=color, width=1.3)
-            page.draw_line(fitz.Point(x + 6.5, y - 6.5), fitz.Point(x, y - 0.5), color=color, width=1.3)
-
-    def draw_txt(x: float, y: float, text: str, size: float = 9.0, color=(0.06, 0.09, 0.16), bold: bool = False):
-        s = str(text or "")
-        offset_x = 0.0
-        if s.startswith("✓ "):
-            draw_icon("GREEN", x, y, color)
-            s = s[2:]
-            offset_x = 10.5
-        elif s.startswith("— "):
-            draw_icon("ORANGE", x, y, color)
-            s = s[2:]
-            offset_x = 10.5
-        elif s.startswith("✕ "):
-            draw_icon("RED", x, y, color)
-            s = s[2:]
-            offset_x = 10.5
-
-        chosen_font = f_bold if bold else f_reg
-        clean_chars = [ch if chosen_font.has_glyph(ord(ch)) > 0 else " " for ch in s]
-        clean_s = "".join(clean_chars)
-
-        tw = fitz.TextWriter(page.rect)
-        tw.append(fitz.Point(x + offset_x, y), clean_s, font=chosen_font, fontsize=size)
-        tw.write_text(page, color=color)
-
-    def draw_table_header(curr_y: float) -> float:
-        page.draw_rect(fitz.Rect(36, curr_y, 559, curr_y + 20), color=(0.82, 0.85, 0.90), fill=(0.94, 0.96, 0.98), width=0.8)
-        draw_txt(40, curr_y + 14, tr["col_code"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
-        draw_txt(148, curr_y + 14, tr["col_name"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
-        draw_txt(306, curr_y + 14, tr["col_match"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
-        draw_txt(418, curr_y + 14, tr["col_files"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
-        return curr_y + 20
-
-    page.draw_rect(fitz.Rect(36, 26, 559, 76), color=(0.06, 0.09, 0.16), fill=(0.97, 0.98, 0.99), width=1)
-    draw_txt(48, 47, tr["title"], size=12.5, color=(0.06, 0.09, 0.16), bold=True)
-    draw_txt(48, 64, tr["subtitle"], size=7.8, color=(0.39, 0.45, 0.55))
-
-    y = 94
-    draw_txt(40, y, f"{tr['vessel_name']} {vessel['vessel_name']}", size=9.5, bold=True)
-    draw_txt(296, y, f"{tr['vessel_type']} {meta['vtype']}", size=8.8)
-    y += 15
-    draw_txt(40, y, f"{tr['port_op']} {meta['port_op']}", size=8.8)
-    draw_txt(296, y, f"{tr['port_name']} {meta['port_name'][:32]}", size=8.8)
-    y += 15
-    draw_txt(40, y, f"{tr['cargo_info']} {meta['cargo_info'][:34]}", size=8.5)
-    draw_txt(296, y, f"{tr['agricultural']} {meta['agri']}", size=8.5)
-    y += 15
-    draw_txt(40, y, f"{tr['sub_agent']} {meta['sub_agent'][:32]}", size=8.5)
-    draw_txt(296, y, f"{tr['boarding_agent']} {meta['boarding_agent'][:30]}", size=8.5)
-    y += 15
-    draw_txt(40, y, f"{tr['eta']} {meta['eta_disp']} ({tz_str}) · {meta['alarm']}", size=8.5)
-    draw_txt(296, y, f"{tr['progress']} {vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}", size=8.5)
-    y += 15
-
-    st_color = (0.06, 0.72, 0.50) if vessel["status_color"] == "GREEN" else (
-        (0.92, 0.55, 0.03) if vessel["status_color"] == "ORANGE" else (0.90, 0.22, 0.22)
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=36,
+        rightMargin=36,
+        topMargin=28,
+        bottomMargin=30,
     )
-    draw_txt(40, y, f"{tr['overall_status']} {_overall_status_text(vessel['status_color'], tr)}", size=9.0, color=st_color, bold=True)
-    y += 15
-    draw_txt(
-        40,
-        y,
-        f"{tr['inspector']} {current_user['full_name']} ({current_user['username']} · {current_user['role']})",
-        size=8.0,
-        color=(0.28, 0.33, 0.41),
+    usable_w = A4[0] - 72  # ~523.27 pt
+
+    st_banner_title = ParagraphStyle(
+        "BannerTitle",
+        fontName=f_bold,
+        fontSize=12.5,
+        leading=16.5,
+        textColor=rl_colors.HexColor("#0F172A"),
+        alignment=TA_LEFT,
     )
-    draw_txt(360, y, f"{tr['exported_at']} {now_str} ({tz_str})", size=8.0, color=(0.28, 0.33, 0.41))
+    st_banner_sub = ParagraphStyle(
+        "BannerSub",
+        fontName=f_reg,
+        fontSize=7.8,
+        leading=11.0,
+        textColor=rl_colors.HexColor("#64748B"),
+        alignment=TA_LEFT,
+    )
+    st_meta = ParagraphStyle(
+        "MetaCell",
+        fontName=f_reg,
+        fontSize=8.4,
+        leading=12.0,
+        textColor=rl_colors.HexColor("#0F172A"),
+        splitLongWords=1,
+    )
+    st_tbl_hdr = ParagraphStyle(
+        "TblHeader",
+        fontName=f_bold,
+        fontSize=7.8,
+        leading=10.5,
+        textColor=rl_colors.HexColor("#1E293B"),
+        splitLongWords=1,
+    )
+    st_cell = ParagraphStyle(
+        "TblCell",
+        fontName=f_reg,
+        fontSize=8.0,
+        leading=11.5,
+        textColor=rl_colors.HexColor("#0F172A"),
+        splitLongWords=1,
+    )
+    st_cell_bold = ParagraphStyle(
+        "TblCellBold",
+        fontName=f_bold,
+        fontSize=7.7,
+        leading=11.0,
+        textColor=rl_colors.HexColor("#0F172A"),
+        splitLongWords=1,
+    )
+    st_file = ParagraphStyle(
+        "TblFile",
+        fontName=f_reg,
+        fontSize=7.5,
+        leading=10.8,
+        textColor=rl_colors.HexColor("#1E293B"),
+        splitLongWords=1,
+    )
+    st_muted = ParagraphStyle(
+        "TblMuted",
+        fontName=f_reg,
+        fontSize=7.8,
+        leading=11.0,
+        textColor=rl_colors.HexColor("#64748B"),
+        splitLongWords=1,
+    )
+    st_warn_hdr = ParagraphStyle(
+        "WarnHdr",
+        fontName=f_bold,
+        fontSize=8.5,
+        leading=12.0,
+        textColor=rl_colors.HexColor("#D97706"),
+    )
+    st_warn_item = ParagraphStyle(
+        "WarnItem",
+        fontName=f_reg,
+        fontSize=7.8,
+        leading=11.2,
+        textColor=rl_colors.HexColor("#B45309"),
+        leftIndent=8,
+        splitLongWords=1,
+    )
+    st_sig = ParagraphStyle(
+        "SigCenter",
+        fontName=f_reg,
+        fontSize=8.6,
+        leading=12.5,
+        textColor=rl_colors.HexColor("#0F172A"),
+        alignment=TA_CENTER,
+    )
 
-    y = draw_table_header(y + 12)
+    story: List[Any] = []
+    for v_idx, vessel in enumerate(vessels):
+        if v_idx > 0:
+            story.append(PageBreak())
 
-    for item in vessel.get("checklist", []):
-        files = item.get("files", [])
-        pending = item.get("pending_files", [])
-        row_files = files + pending
-        row_h = max(23, 14 * max(1, len(row_files)) + 7)
-        if y + row_h > 785:
-            page = doc.new_page(width=595, height=842)
-            y = draw_table_header(34)
+        meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
 
-        page.draw_rect(fitz.Rect(36, y, 559, y + row_h), color=(0.88, 0.91, 0.94), fill=None, width=0.6)
-
-        m_state = item.get("match_state", "RED")
-        m_label = _item_match_text_i18n(item, tr)
-        c_st = (0.06, 0.72, 0.50) if m_state == "GREEN" else (
-            (0.92, 0.55, 0.03) if m_state == "ORANGE" else (0.90, 0.22, 0.22)
+        # 1. Banner Tiêu đề
+        banner_tbl = Table(
+            [[
+                [
+                    Paragraph(f"<b>{_pdf_esc(tr['title'])}</b>", st_banner_title),
+                    Paragraph(_pdf_esc(tr["subtitle"]), st_banner_sub),
+                ]
+            ]],
+            colWidths=[usable_w],
         )
-        doc_label = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
-        doc_disp = (doc_label[:29] + "…") if len(doc_label) > 30 else doc_label
+        banner_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), rl_colors.HexColor("#F8FAFC")),
+                    ("BOX", (0, 0), (-1, -1), 1.0, rl_colors.HexColor("#0F172A")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                    ("TOPPADDING", (0, 0), (-1, -1), 8),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ]
+            )
+        )
+        story.append(banner_tbl)
+        story.append(Spacer(1, 8))
 
-        draw_txt(40, y + 15, item["doc_type"], size=7.4, bold=True)
-        draw_txt(148, y + 15, doc_disp, size=8.0)
-        draw_txt(306, y + 15, m_label, size=7.9, color=c_st, bold=True)
+        # 2. Bảng Metadata 2 cột tỷ lệ 50% - 50%, padding >= 6pt mỗi phía, wrap text hoàn toàn tự động
+        st_hex = (
+            "#10B981"
+            if vessel["status_color"] == "GREEN"
+            else ("#D97706" if vessel["status_color"] == "ORANGE" else "#DC2626")
+        )
+        eta_val_txt = f"{meta['eta_disp']} ({tz_str}) · {meta['alarm']}"
+        prog_val_txt = f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}"
+        status_val_txt = _overall_status_text(vessel["status_color"], tr)
+        inspector_txt = f"{current_user['full_name']} ({current_user['username']} · {current_user['role']})"
+        export_time_txt = f"{now_str} ({tz_str})"
 
-        if not row_files:
-            draw_txt(418, y + 15, tr["not_submitted"], size=7.8, color=(0.55, 0.6, 0.68))
-        else:
-            fy = y + 14
-            for f in row_files:
-                prefix = "⚠ " if f.get("is_wrong_vessel") == 1 else ""
-                fname_disp = (f["stored_filename"][:23] + "…") if len(f["stored_filename"]) > 24 else f["stored_filename"]
-                draw_txt(418, fy, f"{prefix}{fname_disp}", size=7.3)
-                fy += 13
+        meta_data = [
+            [
+                Paragraph(f"<b>{_pdf_esc(tr['vessel_name'])}</b> <b>{_pdf_esc(vessel['vessel_name'])}</b>", st_meta),
+                Paragraph(f"<b>{_pdf_esc(tr['vessel_type'])}</b> {_pdf_esc(meta['vtype'])}", st_meta),
+            ],
+            [
+                Paragraph(f"<b>{_pdf_esc(tr['port_op'])}</b> {_pdf_esc(meta['port_op'])}", st_meta),
+                Paragraph(f"<b>{_pdf_esc(tr['port_name'])}</b> {_pdf_esc(meta['port_name'])}", st_meta),
+            ],
+            [
+                Paragraph(f"<b>{_pdf_esc(tr['cargo_info'])}</b> {_pdf_esc(meta['cargo_info'])}", st_meta),
+                Paragraph(f"<b>{_pdf_esc(tr['agricultural'])}</b> {_pdf_esc(meta['agri'])}", st_meta),
+            ],
+            [
+                Paragraph(f"<b>{_pdf_esc(tr['sub_agent'])}</b> {_pdf_esc(meta['sub_agent'])}", st_meta),
+                Paragraph(f"<b>{_pdf_esc(tr['boarding_agent'])}</b> {_pdf_esc(meta['boarding_agent'])}", st_meta),
+            ],
+            [
+                Paragraph(f"<b>{_pdf_esc(tr['eta'])}</b> {_pdf_esc(eta_val_txt)}", st_meta),
+                Paragraph(f"<b>{_pdf_esc(tr['progress'])}</b> {_pdf_esc(prog_val_txt)}", st_meta),
+            ],
+            [
+                Paragraph(
+                    f"<b>{_pdf_esc(tr['overall_status'])}</b> <font color='{st_hex}'><b>{_pdf_esc(status_val_txt)}</b></font>",
+                    st_meta,
+                ),
+                Paragraph(f"<b>{_pdf_esc(tr['exported_at'])}</b> {_pdf_esc(export_time_txt)}", st_meta),
+            ],
+            [
+                Paragraph(f"<b>{_pdf_esc(tr['inspector'])}</b> {_pdf_esc(inspector_txt)}", st_meta),
+                "",
+            ],
+        ]
+        meta_col_w = usable_w / 2.0
+        meta_tbl = Table(meta_data, colWidths=[meta_col_w, meta_col_w])
+        meta_tbl.setStyle(
+            TableStyle(
+                [
+                    ("SPAN", (0, 6), (1, 6)),
+                    ("BACKGROUND", (0, 0), (-1, -1), rl_colors.HexColor("#F8FAFC")),
+                    ("GRID", (0, 0), (-1, -1), 0.5, rl_colors.HexColor("#E2E8F0")),
+                    ("BOX", (0, 0), (-1, -1), 0.75, rl_colors.HexColor("#CBD5E1")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ]
+            )
+        )
+        story.append(meta_tbl)
+        story.append(Spacer(1, 9))
 
-        y += row_h
+        # 3. Bảng 4 cột Checklist tự động giãn dòng & lặp tiêu đề khi sang trang mới
+        chk_col_widths = [usable_w * 0.20, usable_w * 0.30, usable_w * 0.18, usable_w * 0.32]
+        chk_rows: List[List[Any]] = [
+            [
+                Paragraph(_pdf_esc(tr["col_code"]), st_tbl_hdr),
+                Paragraph(_pdf_esc(tr["col_name"]), st_tbl_hdr),
+                Paragraph(_pdf_esc(tr["col_match"]), st_tbl_hdr),
+                Paragraph(_pdf_esc(f"{tr['col_files']} ({tz_str})"), st_tbl_hdr),
+            ]
+        ]
 
-    supp_files = vessel.get("supplementary_files", [])
-    supp_h = max(24, 14 * max(1, len(supp_files)) + 7)
-    if y + supp_h > 785:
-        page = doc.new_page(width=595, height=842)
-        y = draw_table_header(34)
+        for item in vessel.get("checklist", []):
+            row_files = item.get("files", []) + item.get("pending_files", [])
+            m_state = item.get("match_state", "RED")
+            m_label = _item_match_text_i18n(item, tr)
+            c_hex = "#10B981" if m_state == "GREEN" else ("#D97706" if m_state == "ORANGE" else "#DC2626")
+            doc_label = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
 
-    sky_blue = (0.01, 0.52, 0.78)
-    page.draw_rect(fitz.Rect(36, y, 559, y + supp_h), color=(0.73, 0.90, 0.99), fill=(0.94, 0.98, 1.0), width=0.7)
-    supp_name_disp = (tr["supp_name"][:29] + "…") if len(tr["supp_name"]) > 30 else tr["supp_name"]
-    supp_status_txt = ("✓ Supp. Saved" if is_en else tr["supp_saved"]) if supp_files else tr["supp_none"]
-    draw_txt(40, y + 15, tr["supp_code"], size=7.4, color=sky_blue, bold=True)
-    draw_txt(148, y + 15, supp_name_disp, size=8.0, color=sky_blue, bold=True)
-    draw_txt(306, y + 15, supp_status_txt, size=7.9, color=sky_blue, bold=True)
-    if not supp_files:
-        draw_txt(418, y + 15, "—", size=7.8, color=sky_blue)
-    else:
-        fy = y + 14
-        for f in supp_files:
-            sf_disp = (f["stored_filename"][:24] + "…") if len(f["stored_filename"]) > 25 else f["stored_filename"]
-            draw_txt(418, fy, sf_disp, size=7.3, color=(0.06, 0.09, 0.16))
-            fy += 13
-    y += supp_h
+            if not row_files:
+                files_para = Paragraph(_pdf_esc(tr["not_submitted"]), st_muted)
+            else:
+                file_html_lines = []
+                for f in row_files:
+                    prefix = "⚠ " if f.get("is_wrong_vessel") == 1 else ""
+                    file_html_lines.append(_pdf_esc(f"{prefix}{f['stored_filename']}"))
+                files_para = Paragraph("<br/>".join(file_html_lines), st_file)
 
-    unclass_files = vessel.get("unclassified_files", [])
-    if unclass_files:
-        if y + 40 > 785:
-            page = doc.new_page(width=595, height=842)
-            y = 40
-        y += 14
-        draw_txt(40, y, tr["warnings_hdr"], size=8.6, color=(0.92, 0.55, 0.03), bold=True)
-        y += 14
-        for uf in unclass_files:
-            draw_txt(46, y, f"— {uf['original_filename']}: {uf['error_message'][:85]}", size=7.8, color=(0.92, 0.55, 0.03))
-            y += 13
+            chk_rows.append(
+                [
+                    Paragraph(f"<b>{_pdf_esc(item['doc_type'])}</b>", st_cell_bold),
+                    Paragraph(_pdf_esc(doc_label), st_cell),
+                    Paragraph(f"<font color='{c_hex}'><b>{_pdf_esc(m_label)}</b></font>", st_cell),
+                    files_para,
+                ]
+            )
 
-    if y + 86 > 805:
-        page = doc.new_page(width=595, height=842)
-        y = 50
-    sig_y = min(742, max(y + 26, 650))
-    draw_txt(65, sig_y, tr["sig_agent"], size=9.0, bold=True)
-    draw_txt(65, sig_y + 14, tr["sig_note"], size=8.0, color=(0.45, 0.5, 0.58))
+        # Dòng HỒ SƠ BỔ SUNG (#0284C7)
+        supp_files = vessel.get("supplementary_files", [])
+        supp_status_txt = ("✓ Supp. Saved" if is_en else tr["supp_saved"]) if supp_files else tr["supp_none"]
+        supp_files_para = (
+            Paragraph("<br/>".join(_pdf_esc(f["stored_filename"]) for f in supp_files), st_file)
+            if supp_files
+            else Paragraph("—", st_muted)
+        )
+        supp_row_idx = len(chk_rows)
+        chk_rows.append(
+            [
+                Paragraph(f"<font color='#0284C7'><b>{_pdf_esc(tr['supp_code'])}</b></font>", st_cell_bold),
+                Paragraph(f"<font color='#0284C7'><b>{_pdf_esc(tr['supp_name'])}</b></font>", st_cell),
+                Paragraph(f"<font color='#0284C7'><b>{_pdf_esc(supp_status_txt)}</b></font>", st_cell),
+                supp_files_para,
+            ]
+        )
 
-    draw_txt(360, sig_y, tr["sig_ops"], size=9.0, bold=True)
-    draw_txt(360, sig_y + 14, tr["sig_note"], size=8.0, color=(0.45, 0.5, 0.58))
-    draw_txt(360, sig_y + 54, current_user["full_name"], size=9.0, bold=True)
+        chk_tbl = Table(chk_rows, colWidths=chk_col_widths, repeatRows=1)
+        chk_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), rl_colors.HexColor("#F1F5F9")),
+                    ("BACKGROUND", (0, supp_row_idx), (-1, supp_row_idx), rl_colors.HexColor("#F0F9FF")),
+                    ("GRID", (0, 0), (-1, -1), 0.55, rl_colors.HexColor("#CBD5E1")),
+                    ("LINEABOVE", (0, supp_row_idx), (-1, supp_row_idx), 1.0, rl_colors.HexColor("#BAE6FD")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ]
+            )
+        )
+        story.append(chk_tbl)
+
+        unclass_files = vessel.get("unclassified_files", [])
+        if unclass_files:
+            story.append(Spacer(1, 8))
+            story.append(Paragraph(_pdf_esc(tr["warnings_hdr"]), st_warn_hdr))
+            for uf in unclass_files:
+                story.append(
+                    Paragraph(_pdf_esc(f"— {uf['original_filename']}: {uf['error_message']}"), st_warn_item)
+                )
+
+        # 4. Bảng Chữ ký 2 cột cân đối
+        sig_tbl = Table(
+            [[
+                Paragraph(
+                    f"<b>{_pdf_esc(tr['sig_agent'])}</b><br/>"
+                    f"<font color='#64748B' size='7.8'>{_pdf_esc(tr['sig_note'])}</font><br/><br/><br/>",
+                    st_sig,
+                ),
+                Paragraph(
+                    f"<b>{_pdf_esc(tr['sig_ops'])}</b><br/>"
+                    f"<font color='#64748B' size='7.8'>{_pdf_esc(tr['sig_note'])}</font><br/><br/><br/>"
+                    f"<b>{_pdf_esc(current_user['full_name'])}</b>",
+                    st_sig,
+                ),
+            ]],
+            colWidths=[meta_col_w, meta_col_w],
+        )
+        sig_tbl.setStyle(
+            TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ]
+            )
+        )
+        story.append(KeepTogether([Spacer(1, 14), sig_tbl]))
+
+    doc.build(story)
+    return buf.getvalue()
 
 
 @app.get("/api/vessels/{vessel_id}/export/pdf")
@@ -1776,11 +2211,7 @@ def export_vessel_checklist_pdf(
     if not vessel:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
-    doc = fitz.open()
-    _render_vessel_pdf_pages(doc, vessel, current_user, lang=lang, tz_offset=tz_offset)
-
-    pdf_bytes = doc.tobytes(garbage=3, deflate=True)
-    doc.close()
+    pdf_bytes = _build_vessels_pdf_bytes([vessel], current_user, lang=lang, tz_offset=tz_offset)
 
     safe_vname = sanitize_token(vessel["vessel_name"])
     filename = f"Phieu_Kiem_Tra_{safe_vname}.pdf"
@@ -1831,121 +2262,10 @@ def export_vessel_checklist_xlsx(
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
     is_en = (lang or "vi").lower() == "en"
-    tr = _report_i18n(lang)
-    tz_str = _tz_label(tz_offset)
-    now_str = _now_str_tz(tz_offset)
-    meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
-
     wb = Workbook()
     ws = wb.active
     ws.title = "Checklist" if is_en else "Phieu_Kiem_Tra"
-
-    thin_border = Border(
-        left=Side(style="thin", color="CBD5E1"),
-        right=Side(style="thin", color="CBD5E1"),
-        top=Side(style="thin", color="CBD5E1"),
-        bottom=Side(style="thin", color="CBD5E1"),
-    )
-
-    ws.merge_cells("A1:E1")
-    ws["A1"] = tr["title"]
-    ws["A1"].font = XlFont(name="Arial", size=14, bold=True, color="0F172A")
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-
-    ws["A3"], ws["B3"], ws["C3"], ws["D3"] = tr["vessel_name"], vessel["vessel_name"], tr["vessel_type"], meta["vtype"]
-    ws["A4"], ws["B4"], ws["C4"], ws["D4"] = tr["port_op"], meta["port_op"], tr["port_name"], meta["port_name"]
-    ws["A5"], ws["B5"], ws["C5"], ws["D5"] = tr["cargo_info"], meta["cargo_info"], tr["agricultural"], meta["agri"]
-    ws["A6"], ws["B6"], ws["C6"], ws["D6"] = tr["sub_agent"], meta["sub_agent"], tr["boarding_agent"], meta["boarding_agent"]
-    ws["A7"], ws["B7"], ws["C7"], ws["D7"] = (
-        f"{tr['eta']} ({tz_str})",
-        f"{meta['eta_disp']} ({meta['alarm']})",
-        tr["progress"],
-        f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}",
-    )
-    ws["A8"], ws["B8"], ws["C8"], ws["D8"] = (
-        tr["overall_status"],
-        _overall_status_text(vessel["status_color"], tr),
-        tr["inspector"],
-        f"{current_user['full_name']} ({current_user['username']}) - {now_str} ({tz_str})",
-    )
-    for rr in range(3, 9):
-        ws[f"A{rr}"].font = XlFont(bold=True)
-        ws[f"C{rr}"].font = XlFont(bold=True)
-
-    headers = [tr["col_code"], tr["col_name"], tr["col_match"], tr["col_files"], f"{tr['col_uploader']} ({tz_str})"]
-    header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
-    for col_idx, h_text in enumerate(headers, start=1):
-        cell = ws.cell(row=10, column=col_idx, value=h_text)
-        cell.font = XlFont(name="Arial", size=10, bold=True, color="0F172A")
-        cell.fill = header_fill
-        cell.border = thin_border
-        cell.alignment = Alignment(horizontal="left", vertical="center")
-
-    row_num = 11
-    for item in vessel.get("checklist", []):
-        row_files = item.get("files", []) + item.get("pending_files", [])
-        m_state = item.get("match_state", "RED")
-        m_label = _item_match_text_i18n(item, tr)
-        doc_title = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
-
-        c1 = ws.cell(row=row_num, column=1, value=item["doc_type"])
-        c2 = ws.cell(row=row_num, column=2, value=doc_title)
-        c3 = ws.cell(row=row_num, column=3, value=m_label)
-
-        if row_files:
-            c4 = ws.cell(row=row_num, column=4, value="\n".join(f["stored_filename"] for f in row_files))
-            c5 = ws.cell(
-                row=row_num,
-                column=5,
-                value="\n".join(
-                    f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
-                    for f in row_files
-                ),
-            )
-        else:
-            c4 = ws.cell(row=row_num, column=4, value=tr["not_submitted"])
-            c5 = ws.cell(row=row_num, column=5, value="—")
-
-        color_hex = "10B981" if m_state == "GREEN" else ("F59E0B" if m_state == "ORANGE" else "EF4444")
-        c1.font = XlFont(name="Arial", size=10, bold=True)
-        c3.font = XlFont(name="Arial", size=10, bold=True, color=color_hex)
-
-        for c in (c1, c2, c3, c4, c5):
-            c.border = thin_border
-            c.alignment = Alignment(vertical="top", wrap_text=True)
-
-        row_num += 1
-
-    supp_files = vessel.get("supplementary_files", [])
-    supp_fill = PatternFill(start_color="F0F9FF", end_color="F0F9FF", fill_type="solid")
-    cs1 = ws.cell(row=row_num, column=1, value=tr["supp_code"])
-    cs2 = ws.cell(row=row_num, column=2, value=tr["supp_name"])
-    cs3 = ws.cell(row=row_num, column=3, value=tr["supp_saved"] if supp_files else tr["supp_none"])
-    if supp_files:
-        cs4 = ws.cell(row=row_num, column=4, value="\n".join(f["stored_filename"] for f in supp_files))
-        cs5 = ws.cell(
-            row=row_num,
-            column=5,
-            value="\n".join(
-                f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
-                for f in supp_files
-            ),
-        )
-    else:
-        cs4 = ws.cell(row=row_num, column=4, value="—")
-        cs5 = ws.cell(row=row_num, column=5, value="—")
-
-    cs1.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
-    cs2.font = XlFont(name="Arial", size=10, color="0284C7")
-    cs3.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
-    for c in (cs1, cs2, cs3, cs4, cs5):
-        c.fill = supp_fill
-        c.border = thin_border
-        c.alignment = Alignment(vertical="top", wrap_text=True)
-
-    col_widths = [24, 38, 22, 38, 30]
-    for i, w in enumerate(col_widths, start=1):
-        ws.column_dimensions[chr(64 + i)].width = w
+    _populate_excel_vessel_sheet(ws, vessel, current_user, lang=lang, tz_offset=tz_offset)
 
     buf = io.BytesIO()
     wb.save(buf)

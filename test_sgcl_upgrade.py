@@ -502,7 +502,12 @@ class TestSGCLUpgrade(unittest.TestCase):
         # Kiểm tra nội dung metadata mới trong file DOCX và XLSX xuất ra
         docx_bytes = client.get(f"/api/vessels/{v_disch['id']}/export/docx?lang=vi&tz_offset=7").content
         d_obj = docx.Document(io.BytesIO(docx_bytes))
-        docx_text = "\n".join(p.text for p in d_obj.paragraphs)
+        docx_parts = [p.text for p in d_obj.paragraphs]
+        for tbl in d_obj.tables:
+            for row in tbl.rows:
+                for cell in row.cells:
+                    docx_parts.append(cell.text)
+        docx_text = "\n".join(docx_parts)
         self.assertIn("Cảng Cát Lái", docx_text)
         self.assertIn("Hàng đóng bao - Gạo - 100.000 MTS", docx_text)
         self.assertIn("Đại lý Phương Nam", docx_text)
@@ -714,7 +719,7 @@ class TestSGCLUpgrade(unittest.TestCase):
         self.assertNotIn("ops_kien", html)
         self.assertNotIn("View@123", html)
 
-        # Mobile & Tablet Responsive Master-Detail UI Markers
+        # Mobile, Tablet & Fluid Zoom-Safe Responsive Master-Detail UI Markers
         for marker in [
             "mobileMenuBtn",
             "mobileMenuOpen",
@@ -723,12 +728,23 @@ class TestSGCLUpgrade(unittest.TestCase):
             "backToVesselList",
             "md:hidden",
             "hidden md:block",
-            "lg:hidden",
+            "xl:hidden",
+            "mobile-only-1200",
+            "workspace-shell",
+            "workspace-aside",
+            "workspace-main",
+            "vessel-meta-grid",
+            "minmax(210px, 1fr)",
+            "wrap-anywhere",
+            "deleteUserTarget",
+            "openDeleteUserModal",
+            "confirmDeleteUser",
             "max-w-[95vw]",
             "max-h-[90vh]",
             "overflow-x-auto",
         ]:
             self.assertIn(marker, html, f"Missing responsive UI marker: {marker}")
+        self.assertNotIn("onedrive", html.lower())
 
     # -------------------- TEST PHẦN 1: ZONE-WEIGHTED SCORING & STRICT VESSEL PARSER ([NOA]_MV_ONE.pdf) --------------------
     def test_06_real_world_noa_mv_one_zone_scoring_and_strict_vessel(self) -> None:
@@ -890,6 +906,248 @@ class TestSGCLUpgrade(unittest.TestCase):
             self.assertEqual(res_s["doc_type"], exp_code, (fname, res_s))
             if exp_code != "UNCLASSIFIED":
                 self.assertEqual(res_s["is_wrong_vessel"], 0, (fname, res_s))
+
+    # -------------------- TEST REPORT WEB NEW: PDF/DOCX/XLSX ZERO OVERLAP & WRAP --------------------
+    def test_07_report_exports_zero_overlap_and_wrap(self) -> None:
+        client = TestClient(main.app)
+        self._login(client, "sgcl_member", "Sgcl@123")
+
+        eta_long = (datetime.now(timezone.utc) + timedelta(hours=18)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        c_res = client.post(
+            "/api/vessels/batch",
+            json={
+                "vessels": [
+                    {
+                        "vessel_name": "MV ULTRA LONG METADATA REPORT 2026",
+                        "eta": eta_long,
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "LOADING_PORT",
+                        "port_name": "Cảng Quốc Tế SP-PSA & Cảng Tân Cảng Cái Mép Thị Vải Bến Số 2",
+                        "cargo_info": "Hàng rời nông sản khô - Khô đậu tương Argentina nhập khẩu nguyên tàu - 72.500 MTS",
+                        "sub_agent": "Công ty Cổ phần Đại lý Hàng hải Phương Nam Chi nhánh Vũng Tàu",
+                        "boarding_agent": "Nguyễn Hoàng Long (SĐT: 0909-123-456 · Ca trực đêm)",
+                        "is_agricultural": True,
+                        "alert_before_hours": 24.0,
+                        "alert_enabled": True,
+                    },
+                    {
+                        "vessel_name": "MV BATCH SECOND VESSEL 2026",
+                        "eta": eta_long,
+                        "vessel_type": "EQUIPMENT_CARGO",
+                        "port_operation": "DISCHARGING_PORT",
+                        "port_name": "Cảng Đình Vũ Hải Phòng - Bến Cầu 3",
+                        "cargo_info": "Thiết bị siêu trường siêu trọng - Tua bin điện gió - 18.200 CBM",
+                        "sub_agent": "",
+                        "boarding_agent": "Lê Quốc Bảo",
+                        "is_agricultural": False,
+                        "alert_before_hours": 12.0,
+                        "alert_enabled": True,
+                    },
+                ]
+            },
+        )
+        self.assertEqual(c_res.status_code, 200, c_res.text)
+        v1 = c_res.json()["created_vessels"][0]
+        v2 = c_res.json()["created_vessels"][1]
+
+        # Nạp thêm 1 chứng từ có tên dài để kiểm tra word-wrap trong bảng checklist PDF/DOCX/XLSX
+        pdf_doc = fitz.open()
+        pg = pdf_doc.new_page(width=595, height=842)
+        font_path = os.path.join(main.FONTS_DIR, "DejaVuSans.ttf")
+        f_obj = fitz.Font(fontfile=font_path) if os.path.exists(font_path) else fitz.Font("helv")
+        tw = fitz.TextWriter(pg.rect)
+        tw.append(fitz.Point(50, 80), "NOTICE OF ARRIVAL (NOA)", font=f_obj, fontsize=14)
+        tw.append(fitz.Point(50, 110), "Vessel Name: MV ULTRA LONG METADATA REPORT 2026", font=f_obj, fontsize=11)
+        tw.append(fitz.Point(50, 135), "Arrival Port: Cai Mep Thi Vai", font=f_obj, fontsize=10)
+        tw.write_text(pg)
+        long_pdf_bytes = pdf_doc.tobytes()
+        pdf_doc.close()
+
+        up_res = client.post(
+            f"/api/vessels/{v1['id']}/upload",
+            files=[(
+                "files",
+                ("super_long_sample_filename_without_spaces_for_table_wrap_check_2026.pdf", long_pdf_bytes, "application/pdf"),
+            )],
+            data={"replace_existing": "false"},
+        )
+        self.assertEqual(up_res.status_code, 200, up_res.text)
+
+        # 1) Single & Batch PDF: Zero text overlap & Unicode wrap
+        for pdf_url in [
+            f"/api/vessels/{v1['id']}/export/pdf?lang=vi&tz_offset=7",
+            f"/api/vessels/batch-export/pdf?ids={v1['id']},{v2['id']}&lang=vi&tz_offset=7",
+        ]:
+            resp = client.get(pdf_url)
+            self.assertEqual(resp.status_code, 200, pdf_url)
+            p_doc = fitz.open(stream=resp.content, filetype="pdf")
+            raw_text = "\n".join(page.get_text("text") for page in p_doc)
+            flat_text = " ".join(raw_text.split())
+
+            # Tuyệt đối không còn lỗi dính chuỗi ETA + Tiến độ
+            self.assertNotIn("24hTiến độ", flat_text)
+            self.assertIn("Trước 24h", flat_text)
+            self.assertIn("Tiến độ", flat_text)
+            self.assertIn("Cảng Quốc Tế SP-PSA", flat_text)
+            self.assertIn("Khô đậu tương Argentina", flat_text)
+            self.assertIn("Nguyễn Hoàng Long", flat_text)
+
+            # Kiểm tra hình học bounding box giữa cột trái và cột phải bảng Metadata trên trang 1
+            meta_spans = []
+            page0_dict = p_doc[0].get_text("dict")
+            for block in page0_dict.get("blocks", []):
+                for line in block.get("lines", []):
+                    for sp in line.get("spans", []):
+                        txt = (sp.get("text") or "").strip()
+                        if not txt:
+                            continue
+                        x0, y0, x1, y1 = sp["bbox"]
+                        if 85 <= y0 <= 230:
+                            meta_spans.append((txt, x0, y0, x1, y1))
+
+            # Kiểm tra span bên trái (x0 < 280) KHÔNG vượt quá ranh giới giữa 2 cột (~297.5pt) hoặc đè span bên phải
+            left_spans = [s for s in meta_spans if s[1] < 285]
+            right_spans = [s for s in meta_spans if s[1] >= 285]
+            self.assertTrue(left_spans and right_spans, "Expected two metadata columns in PDF")
+            min_right_x0 = min(s[1] for s in right_spans)
+            for l_txt, lx0, ly0, lx1, ly1 in left_spans:
+                # Bỏ qua banner tiêu đề trên cùng nếu nằm < 120pt và dài toàn trang
+                if ly0 < 120 and lx1 > 310:
+                    continue
+                self.assertLessEqual(
+                    lx1,
+                    min_right_x0 + 0.5,
+                    f"Left metadata span '{l_txt}' (x1={lx1:.1f}) overlaps right column (min x0={min_right_x0:.1f})",
+                )
+            p_doc.close()
+
+        # 2) DOCX: 2-column Metadata table present & long Vietnamese strings preserved
+        docx_resp = client.get(f"/api/vessels/{v1['id']}/export/docx?lang=vi&tz_offset=7")
+        self.assertEqual(docx_resp.status_code, 200)
+        d_obj = docx.Document(io.BytesIO(docx_resp.content))
+        self.assertGreaterEqual(len(d_obj.tables), 2)
+        meta_tbl_text = "\n".join(c.text for row in d_obj.tables[0].rows for c in row.cells)
+        self.assertIn("Cảng Quốc Tế SP-PSA", meta_tbl_text)
+        self.assertIn("Khô đậu tương Argentina", meta_tbl_text)
+
+        # 3) XLSX (Single & Batch): wrap_text=True and dynamic row height >= 20
+        single_xlsx = client.get(f"/api/vessels/{v1['id']}/export/xlsx?lang=vi&tz_offset=7")
+        self.assertEqual(single_xlsx.status_code, 200)
+        wb_s = openpyxl.load_workbook(io.BytesIO(single_xlsx.content))
+        ws_s = wb_s.active
+        self.assertTrue(ws_s["B6"].alignment.wrap_text)
+        self.assertTrue(ws_s["D6"].alignment.wrap_text)
+        self.assertGreaterEqual(ws_s.row_dimensions[5].height or 0, 22)
+
+        batch_xlsx = client.get(f"/api/vessels/batch-export/xlsx?ids={v1['id']},{v2['id']}&lang=vi&tz_offset=7")
+        self.assertEqual(batch_xlsx.status_code, 200)
+        wb_b = openpyxl.load_workbook(io.BytesIO(batch_xlsx.content))
+        ws_sum = wb_b.active
+        self.assertTrue(ws_sum["B5"].alignment.wrap_text)
+        self.assertGreaterEqual(ws_sum.row_dimensions[5].height or 0, 18)
+
+    # -------------------- TEST REPORT WEB NEW: SAFE ADMIN ACCOUNT DELETION & NO ONEDRIVE --------------------
+    def test_08_delete_user_safety_rules_and_audit(self) -> None:
+        from fastapi import BackgroundTasks, HTTPException
+
+        # Xác nhận tuyệt đối KHÔNG có dấu vết OneDrive trong mã nguồn & giao diện
+        for rel_path in ["main.py", "database.py", "gdrive_bridge_client.py", os.path.join("static", "index.html")]:
+            full_path = os.path.join(os.path.dirname(main.__file__), rel_path)
+            with open(full_path, "r", encoding="utf-8") as fh:
+                self.assertNotIn("onedrive", fh.read().lower(), f"Found unexpected OneDrive reference in {rel_path}")
+
+        # 1) SGCL user không được quyền xóa tài khoản (403)
+        sgcl_client = TestClient(main.app)
+        self._login(sgcl_client, "sgcl_member", "Sgcl@123")
+        r_forbid = sgcl_client.delete("/api/users/1")
+        self.assertEqual(r_forbid.status_code, 403)
+
+        # 2) Admin tạo 1 tài khoản SGCL tạm + 1 tài khoản ADMIN phụ để kiểm tra đầy đủ ràng buộc
+        admin_client = TestClient(main.app)
+        admin_user = self._login(admin_client, "admin", "Admin@123")
+
+        # Tạo tài khoản SGCL để test xóa & giữ nguyên file/audit log
+        r_create_sgcl = admin_client.post(
+            "/api/users",
+            json={"username": "temp_sgcl_del", "full_name": "Temp SGCL", "password": "Password123", "role": "SGCL"},
+        )
+        self.assertEqual(r_create_sgcl.status_code, 200, r_create_sgcl.text)
+        temp_sgcl = next(u for u in r_create_sgcl.json()["users"] if u["username"] == "temp_sgcl_del")
+
+        # Đăng nhập bằng tài khoản temp_sgcl_del để tạo tàu + upload file nhằm tạo lịch sử & file liên quan
+        temp_client = TestClient(main.app)
+        self._login(temp_client, "temp_sgcl_del", "Password123")
+        eta_iso = (datetime.now(timezone.utc) + timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        v_res = temp_client.post(
+            "/api/vessels/batch",
+            json={
+                "vessels": [{
+                    "vessel_name": "MV KEEP DOCS AFTER DELETE",
+                    "eta": eta_iso,
+                    "vessel_type": "BULK_CARRIER",
+                    "port_operation": "LOADING_PORT",
+                }]
+            },
+        )
+        self.assertEqual(v_res.status_code, 200)
+        kept_vid = v_res.json()["created_vessels"][0]["id"]
+        sim_res = temp_client.post(
+            f"/api/vessels/{kept_vid}/simulate-sample",
+            json={"filenames": ["01_loa_appointment.pdf"]},
+        )
+        self.assertEqual(sim_res.status_code, 200)
+
+        # Chặn tự xóa chính mình (400)
+        r_self = admin_client.delete(f"/api/users/{admin_user['id']}")
+        self.assertEqual(r_self.status_code, 400)
+
+        # Xóa user không tồn tại (404)
+        r_missing = admin_client.delete("/api/users/999999")
+        self.assertEqual(r_missing.status_code, 404)
+
+        # Xóa tài khoản temp_sgcl_del -> thành công 200, không mất tàu / file / audit log cũ
+        r_del_sgcl = admin_client.delete(f"/api/users/{temp_sgcl['id']}")
+        self.assertEqual(r_del_sgcl.status_code, 200, r_del_sgcl.text)
+        remaining_usernames = [u["username"] for u in r_del_sgcl.json()["users"]]
+        self.assertNotIn("temp_sgcl_del", remaining_usernames)
+
+        # User đã xóa không đăng nhập lại được nữa
+        r_relogin = temp_client.post("/api/auth/login", json={"username": "temp_sgcl_del", "password": "Password123"})
+        self.assertEqual(r_relogin.status_code, 401)
+
+        # Tàu & chứng từ đã upload bởi temp_sgcl_del vẫn nguyên vẹn
+        v_detail = admin_client.get(f"/api/vessels/{kept_vid}").json()
+        loa_item = next(it for it in v_detail["checklist"] if it["doc_type"] == "LOA")
+        self.assertEqual(len(loa_item["files"]), 1)
+        self.assertEqual(loa_item["files"][0]["uploaded_by"], "temp_sgcl_del")
+
+        # Audit logs vẫn còn CREATE_VESSEL và có thêm DELETE_USER
+        logs_res = admin_client.get("/api/audit-logs")
+        self.assertEqual(logs_res.status_code, 200)
+        actions = [l["action"] for l in logs_res.json()["logs"]]
+        self.assertIn("CREATE_VESSEL", actions)
+        self.assertIn("DELETE_USER", actions)
+
+        # Tạo ADMIN phụ -> count_active_admins == 2 -> xóa ADMIN phụ thành công -> count_active_admins == 1
+        r_create_adm2 = admin_client.post(
+            "/api/users",
+            json={"username": "admin_secondary_del", "full_name": "Admin 2", "password": "Password123", "role": "ADMIN"},
+        )
+        self.assertEqual(r_create_adm2.status_code, 200)
+        adm2 = next(u for u in r_create_adm2.json()["users"] if u["username"] == "admin_secondary_del")
+        self.assertGreaterEqual(database.count_active_admins(), 2)
+        self.assertEqual(admin_client.delete(f"/api/users/{adm2['id']}").status_code, 200)
+        self.assertEqual(database.count_active_admins(), 1)
+
+        # Bảo vệ Quản trị viên hoạt động cuối cùng (kể cả khi được gọi từ phiên hệ thống khác ID)
+        with self.assertRaises(HTTPException) as ctx:
+            main.api_delete_user(
+                user_id=admin_user["id"],
+                background_tasks=BackgroundTasks(),
+                current_user={"id": 99999, "username": "sys_admin", "role": "ADMIN"},
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("cuối cùng", ctx.exception.detail)
 
 
 if __name__ == "__main__":

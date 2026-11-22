@@ -21,7 +21,7 @@ import database
 import main
 import gdrive_bridge_client
 from generate_samples import SAMPLE_DIR, generate_all_sample_files
-from parser_engine import normalize_vessel_name, parse_and_validate_file
+from parser_engine import extract_vessel_candidates, normalize_vessel_name, parse_and_validate_file
 
 
 def _create_blank_scan_pdf_bytes() -> bytes:
@@ -59,6 +59,59 @@ def _create_valid_vn_tau_noa_pdf_bytes(line_text: str) -> bytes:
     tw.append(fitz.Point(50, 115), line_text, font=f_obj, fontsize=11)
     tw.append(fitz.Point(50, 145), "Next Port: Phu My", font=f_obj, fontsize=10)
     tw.write_text(page)
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def _create_real_noa_mv_one_pdf_bytes() -> bytes:
+    """
+    Mô phỏng chính xác cấu trúc file thực tế [NOA]_MV_ONE.pdf (2 trang):
+    - Trang 1: Tiêu đề Notice of Arrival + bảng 2 cột 'Tên tàu (Vessel Name) | MV ONE',
+      có nhắc tới LOA / Beam, Arrival Draft, ROB on Arrival, Mũi Vũng Tàu (Vung Tau Pilot Station), Hoa tiêu (Pilotage).
+    - Trang 2: Mục 'Tình trạng hồ sơ / Đang bổ sung' liệt kê 9 chứng từ (LOA, Manifest, B/L...).
+    """
+    doc = fitz.open()
+    font_path = os.path.join(main.FONTS_DIR, "DejaVuSans.ttf")
+    f_obj = fitz.Font(fontfile=font_path) if os.path.exists(font_path) else fitz.Font("helv")
+
+    def draw(page, x: float, y: float, txt: str, size: float = 10.0):
+        clean = "".join(ch if f_obj.has_glyph(ord(ch)) > 0 else " " for ch in txt)
+        tw = fitz.TextWriter(page.rect)
+        tw.append(fitz.Point(x, y), clean, font=f_obj, fontsize=size)
+        tw.write_text(page)
+
+    p1 = doc.new_page(width=595, height=842)
+    draw(p1, 48, 56, "THÔNG BÁO TÀU ĐẾN CẢNG", 14)
+    draw(p1, 48, 78, "NOTICE OF ARRIVAL (NOA)", 12)
+    draw(p1, 48, 112, "Tên tàu (Vessel Name)", 10)
+    draw(p1, 250, 112, "MV ONE", 10)
+    draw(p1, 48, 134, "LOA / Beam", 10)
+    draw(p1, 250, 134, "185.0 m / 30.2 m", 10)
+    draw(p1, 48, 156, "Mớn nước khi tàu đến (Arrival Draft)", 10)
+    draw(p1, 250, 156, "9.5 m Fwd / 9.8 m Aft", 10)
+    draw(p1, 48, 178, "Nhiên liệu còn lại (ROB on Arrival)", 10)
+    draw(p1, 250, 178, "FO 450 MT / DO 80 MT / FW 120 MT", 10)
+    draw(p1, 48, 200, "Điểm đón hoa tiêu", 10)
+    draw(p1, 250, 200, "Mũi Vũng Tàu (Vung Tau Pilot Station)", 10)
+    draw(p1, 48, 224, "Hoa tiêu (Pilotage): Yêu cầu hoa tiêu dẫn tàu vào cảng theo kế hoạch.", 10)
+
+    p2 = doc.new_page(width=595, height=842)
+    draw(p2, 48, 56, "Tình trạng hồ sơ / Đang bổ sung:", 12)
+    pending_docs = [
+        "1. Letter of Appointment (LOA)",
+        "2. Cargo Manifest",
+        "3. Bill of Lading",
+        "4. General Declaration",
+        "5. Last Port Clearance",
+        "6. Crew Licenses (COE/COC)",
+        "7. Ship's Certificates",
+        "8. Stowage Plan",
+        "9. Phytosanitary Certificate",
+    ]
+    for idx, line in enumerate(pending_docs):
+        draw(p2, 48, 90 + idx * 22, line, 10)
+
     raw = doc.tobytes()
     doc.close()
     return raw
@@ -660,6 +713,183 @@ class TestSGCLUpgrade(unittest.TestCase):
         self.assertIn("sgcl_member", html)
         self.assertNotIn("ops_kien", html)
         self.assertNotIn("View@123", html)
+
+        # Mobile & Tablet Responsive Master-Detail UI Markers
+        for marker in [
+            "mobileMenuBtn",
+            "mobileMenuOpen",
+            "mobileView",
+            "mobileBackBtn",
+            "backToVesselList",
+            "md:hidden",
+            "hidden md:block",
+            "lg:hidden",
+            "max-w-[95vw]",
+            "max-h-[90vh]",
+            "overflow-x-auto",
+        ]:
+            self.assertIn(marker, html, f"Missing responsive UI marker: {marker}")
+
+    # -------------------- TEST PHẦN 1: ZONE-WEIGHTED SCORING & STRICT VESSEL PARSER ([NOA]_MV_ONE.pdf) --------------------
+    def test_06_real_world_noa_mv_one_zone_scoring_and_strict_vessel(self) -> None:
+        noa_path = os.path.join(self.tmp_root, "[NOA]_MV_ONE.pdf")
+        noa_bytes = _create_real_noa_mv_one_pdf_bytes()
+        with open(noa_path, "wb") as f:
+            f.write(noa_bytes)
+
+        # TEST 1: Upload vào tàu MV ONE -> bắt buộc phân loại NOA và HỢP LỆ (không báo Sai tàu: Pilot)
+        for test_fname in ["[NOA]_MV_ONE.pdf", "document_001.pdf"]:
+            res_ok = parse_and_validate_file(noa_path, test_fname, "MV ONE")
+            self.assertEqual(res_ok["doc_type"], "NOA", res_ok)
+            self.assertEqual(res_ok["is_wrong_vessel"], 0, res_ok)
+            self.assertEqual(res_ok["error_code"], "", res_ok)
+            self.assertEqual(normalize_vessel_name(res_ok["detected_vessel_name"]), "ONE", res_ok)
+            self.assertNotIn("PILOT", res_ok["detected_vessel_name"].upper())
+
+        # TEST 2: Upload chính file [NOA]_MV_ONE.pdf vào tàu MV HAI AN -> báo WRONG_VESSEL là MV ONE (KHÔNG phải Pilot)
+        for test_fname in ["[NOA]_MV_ONE.pdf", "document_001.pdf"]:
+            res_wrong = parse_and_validate_file(noa_path, test_fname, "MV HAI AN")
+            self.assertEqual(res_wrong["doc_type"], "NOA", res_wrong)
+            self.assertEqual(res_wrong["is_wrong_vessel"], 1, res_wrong)
+            self.assertEqual(res_wrong["error_code"], "WRONG_VESSEL", res_wrong)
+            self.assertEqual(normalize_vessel_name(res_wrong["detected_vessel_name"]), "ONE", res_wrong)
+            self.assertNotIn("PILOT", res_wrong["detected_vessel_name"].upper())
+            self.assertNotIn("PILOT", res_wrong["error_message"].upper())
+
+        # TEST 3: Upload HTTP thực tế lên tàu MV ONE (hợp lệ -> GREEN) và tàu MV HAI AN (sai tàu -> STAGED_WARNING MV ONE)
+        client = TestClient(main.app)
+        self._login(client, "sgcl_member", "Sgcl@123")
+        eta_str = (datetime.now(timezone.utc) + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        c_res = client.post(
+            "/api/vessels/batch",
+            json={
+                "vessels": [
+                    {
+                        "vessel_name": "MV ONE",
+                        "eta": eta_str,
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "DISCHARGING_PORT",
+                        "port_name": "Cảng Cái Mép",
+                        "cargo_info": "Than đá - 50.000 MTS",
+                        "sub_agent": "",
+                        "boarding_agent": "Nguyễn Văn Hùng",
+                        "is_agricultural": True,
+                        "alert_before_hours": 24.0,
+                        "alert_enabled": True,
+                    }
+                ]
+            },
+        )
+        self.assertEqual(c_res.status_code, 200, c_res.text)
+        one_id = c_res.json()["created_vessels"][0]["id"]
+
+        up_one = client.post(
+            f"/api/vessels/{one_id}/upload",
+            files={"files": ("[NOA]_MV_ONE.pdf", noa_bytes, "application/pdf")},
+            data={"replace_existing": "false"},
+        )
+        self.assertEqual(up_one.status_code, 200, up_one.text)
+        pf_one = up_one.json()["processed_files"][0]
+        self.assertEqual(pf_one["doc_type"], "NOA")
+        self.assertEqual(pf_one["is_wrong_vessel"], 0)
+        self.assertEqual(pf_one["sync_status"], "LOCAL")
+        noa_one_row = next(it for it in up_one.json()["vessel"]["checklist"] if it["doc_type"] == "NOA")
+        self.assertEqual(noa_one_row["match_state"], "GREEN")
+        self.assertEqual(len(noa_one_row["pending_files"]), 0)
+
+        vessels_list = client.get("/api/vessels").json()["vessels"]
+        hai_an = next(v for v in vessels_list if v["vessel_name"] == "MV HAI AN")
+        up_haian = client.post(
+            f"/api/vessels/{hai_an['id']}/upload",
+            files={"files": ("[NOA]_MV_ONE.pdf", noa_bytes, "application/pdf")},
+            data={"replace_existing": "false"},
+        )
+        self.assertEqual(up_haian.status_code, 200, up_haian.text)
+        pf_ha = up_haian.json()["processed_files"][0]
+        self.assertEqual(pf_ha["doc_type"], "NOA")
+        self.assertEqual(pf_ha["is_wrong_vessel"], 1)
+        self.assertEqual(pf_ha["sync_status"], "STAGED_WARNING")
+        self.assertNotIn("PILOT", pf_ha["error_message"].upper())
+        noa_ha_row = next(it for it in up_haian.json()["vessel"]["checklist"] if it["doc_type"] == "NOA")
+        self.assertEqual(noa_ha_row["match_state"], "ORANGE")
+        self.assertTrue(
+            any(
+                p["error_code"] == "WRONG_VESSEL"
+                and normalize_vessel_name(p["detected_vessel_name"]) == "ONE"
+                and "PILOT" not in p["detected_vessel_name"].upper()
+                for p in noa_ha_row["pending_files"]
+            ),
+            noa_ha_row["pending_files"],
+        )
+
+        # TEST 4: Blacklist, Fail-Closed với tên tàu ngắn 'ONE', nhãn Việt rõ ràng & bộ 18 file mẫu
+        self.assertEqual(
+            extract_vessel_candidates("Mũi Vũng Tàu (Vung Tau Pilot Station)\nTàu hàng rời\nPilot Boat\nLOA / Beam: 185m / 30m"),
+            [],
+        )
+
+        # File có chữ thường 'one copy' nhưng KHÔNG có nhãn/tiền tố MV ONE -> phải chặn UNVERIFIED_VESSEL
+        ambig_path = os.path.join(self.tmp_root, "ambig_one.pdf")
+        with open(ambig_path, "wb") as f:
+            f.write(_create_valid_vn_tau_noa_pdf_bytes("Please submit one copy before berthing at Pilot Station"))
+        res_ambig = parse_and_validate_file(ambig_path, "document_ambig.pdf", "MV ONE")
+        self.assertEqual(res_ambig["doc_type"], "NOA")
+        self.assertEqual(res_ambig["is_wrong_vessel"], 1)
+        self.assertEqual(res_ambig["error_code"], "UNVERIFIED_VESSEL")
+
+        # Nhãn tiếng Việt tường minh (Nguồn A & B2): 'Tên tàu: Bình Hòa' & 'Thuyền trưởng tàu Bình Hòa'
+        for line_vn in ["Tên tàu: Bình Hòa", "Thuyền trưởng tàu Bình Hòa xác nhận"]:
+            vn_strict_path = os.path.join(self.tmp_root, "vn_strict.pdf")
+            with open(vn_strict_path, "wb") as f:
+                f.write(_create_valid_vn_tau_noa_pdf_bytes(line_vn))
+            res_strict = parse_and_validate_file(vn_strict_path, "document_vn.pdf", "MV BINH HOA")
+            self.assertEqual(res_strict["is_wrong_vessel"], 0, (line_vn, res_strict))
+
+        # File chỉ chứa thông số kỹ thuật 'LOA / Beam: 185m', 'Arrival Draft: 9.2m', 'Pilot Station' -> UNCLASSIFIED
+        spec_only_path = os.path.join(self.tmp_root, "spec_notes.pdf")
+        with open(spec_only_path, "wb") as f:
+            doc_s = fitz.open()
+            pg = doc_s.new_page(width=595, height=842)
+            tw_s = fitz.TextWriter(pg.rect)
+            tw_s.append(fitz.Point(48, 60), "PORT TECHNICAL SHEET", fontsize=13)
+            tw_s.append(fitz.Point(48, 90), "Vessel Name: MV BINH HOA", fontsize=10)
+            tw_s.append(fitz.Point(48, 115), "LOA / Beam: 185.0 m / 30.2 m", fontsize=10)
+            tw_s.append(fitz.Point(48, 140), "Arrival Draft: 9.2 m", fontsize=10)
+            tw_s.append(fitz.Point(48, 165), "ROB on Arrival: FO 450 MT / DO 80 MT", fontsize=10)
+            tw_s.append(fitz.Point(48, 190), "Vung Tau Pilot Station", fontsize=10)
+            tw_s.write_text(pg)
+            f.write(doc_s.tobytes())
+            doc_s.close()
+        res_spec = parse_and_validate_file(spec_only_path, "technical_sheet.pdf", "MV BINH HOA")
+        self.assertEqual(res_spec["doc_type"], "UNCLASSIFIED", res_spec)
+
+        # Kiểm tra toàn bộ 18 file mẫu chuẩn + 1 file bổ sung phân loại chính xác 100%
+        expected_samples = {
+            "01_loa_appointment.pdf": "LOA",
+            "02_noa_notice_of_arrival.pdf": "NOA",
+            "03_shipping_instruction.docx": "SI",
+            "04_general_declaration.docx": "GENERAL_DECL",
+            "05_ships_certificates.pdf": "SHIPS_CERTS",
+            "06_list_of_certificates.xlsx": "LIST_OF_CERTS",
+            "07_crew_licenses_coe_coc.docx": "CREW_LICENSES",
+            "08_estimated_arrival_draft.pdf": "ARRIVAL_DRAFT",
+            "09_rob_bunker_freshwater.pdf": "ROB",
+            "10_last_port_clearance.pdf": "LAST_PORT_CLEARANCE",
+            "11_vietnam_declaration_form.pdf": "VN_DECLARATION",
+            "12_voyage_memo.pdf": "VOYAGE_MEMO",
+            "13_pilotage_order_inward.pdf": "PILOTAGE_INWARD",
+            "14_cargo_manifest.pdf": "CARGO_MANIFEST",
+            "15_bill_of_lading.pdf": "BILL_OF_LADING",
+            "16_stowage_plan.xlsx": "STOWAGE_PLAN",
+            "17_phytosanitary_certificate.pdf": "PHYTOSANITARY",
+            "18_mates_receipt.pdf": "MATES_RECEIPT",
+            "phu_luc_hop_dong_bo_sung.pdf": "UNCLASSIFIED",
+        }
+        for fname, exp_code in expected_samples.items():
+            res_s = parse_and_validate_file(os.path.join(SAMPLE_DIR, fname), fname, "MV BINH HOA")
+            self.assertEqual(res_s["doc_type"], exp_code, (fname, res_s))
+            if exp_code != "UNCLASSIFIED":
+                self.assertEqual(res_s["is_wrong_vessel"], 0, (fname, res_s))
 
 
 if __name__ == "__main__":

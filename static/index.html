@@ -59,7 +59,7 @@
     x-cloak
     x-show="toast.visible"
     x-transition.opacity.duration.150ms
-    class="fixed bottom-4 right-4 z-50 max-w-md bg-slate-900 text-white px-3.5 py-2.5 rounded-lg shadow-lg border border-slate-800 flex items-center gap-2.5 text-xs font-medium"
+    class="fixed bottom-4 left-3 right-3 sm:left-auto sm:right-4 z-50 sm:max-w-md bg-slate-900 text-white px-3.5 py-2.5 rounded-lg shadow-lg border border-slate-800 flex items-center gap-2.5 text-xs font-medium"
   >
     <span
       class="w-2 h-2 rounded-full shrink-0"
@@ -192,18 +192,18 @@
   <!-- ========================================================================= -->
   <div x-cloak x-show="authChecked && currentUser" class="flex-1 flex flex-col min-h-screen">
 
-    <!-- TOP NAVIGATION BAR (48px) -->
-    <header class="h-12 bg-white border-b border-[#E2E8F0] px-3.5 flex items-center justify-between sticky top-0 z-30 gap-2">
-      <!-- Left: Brand + View Tabs + Storage Indicator -->
+    <!-- TOP NAVIGATION BAR (56px mobile/tablet, 48px desktop) -->
+    <header class="h-14 lg:h-12 bg-white border-b border-[#E2E8F0] px-3 lg:px-3.5 flex items-center justify-between sticky top-0 z-30 gap-2">
+      <!-- Left: Brand + View Tabs (Desktop) + Storage Indicator -->
       <div class="flex items-center gap-2.5 min-w-0">
         <div class="flex items-center gap-2 shrink-0">
-          <div class="w-6 h-6 rounded bg-slate-900 text-white flex items-center justify-center font-mono-code text-[11px] font-bold">
+          <div class="w-7 h-7 lg:w-6 lg:h-6 rounded bg-slate-900 text-white flex items-center justify-center font-mono-code text-[11px] font-bold">
             PC
           </div>
-          <span class="text-sm font-semibold tracking-tight text-slate-900 hidden sm:inline">PortCall Docs</span>
+          <span class="text-sm font-semibold tracking-tight text-slate-900 truncate">PortCall Docs</span>
         </div>
 
-        <nav class="flex items-center gap-0.5">
+        <nav class="hidden lg:flex items-center gap-0.5">
           <button
             type="button"
             @click="switchTab('vessels')"
@@ -238,10 +238,10 @@
         </div>
       </div>
 
-      <!-- Right: Filter + Action Buttons + ETA Alarm Bell + Timezone + Language + Profile -->
+      <!-- Right: Filter (xl+) + Demo (lg+) + ETA Alarm Bell + + Tạo tàu + Settings (lg+) + Profile (lg+) + Hamburger (< lg) -->
       <div class="flex items-center gap-1.5 shrink-0">
         <!-- Quick Status Filter -->
-        <div x-show="activeTab === 'vessels'" class="hidden xl:flex items-center bg-slate-100 p-0.5 rounded-lg text-[11px]">
+        <div x-show="activeTab === 'vessels'" class="hidden xl:flex lg:order-1 items-center bg-slate-100 p-0.5 rounded-lg text-[11px]">
           <button
             type="button"
             @click="filterColor = 'ALL'"
@@ -282,18 +282,94 @@
           </button>
         </div>
 
-        <!-- + Tạo tàu -->
+        <!-- MỤC 1: CHUÔNG THÔNG BÁO BÁO ĐỘNG ETA TRÊN TOP NAVBAR -->
+        <div class="relative lg:order-4" @click.away="showAlarmDropdown = false">
+          <button
+            id="navbarAlarmBtn"
+            type="button"
+            @click="toggleAlarmDropdown()"
+            class="h-9 lg:h-7 px-2.5 lg:px-2 rounded-md enterprise-border flex items-center gap-1 text-xs font-medium transition relative"
+            :class="alarmVessels().length > 0 ? 'bg-red-50 border-red-200 text-red-700 hover:bg-red-100' : 'bg-white text-slate-600 hover:bg-slate-50'"
+            :title="t('alarmCenterTitle')"
+          >
+            <span class="text-sm lg:text-xs" :class="alarmVessels().length > 0 && !alarmMuted ? 'alarm-pulse' : ''">🔔</span>
+            <span
+              x-show="alarmVessels().length > 0"
+              class="min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-white font-mono-code text-[10px] font-bold flex items-center justify-center"
+              x-text="alarmVessels().length"
+            ></span>
+          </button>
+
+          <div
+            x-cloak
+            x-show="showAlarmDropdown"
+            x-transition.opacity.duration.100ms
+            class="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-1.5 w-auto sm:w-96 max-w-[calc(100vw-1rem)] bg-white rounded-xl enterprise-border shadow-xl z-40 text-xs overflow-hidden"
+          >
+            <div class="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-bold text-slate-900 truncate" x-text="t('alarmCenterTitle')"></div>
+                <div class="text-[10px] text-slate-500 font-mono-code" x-text="alarmVessels().length + ' ' + t('alarmActiveSuffix')"></div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  x-show="supportsNotification && notificationPermission !== 'granted'"
+                  @click="requestBrowserNotificationPermission()"
+                  class="px-2 py-1 rounded bg-slate-900 text-white text-[10px] font-medium hover:bg-slate-800 transition"
+                  x-text="t('enableNotifBtn')"
+                ></button>
+                <button
+                  type="button"
+                  @click="acknowledgeAllAlarms()"
+                  class="px-2 py-1 rounded enterprise-border bg-white text-slate-700 hover:bg-slate-100 text-[10px] font-medium transition"
+                  x-text="alarmMuted ? t('unmuteAlarmBtn') : t('muteSeenAlarmBtn')"
+                ></button>
+              </div>
+            </div>
+
+            <div class="max-h-80 overflow-y-auto divide-y divide-[#E2E8F0]">
+              <template x-for="av in alarmVessels()" :key="av.id">
+                <button
+                  type="button"
+                  @click="jumpToAlarmVessel(av.id)"
+                  class="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition space-y-1"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-slate-900 truncate" x-text="av.vessel_name"></span>
+                    <span
+                      class="px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold shrink-0"
+                      :class="av.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border border-red-200' : 'bg-amber-50 text-[#F59E0B] border border-amber-200'"
+                      x-text="getVesselAlarmState(av).countdownText"
+                    ></span>
+                  </div>
+                  <div class="flex items-center justify-between text-[11px] text-slate-500 gap-2">
+                    <span class="truncate" x-text="(av.port_name || '—') + ' · ETA: ' + formatDisplayTime(av.eta, false)"></span>
+                    <span
+                      class="font-semibold shrink-0"
+                      :class="av.completed_checklist_count < av.total_checklist_count ? 'text-[#EF4444]' : 'text-[#10B981]'"
+                      x-text="av.completed_checklist_count < av.total_checklist_count ? (t('missingDocsPrefix') + ' ' + (av.total_checklist_count - av.completed_checklist_count) + ' ' + t('docUnit')) : t('statusGreen')"
+                    ></span>
+                  </div>
+                </button>
+              </template>
+              <div x-show="alarmVessels().length === 0" class="px-4 py-6 text-center text-slate-400" x-text="t('noActiveAlarms')"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- + Tạo tàu (Hiện trên cả Mobile Navbar & Desktop) -->
         <button
           type="button"
           x-show="canEdit() && activeTab === 'vessels'"
           @click="openBatchCreateModal()"
-          class="h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition flex items-center gap-1 whitespace-nowrap"
+          class="h-9 lg:h-7 px-2.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition flex items-center gap-1 whitespace-nowrap shrink-0 lg:order-2"
         >
           <span x-text="t('btnCreateVessel')"></span>
         </button>
 
-        <!-- Nạp File Demo Dropdown -->
-        <div x-show="canEdit() && activeTab === 'vessels'" class="relative" @click.away="showDemoMenu = false">
+        <!-- Nạp File Demo Dropdown (Desktop only, ở Mobile nằm trong Slide-over Drawer) -->
+        <div x-show="canEdit() && activeTab === 'vessels'" class="hidden lg:block relative lg:order-3" @click.away="showDemoMenu = false">
           <button
             type="button"
             @click="showDemoMenu = !showDemoMenu"
@@ -386,84 +462,8 @@
           </div>
         </div>
 
-        <!-- MỤC 1: CHUÔNG THÔNG BÁO BÁO ĐỘNG ETA TRÊN TOP NAVBAR -->
-        <div class="relative" @click.away="showAlarmDropdown = false">
-          <button
-            id="navbarAlarmBtn"
-            type="button"
-            @click="toggleAlarmDropdown()"
-            class="h-7 px-2 rounded-md enterprise-border flex items-center gap-1 text-xs font-medium transition relative"
-            :class="alarmVessels().length > 0 ? 'bg-red-50 border-red-200 text-red-700 hover:bg-red-100' : 'bg-white text-slate-600 hover:bg-slate-50'"
-            :title="t('alarmCenterTitle')"
-          >
-            <span class="text-xs" :class="alarmVessels().length > 0 && !alarmMuted ? 'alarm-pulse' : ''">🔔</span>
-            <span
-              x-show="alarmVessels().length > 0"
-              class="min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-white font-mono-code text-[10px] font-bold flex items-center justify-center"
-              x-text="alarmVessels().length"
-            ></span>
-          </button>
-
-          <div
-            x-cloak
-            x-show="showAlarmDropdown"
-            x-transition.opacity.duration.100ms
-            class="absolute right-0 mt-1.5 w-96 bg-white rounded-xl enterprise-border shadow-xl z-40 text-xs overflow-hidden"
-          >
-            <div class="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2">
-              <div>
-                <div class="font-bold text-slate-900" x-text="t('alarmCenterTitle')"></div>
-                <div class="text-[10px] text-slate-500 font-mono-code" x-text="alarmVessels().length + ' ' + t('alarmActiveSuffix')"></div>
-              </div>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  x-show="supportsNotification && notificationPermission !== 'granted'"
-                  @click="requestBrowserNotificationPermission()"
-                  class="px-2 py-1 rounded bg-slate-900 text-white text-[10px] font-medium hover:bg-slate-800 transition"
-                  x-text="t('enableNotifBtn')"
-                ></button>
-                <button
-                  type="button"
-                  @click="acknowledgeAllAlarms()"
-                  class="px-2 py-1 rounded enterprise-border bg-white text-slate-700 hover:bg-slate-100 text-[10px] font-medium transition"
-                  x-text="alarmMuted ? t('unmuteAlarmBtn') : t('muteSeenAlarmBtn')"
-                ></button>
-              </div>
-            </div>
-
-            <div class="max-h-80 overflow-y-auto divide-y divide-[#E2E8F0]">
-              <template x-for="av in alarmVessels()" :key="av.id">
-                <button
-                  type="button"
-                  @click="jumpToAlarmVessel(av.id)"
-                  class="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition space-y-1"
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-bold text-slate-900 truncate" x-text="av.vessel_name"></span>
-                    <span
-                      class="px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold shrink-0"
-                      :class="av.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border border-red-200' : 'bg-amber-50 text-[#F59E0B] border border-amber-200'"
-                      x-text="getVesselAlarmState(av).countdownText"
-                    ></span>
-                  </div>
-                  <div class="flex items-center justify-between text-[11px] text-slate-500 gap-2">
-                    <span class="truncate" x-text="(av.port_name || '—') + ' · ETA: ' + formatDisplayTime(av.eta, false)"></span>
-                    <span
-                      class="font-semibold shrink-0"
-                      :class="av.completed_checklist_count < av.total_checklist_count ? 'text-[#EF4444]' : 'text-[#10B981]'"
-                      x-text="av.completed_checklist_count < av.total_checklist_count ? (t('missingDocsPrefix') + ' ' + (av.total_checklist_count - av.completed_checklist_count) + ' ' + t('docUnit')) : t('statusGreen')"
-                    ></span>
-                  </div>
-                </button>
-              </template>
-              <div x-show="alarmVessels().length === 0" class="px-4 py-6 text-center text-slate-400" x-text="t('noActiveAlarms')"></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- SETTINGS: TIMEZONE + VI/EN LANGUAGE -->
-        <div class="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
+        <!-- SETTINGS: TIMEZONE + VI/EN LANGUAGE (Desktop only) -->
+        <div class="hidden lg:flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0] lg:order-5">
           <select
             id="timezoneSelect"
             :value="String(tzOffset)"
@@ -491,8 +491,8 @@
           </select>
         </div>
 
-        <!-- User Profile & Logout (2 Roles: ADMIN, SGCL) -->
-        <div class="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
+        <!-- User Profile & Logout (Desktop only) -->
+        <div class="hidden lg:flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0] lg:order-6">
           <span class="text-xs font-medium text-slate-700 hidden lg:inline max-w-[115px] truncate" x-text="currentUser?.full_name || currentUser?.username"></span>
           <span
             class="px-1.5 py-0.5 rounded text-[10px] font-mono-code font-semibold uppercase border"
@@ -507,16 +507,296 @@
             x-text="t('signOut')"
           ></button>
         </div>
+
+        <!-- Hamburger Menu Button (< 1024px) -->
+        <button
+          id="mobileMenuBtn"
+          type="button"
+          @click="mobileMenuOpen = true"
+          class="flex lg:hidden w-9 h-9 rounded-md enterprise-border bg-white hover:bg-slate-50 text-slate-700 items-center justify-center transition shrink-0"
+          :aria-label="t('menuAriaLabel')"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+        </button>
       </div>
     </header>
 
-    <!-- ========================================================================= -->
-    <!-- VIEW 2: WORKSPACE KIỂM TRA HỒ SƠ TÀU (SPLIT-PANE LAYOUT)                 -->
-    <!-- ========================================================================= -->
-    <div x-show="activeTab === 'vessels'" class="flex-1 flex overflow-hidden">
+    <!-- MOBILE / TABLET SLIDE-OVER DRAWER (< 1024px) -->
+    <div
+      x-cloak
+      x-show="mobileMenuOpen"
+      class="fixed inset-0 z-50 lg:hidden flex justify-end"
+    >
+      <div
+        @click="mobileMenuOpen = false"
+        x-transition.opacity.duration.150ms
+        class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
+      ></div>
 
-      <!-- LEFT PANE: VESSEL LIST + BULK SELECT + REAL-TIME SEARCH + SORTING -->
-      <aside class="w-[340px] shrink-0 bg-white border-r border-[#E2E8F0] flex flex-col h-[calc(100vh-48px)]">
+      <aside class="relative z-10 w-[86vw] max-w-[330px] h-full bg-white shadow-2xl border-l border-[#E2E8F0] flex flex-col overflow-hidden">
+        <!-- Drawer Header -->
+        <div class="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2 shrink-0">
+          <div class="flex items-center gap-2 min-w-0">
+            <div class="w-7 h-7 rounded bg-slate-900 text-white flex items-center justify-center font-mono-code text-[11px] font-bold shrink-0">
+              PC
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-slate-900 truncate">PortCall Docs</div>
+              <div class="flex items-center gap-1.5 text-[10px] font-mono-code text-slate-500">
+                <span class="w-1.5 h-1.5 rounded-full" :class="gdriveStatus.enabled ? 'bg-[#10B981]' : 'bg-slate-400'"></span>
+                <span x-text="gdriveStatus.enabled ? 'GDrive Cloud Sync' : 'Local Hybrid'"></span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            @click="mobileMenuOpen = false"
+            class="w-9 h-9 rounded-md enterprise-border bg-white text-slate-500 hover:text-slate-900 flex items-center justify-center text-sm shrink-0"
+          >✕</button>
+        </div>
+
+        <!-- Drawer Body -->
+        <div class="flex-1 overflow-y-auto p-4 space-y-5 text-xs">
+          <!-- Navigation Tabs -->
+          <div class="space-y-1.5">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('drawerNavSection')"></div>
+            <button
+              type="button"
+              @click="switchTab('vessels')"
+              class="w-full h-10 px-3 rounded-lg flex items-center justify-between font-medium transition"
+              :class="activeTab === 'vessels' ? 'bg-slate-900 text-white' : 'bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 enterprise-border'"
+            >
+              <span x-text="t('navVessels')"></span>
+              <span class="font-mono-code text-[11px] opacity-80" x-text="stats.total + ' ' + t('vesselUnit')"></span>
+            </button>
+            <button
+              type="button"
+              x-show="currentUser && currentUser.role === 'ADMIN'"
+              @click="switchTab('users')"
+              class="w-full h-10 px-3 rounded-lg flex items-center justify-between font-medium transition"
+              :class="activeTab === 'users' ? 'bg-slate-900 text-white' : 'bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 enterprise-border'"
+            >
+              <span x-text="t('navUsers')"></span>
+              <span class="font-mono-code text-[10px] opacity-75">ADMIN</span>
+            </button>
+            <button
+              type="button"
+              x-show="canEdit()"
+              @click="switchTab('audit')"
+              class="w-full h-10 px-3 rounded-lg flex items-center justify-between font-medium transition"
+              :class="activeTab === 'audit' ? 'bg-slate-900 text-white' : 'bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 enterprise-border'"
+            >
+              <span x-text="t('navAudit')"></span>
+            </button>
+          </div>
+
+          <!-- Status Filters -->
+          <div class="space-y-1.5">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('drawerFilterSection')"></div>
+            <div class="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                @click="filterColor = 'ALL'; activeTab = 'vessels'; mobileView = 'list'; mobileMenuOpen = false"
+                class="h-9 px-2.5 rounded-lg enterprise-border flex items-center justify-between text-xs font-medium transition"
+                :class="filterColor === 'ALL' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 hover:bg-slate-50'"
+              >
+                <span x-text="t('filterAll')"></span>
+                <span class="font-mono-code text-[11px] opacity-80" x-text="stats.total"></span>
+              </button>
+              <button
+                type="button"
+                @click="filterColor = 'RED'; activeTab = 'vessels'; mobileView = 'list'; mobileMenuOpen = false"
+                class="h-9 px-2.5 rounded-lg enterprise-border flex items-center justify-between text-xs font-medium transition"
+                :class="filterColor === 'RED' ? 'bg-red-600 text-white border-red-600' : 'bg-white text-slate-700 hover:bg-slate-50'"
+              >
+                <span class="flex items-center gap-1.5 truncate">
+                  <span class="w-2 h-2 rounded-full shrink-0" :class="filterColor === 'RED' ? 'bg-white' : 'bg-[#EF4444]'"></span>
+                  <span class="truncate" x-text="t('filterRed')"></span>
+                </span>
+                <span class="font-mono-code text-[11px] opacity-80" x-text="stats.red"></span>
+              </button>
+              <button
+                type="button"
+                @click="filterColor = 'ORANGE'; activeTab = 'vessels'; mobileView = 'list'; mobileMenuOpen = false"
+                class="h-9 px-2.5 rounded-lg enterprise-border flex items-center justify-between text-xs font-medium transition"
+                :class="filterColor === 'ORANGE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-700 hover:bg-slate-50'"
+              >
+                <span class="flex items-center gap-1.5 truncate">
+                  <span class="w-2 h-2 rounded-full shrink-0" :class="filterColor === 'ORANGE' ? 'bg-white' : 'bg-[#F59E0B]'"></span>
+                  <span class="truncate" x-text="t('filterOrange')"></span>
+                </span>
+                <span class="font-mono-code text-[11px] opacity-80" x-text="stats.orange"></span>
+              </button>
+              <button
+                type="button"
+                @click="filterColor = 'GREEN'; activeTab = 'vessels'; mobileView = 'list'; mobileMenuOpen = false"
+                class="h-9 px-2.5 rounded-lg enterprise-border flex items-center justify-between text-xs font-medium transition"
+                :class="filterColor === 'GREEN' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-700 hover:bg-slate-50'"
+              >
+                <span class="flex items-center gap-1.5 truncate">
+                  <span class="w-2 h-2 rounded-full shrink-0" :class="filterColor === 'GREEN' ? 'bg-white' : 'bg-[#10B981]'"></span>
+                  <span class="truncate" x-text="t('filterGreen')"></span>
+                </span>
+                <span class="font-mono-code text-[11px] opacity-80" x-text="stats.green"></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Timezone & Language Settings -->
+          <div class="space-y-2">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('drawerSettingsSection')"></div>
+            <div class="grid grid-cols-2 gap-2">
+              <select
+                id="mobileTimezoneSelect"
+                :value="String(tzOffset)"
+                @change="setTimezone($event.target.value)"
+                class="h-9 px-2 rounded-lg enterprise-border bg-[#F8FAFC] text-xs font-mono-code text-slate-700 focus:outline-none focus:border-slate-900"
+                :title="t('tzTitle')"
+              >
+                <option value="7">GMT+7 (VN)</option>
+                <option value="0">UTC</option>
+                <option value="8">GMT+8 (SGP)</option>
+                <option value="9">GMT+9 (TYO)</option>
+                <option value="5.5">GMT+5:30</option>
+                <option value="-5">GMT-5</option>
+              </select>
+
+              <select
+                id="mobileLangSelect"
+                :value="lang"
+                @change="setLang($event.target.value)"
+                class="h-9 px-2 rounded-lg enterprise-border bg-[#F8FAFC] text-xs font-medium text-slate-700 focus:outline-none focus:border-slate-900"
+              >
+                <option value="vi">🇻🇳 Tiếng Việt</option>
+                <option value="en">🇬🇧 English</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Demo Files & Reset (Collapsible) -->
+          <div x-show="canEdit()" class="space-y-1.5 pt-1 border-t border-[#E2E8F0]">
+            <button
+              type="button"
+              @click="mobileDemoOpen = !mobileDemoOpen"
+              class="w-full h-9 px-3 rounded-lg enterprise-border bg-[#F8FAFC] hover:bg-slate-100 flex items-center justify-between font-semibold text-slate-800"
+            >
+              <span x-text="t('btnDemoMenu')"></span>
+              <span class="font-mono-code text-xs" x-text="mobileDemoOpen ? '▾' : '▸'"></span>
+            </button>
+
+            <div x-cloak x-show="mobileDemoOpen" class="space-y-1 pt-1 pl-1">
+              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span x-text="t('demoScenarioTitle')"></span> (<span x-text="selectedVessel?.vessel_name || '—'"></span>)
+              </div>
+              <button
+                type="button"
+                @click="runDemoScenario('PARTIAL_ORANGE')"
+                class="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+              >
+                <span class="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"></span>
+                <span x-text="t('demoPartial')"></span>
+              </button>
+              <button
+                type="button"
+                @click="runDemoScenario('FULL_GREEN')"
+                class="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+              >
+                <span class="w-2 h-2 rounded-full bg-[#10B981] shrink-0"></span>
+                <span x-text="t('demoFullVessel')"></span>
+              </button>
+              <button
+                type="button"
+                @click="runDemoScenario('SUPPLEMENTARY_TEST')"
+                class="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+              >
+                <span class="w-2 h-2 rounded-full bg-[#0284C7] shrink-0"></span>
+                <span x-text="t('demoOutChecklist')"></span>
+              </button>
+              <button
+                type="button"
+                @click="runDemoScenario('WRONG_VESSEL_PREFIX')"
+                class="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+              >
+                <span class="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"></span>
+                <span x-text="t('demoWrongPrefix')"></span>
+              </button>
+              <button
+                type="button"
+                @click="runDemoScenario('WRONG_VESSEL_TABLE')"
+                class="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+              >
+                <span class="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"></span>
+                <span x-text="t('demoWrongTable')"></span>
+              </button>
+              <button
+                type="button"
+                @click="runDemoScenario('UNVERIFIED_VESSEL_NO_NAME')"
+                class="w-full px-2.5 py-2 rounded-md text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+              >
+                <span class="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"></span>
+                <span x-text="t('demoMissingName')"></span>
+              </button>
+
+              <div class="my-1 border-t border-[#E2E8F0]"></div>
+              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('demoSingleFileTitle')"></div>
+              <div class="max-h-48 overflow-y-auto space-y-0.5">
+                <template x-for="s in sampleFiles" :key="'mob-demo-' + s.filename">
+                  <button
+                    type="button"
+                    @click="simulateUploadFiles([s.filename])"
+                    class="w-full px-2.5 py-1.5 rounded-md text-left hover:bg-slate-50 flex items-center justify-between gap-2"
+                  >
+                    <span class="font-mono-code text-[11px] text-slate-800 truncate" x-text="s.filename"></span>
+                  </button>
+                </template>
+              </div>
+
+              <div class="my-1 border-t border-[#E2E8F0]"></div>
+              <button
+                type="button"
+                @click="resetDemoData()"
+                class="w-full px-2.5 py-2 rounded-md text-left bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                x-text="t('demoReset')"
+              ></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Drawer Footer: Account + Logout -->
+        <div class="p-4 border-t border-[#E2E8F0] bg-[#F8FAFC] space-y-2.5 shrink-0">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs font-bold text-slate-900 truncate" x-text="currentUser?.full_name || currentUser?.username"></div>
+              <div class="text-[11px] font-mono-code text-slate-500 truncate" x-text="currentUser?.username"></div>
+            </div>
+            <span
+              class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold uppercase border shrink-0"
+              :class="currentUser?.role === 'ADMIN' ? 'bg-slate-900 text-white border-slate-900' : 'bg-blue-50 text-blue-700 border-blue-200'"
+              x-text="currentUser?.role"
+            ></span>
+          </div>
+          <button
+            type="button"
+            @click="logout()"
+            class="w-full h-9 rounded-lg enterprise-border bg-white hover:bg-red-50 hover:text-red-600 hover:border-red-200 text-xs font-semibold text-slate-700 transition"
+            x-text="t('signOut')"
+          ></button>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- VIEW 2: WORKSPACE KIỂM TRA HỒ SƠ TÀU (MASTER-DETAIL MOBILE / SPLIT DESKTOP)-->
+    <!-- ========================================================================= -->
+    <div x-show="activeTab === 'vessels'" class="flex-1 flex flex-col lg:flex-row lg:overflow-hidden">
+
+      <!-- LEFT PANE (MASTER): VESSEL LIST + BULK SELECT + REAL-TIME SEARCH + SORTING -->
+      <aside
+        class="w-full lg:w-[340px] shrink-0 bg-white lg:border-r border-[#E2E8F0] flex-col min-h-[calc(100vh-56px)] lg:min-h-0 lg:h-[calc(100vh-48px)]"
+        :class="mobileView === 'list' ? 'flex' : 'hidden lg:flex'"
+      >
         <div class="px-3.5 py-2.5 border-b border-[#E2E8F0] space-y-2">
           <!-- Title Bar with Select All Checkbox -->
           <div class="flex items-center justify-between gap-2">
@@ -632,7 +912,7 @@
           <div class="flex items-center gap-1.5">
             <select
               x-model="sortBy"
-              class="flex-1 h-7 px-2 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] text-slate-700 font-medium focus:outline-none focus:border-slate-900"
+              class="flex-1 h-8 lg:h-7 px-2 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] text-slate-700 font-medium focus:outline-none focus:border-slate-900"
             >
               <option value="ETA" x-text="t('sortEta')"></option>
               <option value="STATUS" x-text="t('sortStatus')"></option>
@@ -641,9 +921,47 @@
             <button
               type="button"
               @click="sortDir = (sortDir === 'asc' ? 'desc' : 'asc')"
-              class="h-7 px-2 rounded-md enterprise-border bg-[#F8FAFC] hover:bg-slate-100 text-[11px] font-mono-code font-semibold text-slate-700 transition flex items-center gap-1 whitespace-nowrap"
+              class="h-8 lg:h-7 px-2.5 lg:px-2 rounded-md enterprise-border bg-[#F8FAFC] hover:bg-slate-100 text-[11px] font-mono-code font-semibold text-slate-700 transition flex items-center gap-1 whitespace-nowrap"
             >
               <span x-text="sortDir === 'asc' ? t('sortAsc') : t('sortDesc')"></span>
+            </button>
+          </div>
+
+          <!-- Compact Status Filter Pills (Mobile / Tablet / Small Laptops < xl) -->
+          <div class="grid grid-cols-4 gap-1 xl:hidden text-[10px]">
+            <button
+              type="button"
+              @click="filterColor = 'ALL'"
+              class="h-7 px-1 rounded-md enterprise-border font-medium transition truncate"
+              :class="filterColor === 'ALL' ? 'bg-slate-900 text-white border-slate-900' : 'bg-[#F8FAFC] text-slate-600'"
+              x-text="t('filterAll') + ' (' + stats.total + ')'"
+            ></button>
+            <button
+              type="button"
+              @click="filterColor = 'RED'"
+              class="h-7 px-1 rounded-md enterprise-border font-medium transition truncate flex items-center justify-center gap-1"
+              :class="filterColor === 'RED' ? 'bg-red-600 text-white border-red-600' : 'bg-[#F8FAFC] text-slate-600'"
+            >
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="filterColor === 'RED' ? 'bg-white' : 'bg-[#EF4444]'"></span>
+              <span class="font-mono-code" x-text="stats.red"></span>
+            </button>
+            <button
+              type="button"
+              @click="filterColor = 'ORANGE'"
+              class="h-7 px-1 rounded-md enterprise-border font-medium transition truncate flex items-center justify-center gap-1"
+              :class="filterColor === 'ORANGE' ? 'bg-amber-500 text-white border-amber-500' : 'bg-[#F8FAFC] text-slate-600'"
+            >
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="filterColor === 'ORANGE' ? 'bg-white' : 'bg-[#F59E0B]'"></span>
+              <span class="font-mono-code" x-text="stats.orange"></span>
+            </button>
+            <button
+              type="button"
+              @click="filterColor = 'GREEN'"
+              class="h-7 px-1 rounded-md enterprise-border font-medium transition truncate flex items-center justify-center gap-1"
+              :class="filterColor === 'GREEN' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-[#F8FAFC] text-slate-600'"
+            >
+              <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="filterColor === 'GREEN' ? 'bg-white' : 'bg-[#10B981]'"></span>
+              <span class="font-mono-code" x-text="stats.green"></span>
             </button>
           </div>
         </div>
@@ -655,7 +973,7 @@
               @dragover.prevent="if (canEdit()) dragOverVesselId = vessel.id"
               @dragleave.prevent="if (dragOverVesselId === vessel.id) dragOverVesselId = null"
               @drop.prevent="if (canEdit()) handleDropOnVesselCard($event, vessel.id)"
-              class="px-3.5 py-2.5 cursor-pointer transition-colors"
+              class="px-3.5 py-3 lg:py-2.5 cursor-pointer transition-colors"
               :class="[
                 selectedVesselId === vessel.id ? 'bg-slate-100/90' : 'hover:bg-slate-50/80',
                 dragOverVesselId === vessel.id ? 'dropzone-hover' : ''
@@ -669,7 +987,7 @@
                     :value="vessel.id"
                     :checked="selectedVesselIds.includes(vessel.id)"
                     @click.stop="toggleVesselSelection(vessel.id)"
-                    class="vessel-checkbox w-3.5 h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
+                    class="vessel-checkbox w-4 h-4 lg:w-3.5 lg:h-3.5 rounded accent-slate-900 cursor-pointer shrink-0"
                   />
                   <span
                     class="w-2 h-2 rounded-full shrink-0"
@@ -738,14 +1056,43 @@
         </div>
       </aside>
 
-      <!-- RIGHT PANE: VESSEL DETAIL & DATA TABLE -->
-      <main class="flex-1 overflow-y-auto h-[calc(100vh-48px)] p-5">
+      <!-- RIGHT PANE (DETAIL): VESSEL DETAIL & DATA TABLE / MOBILE CARDS -->
+      <main
+        class="w-full lg:flex-1 lg:overflow-y-auto lg:h-[calc(100vh-48px)] p-3 sm:p-4 lg:p-5"
+        :class="mobileView === 'detail' ? 'block' : 'hidden lg:block'"
+      >
+        <!-- Sticky Mobile/Tablet Back Bar (< 1024px) -->
+        <div class="lg:hidden sticky top-14 z-20 -mx-3 sm:-mx-4 -mt-3 sm:-mt-4 mb-3 px-3 sm:px-4 py-2 bg-white/95 backdrop-blur border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+          <button
+            id="mobileBackBtn"
+            type="button"
+            @click="mobileView = 'list'; window.scrollTo(0, 0)"
+            class="h-8 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 shrink-0"
+          >
+            <span>←</span>
+            <span x-text="t('backToVesselList')"></span>
+          </button>
+          <div x-show="selectedVessel" class="flex items-center gap-1.5 min-w-0">
+            <span
+              class="w-2 h-2 rounded-full shrink-0"
+              :class="{
+                'bg-[#10B981]': selectedVessel?.status_color === 'GREEN',
+                'bg-[#F59E0B]': selectedVessel?.status_color === 'ORANGE',
+                'bg-[#EF4444]': selectedVessel?.status_color === 'RED'
+              }"
+            ></span>
+            <span class="text-xs font-bold text-slate-900 truncate" x-text="selectedVessel?.vessel_name"></span>
+          </div>
+        </div>
+
+        <div x-show="!selectedVessel" class="bg-white rounded-xl enterprise-border p-8 text-center text-xs text-slate-500" x-text="t('noVesselSelectedHint')"></div>
+
         <div x-show="selectedVessel" class="max-w-6xl mx-auto space-y-3">
 
           <!-- VESSEL EXTENDED HEADER CARD (MỤC 1, MỤC 3) -->
-          <div class="bg-white rounded-xl enterprise-border px-5 py-3.5 space-y-3">
+          <div class="bg-white rounded-xl enterprise-border px-3.5 sm:px-5 py-3.5 space-y-3">
             <!-- Top Header Row: Title, Badges, Status & Actions -->
-            <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
               <div class="flex items-center gap-2 flex-wrap">
                 <h2 class="text-base font-bold text-slate-900 tracking-tight" x-text="selectedVessel?.vessel_name"></h2>
                 <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] text-slate-700 font-medium" x-text="vesselTypeLabel(selectedVessel)"></span>
@@ -800,13 +1147,13 @@
               </div>
 
               <!-- Header Action Buttons -->
-              <div class="flex flex-wrap items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-2 lg:gap-1.5 w-full lg:w-auto">
                 <!-- Quick ETA Alarm Bell Button (Mục 1) -->
                 <button
                   type="button"
                   x-show="canEdit()"
                   @click="openQuickAlarmModal()"
-                  class="h-7 px-2.5 rounded-md enterprise-border text-xs font-medium transition flex items-center gap-1"
+                  class="h-8 lg:h-7 px-2.5 rounded-md enterprise-border text-xs font-medium transition flex items-center gap-1"
                   :class="selectedVessel?.alert_enabled ? 'bg-amber-50/70 border-amber-200 text-amber-800 hover:bg-amber-100/70' : 'bg-white text-slate-500 hover:bg-slate-50'"
                   :title="t('quickAlarmTitle')"
                 >
@@ -821,7 +1168,7 @@
                   type="button"
                   @click="syncVesselFromDrive(selectedVessel.id, false)"
                   :disabled="isLoading || isSyncingDrive"
-                  class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-700 font-medium transition flex items-center gap-1.5"
+                  class="h-8 lg:h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-700 font-medium transition flex items-center gap-1.5"
                 >
                   <span :class="isSyncingDrive ? 'animate-spin inline-block' : ''">↻</span>
                   <span x-text="t('btnSyncDrive')"></span>
@@ -832,7 +1179,7 @@
                   :href="selectedVessel?.gdrive_folder_url || '#'"
                   target="_blank"
                   rel="noopener"
-                  class="h-7 px-2.5 rounded-md enterprise-border bg-emerald-50/70 hover:bg-emerald-50 border-emerald-200 text-xs text-emerald-800 font-medium transition flex items-center gap-1.5"
+                  class="h-8 lg:h-7 px-2.5 rounded-md enterprise-border bg-emerald-50/70 hover:bg-emerald-50 border-emerald-200 text-xs text-emerald-800 font-medium transition flex items-center gap-1.5"
                 >
                   <span class="w-1.5 h-1.5 rounded-full bg-[#10B981]"></span>
                   <span x-text="t('btnDriveFolder')"></span>
@@ -843,7 +1190,7 @@
                   <button
                     type="button"
                     @click="showExportMenu = !showExportMenu"
-                    class="h-7 px-2.5 rounded-md enterprise-border bg-slate-900 hover:bg-slate-800 text-xs text-white font-medium transition flex items-center gap-1.5"
+                    class="h-8 lg:h-7 px-2.5 rounded-md enterprise-border bg-slate-900 hover:bg-slate-800 text-xs text-white font-medium transition flex items-center gap-1.5"
                   >
                     <span x-text="t('btnExportReport')"></span>
                   </button>
@@ -852,7 +1199,7 @@
                     x-cloak
                     x-show="showExportMenu"
                     x-transition.opacity.duration.100ms
-                    class="absolute right-0 mt-1.5 w-48 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs"
+                    class="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-48 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs"
                   >
                     <a
                       :href="exportVesselUrl(selectedVessel?.id, 'pdf')"
@@ -886,7 +1233,7 @@
                   x-show="canEdit() && (selectedVessel?.files?.length || 0) > 0"
                   @click="clearVesselFiles(selectedVessel.id)"
                   :disabled="isLoading"
-                  class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-600 font-medium transition"
+                  class="h-8 lg:h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-600 font-medium transition"
                   x-text="t('btnClearFiles')"
                 ></button>
 
@@ -895,7 +1242,7 @@
                   x-show="canEdit()"
                   @click="deleteVessel(selectedVessel.id)"
                   :disabled="isLoading"
-                  class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-red-50 hover:text-red-600 hover:border-red-200 text-xs text-slate-500 font-medium transition"
+                  class="h-8 lg:h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-red-50 hover:text-red-600 hover:border-red-200 text-xs text-slate-500 font-medium transition"
                   x-text="t('btnDeleteVessel')"
                 ></button>
               </div>
@@ -937,16 +1284,16 @@
             </div>
           </div>
 
-          <!-- COMPACT DROPZONE (FIXED 48px HEIGHT, DIRECTLY ABOVE TABLE HEADER) -->
+          <!-- COMPACT DROPZONE (MIN 48px HEIGHT, WRAPS CLEANLY ON MOBILE) -->
           <div
             x-show="canEdit()"
-            class="h-12 px-3.5 bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 flex items-center justify-between gap-3 transition overflow-hidden"
+            class="min-h-[48px] h-auto lg:h-12 px-3 sm:px-3.5 py-2 lg:py-0 bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 flex flex-wrap items-center justify-between gap-2 sm:gap-3 transition"
             :class="isDraggingOverMain ? 'dropzone-hover' : ''"
             @dragover.prevent="isDraggingOverMain = true"
             @dragleave.prevent="isDraggingOverMain = false"
             @drop.prevent="handleMainDrop($event)"
           >
-            <div @click="$refs.fileInput.click()" class="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+            <div @click="$refs.fileInput.click()" class="flex items-center gap-2 cursor-pointer flex-1 min-w-[200px]">
               <input
                 type="file"
                 x-ref="fileInput"
@@ -958,15 +1305,15 @@
               <svg class="w-4 h-4 text-slate-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
               </svg>
-              <span class="text-xs font-medium text-slate-600 truncate">
+              <span class="text-xs font-medium text-slate-600 leading-snug">
                 <span x-text="t('dropzoneText')">Kéo thả chứng từ</span>
                 (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>)
                 <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')">hoặc Chọn file tải lên</span>
               </span>
             </div>
 
-            <div class="flex items-center gap-1.5 text-[11px] text-slate-600 shrink-0 whitespace-nowrap" @click.stop>
-              <span class="text-slate-400 hidden sm:inline" x-text="t('dupModeLabel')"></span>
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 w-full sm:w-auto justify-end whitespace-nowrap" @click.stop>
+              <span class="text-slate-400" x-text="t('dupModeLabel')"></span>
               <button
                 type="button"
                 @click="replaceOnUpload = false"
@@ -984,8 +1331,8 @@
             </div>
           </div>
 
-          <!-- CHECKLIST DATA TABLE (ALL FILES & WARNINGS RENDER STRICTLY BELOW THIS HEADER) -->
-          <div class="bg-white rounded-xl enterprise-border overflow-hidden">
+          <!-- CHECKLIST DATA TABLE — DESKTOP / TABLET (>= 768px) -->
+          <div class="hidden md:block bg-white rounded-xl enterprise-border overflow-hidden">
             <table class="w-full text-left border-collapse table-fixed">
               <thead>
                 <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
@@ -1397,6 +1744,370 @@
             </table>
           </div>
 
+          <!-- CHECKLIST CARD VIEW — MOBILE (< 768px) -->
+          <div class="md:hidden bg-white rounded-xl enterprise-border overflow-hidden">
+            <!-- Card List Top Strip -->
+            <div class="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-500" x-text="t('checklistSectionLabel')"></span>
+              <label
+                x-show="canEdit() && getAllVesselFileIds().length > 0"
+                class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none"
+              >
+                <input
+                  type="checkbox"
+                  :checked="isAllFilesSelected()"
+                  @change="toggleSelectAllFiles()"
+                  class="w-4 h-4 rounded accent-slate-900 cursor-pointer"
+                />
+                <span><span x-text="t('selectAll')"></span> (<span class="font-mono-code" x-text="getAllVesselFileIds().length"></span>)</span>
+              </label>
+            </div>
+
+            <!-- Mobile Batch File Action Toolbar -->
+            <div x-cloak x-show="canEdit() && selectedFileIds.length > 0" class="bg-slate-900 text-white p-3 space-y-2 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium">
+                  <span x-text="t('selectedCountPrefix')"></span>
+                  <strong class="font-mono-code text-emerald-400" x-text="selectedFileIds.length"></strong>
+                  <span x-text="t('fileUnit')"></span>
+                </span>
+                <button
+                  type="button"
+                  @click="selectedFileIds = []"
+                  class="h-7 px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
+                  x-text="t('deselectAll')"
+                ></button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  @click="batchConfirmSelectedFiles('STANDARD')"
+                  :disabled="isLoading"
+                  class="h-8 px-2.5 rounded bg-[#10B981] hover:bg-emerald-600 text-white font-semibold transition"
+                  x-text="t('batchConfirmFiles')"
+                ></button>
+                <button
+                  type="button"
+                  @click="batchConfirmSelectedFiles('SUPPLEMENTARY')"
+                  :disabled="isLoading"
+                  class="h-8 px-2.5 rounded bg-[#0284C7] hover:bg-sky-700 text-white font-semibold transition"
+                  x-text="t('batchSaveSupplementary')"
+                ></button>
+                <button
+                  type="button"
+                  @click="batchDeleteSelectedFiles()"
+                  :disabled="isLoading"
+                  class="h-8 px-2.5 rounded bg-[#EF4444] hover:bg-red-600 text-white font-semibold transition"
+                  x-text="t('batchDeleteFiles')"
+                ></button>
+              </div>
+            </div>
+
+            <!-- Standard Checklist Cards -->
+            <template x-for="item in (selectedVessel?.checklist || [])" :key="'mob-item-' + item.id">
+              <div class="flex flex-col gap-2 p-3 border-b border-[#E2E8F0] text-xs">
+                <!-- Row 1: Dot + Doc Code | Verification State (+ Manual Confirm if ORANGE & has files) -->
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0 pt-0.5">
+                    <span
+                      class="w-2.5 h-2.5 rounded-full shrink-0"
+                      :class="{
+                        'bg-[#10B981]': item.match_state === 'GREEN',
+                        'bg-[#F59E0B]': item.match_state === 'ORANGE',
+                        'bg-[#EF4444]': item.match_state === 'RED'
+                      }"
+                    ></span>
+                    <span class="font-mono-code text-xs font-bold text-slate-900 break-all" x-text="item.doc_type"></span>
+                  </div>
+
+                  <div class="flex flex-col items-end gap-1 shrink-0">
+                    <span
+                      class="font-mono-code text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                      :class="{
+                        'text-[#10B981]': item.match_state === 'GREEN',
+                        'text-[#F59E0B]': item.match_state === 'ORANGE',
+                        'text-[#EF4444]': item.match_state === 'RED'
+                      }"
+                      x-text="itemMatchLabel(item)"
+                    ></span>
+                    <template x-if="canEdit() && item.match_state === 'ORANGE' && ((item.pending_files && item.pending_files.length > 0) || (item.files && item.files.length > 0))">
+                      <button
+                        type="button"
+                        @click="verifyChecklistItem(item.doc_type, true)"
+                        class="h-7 px-2.5 rounded bg-amber-50 hover:bg-[#10B981] text-amber-800 hover:text-white border border-amber-300 hover:border-emerald-600 text-[11px] font-semibold transition whitespace-nowrap"
+                        x-text="t('btnVerifyPass')"
+                      ></button>
+                    </template>
+                  </div>
+                </div>
+
+                <!-- Row 2: Document Title + Short Purpose -->
+                <div class="leading-snug">
+                  <div class="font-semibold text-slate-800" x-text="itemDocName(item)"></div>
+                  <div x-show="itemDocPurpose(item)" class="text-[11px] text-slate-500 mt-0.5" x-text="itemDocPurpose(item)"></div>
+                </div>
+
+                <!-- Row 3: Files & Warnings -->
+                <div class="space-y-1.5">
+                  <div
+                    x-show="(!item.files || item.files.length === 0) && (!item.pending_files || item.pending_files.length === 0)"
+                    class="text-[11px] text-slate-400 font-mono-code"
+                    x-text="t('noFilesAttached')"
+                  ></div>
+
+                  <!-- Valid files -->
+                  <template x-for="f in (item.files || [])" :key="'mob-f-' + f.id">
+                    <div class="p-2 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+                      <div class="flex items-start gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          x-show="canEdit()"
+                          :value="f.id"
+                          :checked="selectedFileIds.includes(f.id)"
+                          @change="toggleFileSelection(f.id)"
+                          class="w-4 h-4 mt-0.5 rounded accent-slate-900 cursor-pointer shrink-0"
+                        />
+                        <div class="min-w-0 flex-1">
+                          <a
+                            :href="f.download_url"
+                            target="_blank"
+                            class="font-mono-code text-[11px] font-semibold text-slate-900 hover:text-blue-600 hover:underline break-all block"
+                            x-text="f.stored_filename"
+                          ></a>
+                          <div
+                            class="text-[10px] text-slate-500 font-mono-code break-all mt-0.5"
+                            x-text="f.original_filename + ' · ' + formatTimeOnly(f.uploaded_at)"
+                          ></div>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          x-show="canEdit() && f.stored_filename && f.stored_filename.includes('_(')"
+                          @click="replaceExistingFile(f.id)"
+                          class="w-8 h-8 rounded-md bg-white enterprise-border inline-flex items-center justify-center text-blue-600 hover:bg-blue-50 text-xs transition"
+                          :title="t('btnReplaceOld')"
+                        >⇄</button>
+                        <a
+                          x-show="f.gdrive_view_url"
+                          :href="f.gdrive_view_url"
+                          target="_blank"
+                          rel="noopener"
+                          class="w-8 h-8 rounded-md bg-white enterprise-border inline-flex items-center justify-center text-emerald-700 hover:bg-emerald-50 font-mono-code text-xs font-bold transition"
+                          :title="t('openDriveTip')"
+                        >↗</a>
+                        <button
+                          type="button"
+                          x-show="canEdit()"
+                          @click="deleteFile(f.id)"
+                          class="w-8 h-8 rounded-md bg-white enterprise-border inline-flex items-center justify-center text-slate-500 hover:text-red-600 hover:bg-red-50 text-xs transition"
+                          :title="t('removeFileTip')"
+                        >✕</button>
+                      </div>
+                    </div>
+                  </template>
+
+                  <!-- Pending warning files -->
+                  <template x-for="pf in (item.pending_files || [])" :key="'mob-pf-' + pf.id">
+                    <div class="p-2 rounded-lg border border-amber-300 bg-amber-50 flex items-center justify-between gap-2">
+                      <div class="flex items-start gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          x-show="canEdit()"
+                          :value="pf.id"
+                          :checked="selectedFileIds.includes(pf.id)"
+                          @change="toggleFileSelection(pf.id)"
+                          class="w-4 h-4 mt-0.5 rounded accent-amber-600 cursor-pointer shrink-0"
+                        />
+                        <div class="min-w-0 flex-1">
+                          <a
+                            :href="pf.download_url"
+                            target="_blank"
+                            class="font-mono-code text-[11px] font-semibold text-amber-950 hover:underline break-all block"
+                            :title="pf.error_message"
+                            x-text="'⚠ ' + pf.original_filename"
+                          ></a>
+                          <div
+                            class="text-[10px] text-amber-800 break-words mt-0.5"
+                            x-text="pendingFileTag(pf)"
+                          ></div>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          x-show="canEdit()"
+                          @click="confirmStagedFile(pf.id, item.doc_type)"
+                          class="w-8 h-8 rounded-md bg-white border border-emerald-300 inline-flex items-center justify-center text-emerald-700 hover:bg-emerald-100 text-xs font-bold transition"
+                          :title="t('btnVerifyPass')"
+                        >✓</button>
+                        <button
+                          type="button"
+                          x-show="canEdit()"
+                          @click="deleteFile(pf.id)"
+                          class="w-8 h-8 rounded-md bg-white border border-red-200 inline-flex items-center justify-center text-red-500 hover:bg-red-100 text-xs transition"
+                          :title="t('removeFileTip')"
+                        >✕</button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </template>
+
+            <!-- Mobile Card: CHỜ PHÂN LOẠI (OUT-OF-CHECKLIST STAGED FILES) -->
+            <div
+              x-cloak
+              x-show="selectedVessel?.unclassified_files && selectedVessel.unclassified_files.length > 0"
+              class="flex flex-col gap-2 p-3 border-b border-[#E2E8F0] bg-amber-50/45 text-xs"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0 bg-[#F59E0B]"></span>
+                  <span class="font-mono-code text-xs font-bold text-amber-800" x-text="t('pendingClassifyCode')"></span>
+                </div>
+                <span class="font-mono-code text-xs font-semibold text-[#F59E0B] whitespace-nowrap" x-text="t('matchOrange')"></span>
+              </div>
+
+              <div class="leading-snug">
+                <div class="font-semibold text-amber-900" x-text="t('pendingClassifyName')"></div>
+                <div class="text-[11px] text-amber-700" x-text="t('pendingClassifyHint')"></div>
+              </div>
+
+              <div class="space-y-2">
+                <template x-for="uFile in (selectedVessel?.unclassified_files || [])" :key="'mob-u-' + uFile.id">
+                  <div class="p-2.5 rounded-lg border border-amber-300 bg-amber-50/90 space-y-2">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="flex items-start gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          x-show="canEdit()"
+                          :value="uFile.id"
+                          :checked="selectedFileIds.includes(uFile.id)"
+                          @change="toggleFileSelection(uFile.id)"
+                          class="w-4 h-4 mt-0.5 rounded accent-amber-600 cursor-pointer shrink-0"
+                        />
+                        <div class="min-w-0 flex-1">
+                          <a
+                            :href="uFile.download_url"
+                            target="_blank"
+                            class="font-mono-code text-[11px] font-semibold text-amber-950 hover:underline break-all block"
+                            :title="formatUnclassifiedWarning(uFile)"
+                            x-text="'⚠ ' + uFile.original_filename"
+                          ></a>
+                          <div class="text-[10px] text-amber-800 font-mono-code mt-0.5" x-text="formatTimeOnly(uFile.uploaded_at)"></div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        x-show="canEdit()"
+                        @click="deleteFile(uFile.id)"
+                        class="w-8 h-8 rounded-md bg-white border border-red-200 inline-flex items-center justify-center text-red-500 hover:bg-red-100 text-xs shrink-0 transition"
+                        :title="t('removeFileTip')"
+                      >✕</button>
+                    </div>
+
+                    <div class="space-y-1.5" x-show="canEdit()">
+                      <select
+                        x-model="stagedDocTypes[uFile.id]"
+                        x-init="if (!stagedDocTypes[uFile.id]) stagedDocTypes[uFile.id] = getAssignableCodes()[0] || 'LOA'"
+                        class="w-full h-9 px-2 rounded-md bg-white border border-amber-300 text-xs font-mono-code text-slate-800 focus:outline-none"
+                      >
+                        <template x-for="code in getAssignableCodes()" :key="'mob-opt-' + code">
+                          <option :value="code" x-text="code + ' · ' + docTypeShortLabel(code)"></option>
+                        </template>
+                      </select>
+                      <div class="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          @click="confirmStagedFile(uFile.id, stagedDocTypes[uFile.id] || getAssignableCodes()[0] || 'LOA')"
+                          class="h-8 px-2 rounded-md bg-[#10B981] hover:bg-emerald-600 text-white text-xs font-semibold transition"
+                          x-text="t('btnAssignShort')"
+                        ></button>
+                        <button
+                          type="button"
+                          @click="confirmStagedFile(uFile.id, 'SUPPLEMENTARY')"
+                          class="h-8 px-2 rounded-md bg-[#0284C7] hover:bg-sky-700 text-white text-xs font-semibold transition"
+                          x-text="t('btnSuppShort')"
+                        ></button>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+
+            <!-- Mobile Card: HỒ SƠ BỔ SUNG / SUPPLEMENTARY DOCS (#0284C7) -->
+            <div class="flex flex-col gap-2 p-3 bg-sky-50/45 border-t-2 border-sky-200 text-xs">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span
+                    class="w-2.5 h-2.5 rounded-full shrink-0 bg-[#0284C7]"
+                    :class="(selectedVessel?.supplementary_files?.length || 0) > 0 ? 'opacity-100' : 'opacity-45'"
+                  ></span>
+                  <span class="font-mono-code text-xs font-bold text-[#0284C7]" x-text="t('suppCode')"></span>
+                </div>
+                <span
+                  class="font-mono-code text-xs font-semibold text-[#0284C7] whitespace-nowrap"
+                  x-text="(selectedVessel?.supplementary_files?.length || 0) > 0 ? t('suppSaved') : t('suppOptional')"
+                ></span>
+              </div>
+
+              <div class="leading-snug text-[#0284C7]">
+                <div class="font-semibold" x-text="t('supplementaryDocs')"></div>
+                <div class="text-[10px] font-mono-code opacity-80">Drive/Hồ sơ bổ sung/</div>
+              </div>
+
+              <div x-show="!selectedVessel?.supplementary_files || selectedVessel.supplementary_files.length === 0" class="text-[11px] text-[#0284C7]/60 font-mono-code" x-text="t('noFilesAttached')"></div>
+
+              <div x-show="selectedVessel?.supplementary_files && selectedVessel.supplementary_files.length > 0" class="space-y-1.5">
+                <template x-for="sf in selectedVessel.supplementary_files" :key="'mob-sf-' + sf.id">
+                  <div class="p-2 rounded-lg border border-sky-200 bg-white flex items-center justify-between gap-2">
+                    <div class="flex items-start gap-2 min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        x-show="canEdit()"
+                        :value="sf.id"
+                        :checked="selectedFileIds.includes(sf.id)"
+                        @change="toggleFileSelection(sf.id)"
+                        class="w-4 h-4 mt-0.5 rounded accent-[#0284C7] cursor-pointer shrink-0"
+                      />
+                      <div class="min-w-0 flex-1">
+                        <a
+                          :href="sf.download_url"
+                          target="_blank"
+                          class="font-mono-code text-[11px] font-semibold text-[#0284C7] hover:underline break-all block"
+                          x-text="sf.stored_filename"
+                        ></a>
+                        <div
+                          class="text-[10px] text-slate-400 font-mono-code mt-0.5"
+                          x-text="(sf.uploaded_by || 'sgcl') + ' · ' + formatTimeOnly(sf.uploaded_at)"
+                        ></div>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <a
+                        x-show="sf.gdrive_view_url"
+                        :href="sf.gdrive_view_url"
+                        target="_blank"
+                        rel="noopener"
+                        class="w-8 h-8 rounded-md bg-sky-50 border border-sky-200 inline-flex items-center justify-center text-[#0284C7] hover:bg-sky-100 font-mono-code text-xs font-bold transition"
+                        :title="t('openDriveTip')"
+                      >↗</a>
+                      <button
+                        type="button"
+                        x-show="canEdit()"
+                        @click="deleteFile(sf.id)"
+                        class="w-8 h-8 rounded-md bg-white enterprise-border inline-flex items-center justify-center text-slate-500 hover:text-red-600 hover:bg-red-50 text-xs transition"
+                        :title="t('removeFileTip')"
+                      >✕</button>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+
         </div>
       </main>
     </div>
@@ -1404,9 +2115,9 @@
     <!-- ========================================================================= -->
     <!-- VIEW 3A: QUẢN LÝ USER & GOOGLE DRIVE CLOUD (ADMIN ONLY)                   -->
     <!-- ========================================================================= -->
-    <div x-show="activeTab === 'users' && currentUser?.role === 'ADMIN'" class="flex-1 p-6 overflow-y-auto">
-      <div class="max-w-5xl mx-auto space-y-5">
-        <div class="flex items-center justify-between">
+    <div x-show="activeTab === 'users' && currentUser?.role === 'ADMIN'" class="flex-1 p-3 sm:p-6 overflow-y-auto">
+      <div class="max-w-5xl mx-auto space-y-4 sm:space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-bold text-slate-900" x-text="t('usersTitle')"></h2>
             <p class="text-xs text-slate-500" x-text="t('usersSubtitle')"></p>
@@ -1414,13 +2125,13 @@
           <button
             type="button"
             @click="showCreateUserModal = true"
-            class="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
+            class="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition shrink-0"
             x-text="t('btnCreateUser')"
           ></button>
         </div>
 
-        <div class="bg-white rounded-xl enterprise-border overflow-hidden">
-          <table class="w-full text-left border-collapse">
+        <div class="bg-white rounded-xl enterprise-border overflow-x-auto">
+          <table class="w-full min-w-[640px] text-left border-collapse">
             <thead>
               <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th class="py-2.5 px-4" x-text="t('username')"></th>
@@ -1487,7 +2198,7 @@
               </p>
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <a
                 x-show="gdriveStatus.root_folder_url"
                 :href="gdriveStatus.root_folder_url"
@@ -1547,9 +2258,9 @@
     <!-- ========================================================================= -->
     <!-- VIEW 3B: AUDIT LOGS (ADMIN + SGCL - TIMEZONE CONVERTED)                   -->
     <!-- ========================================================================= -->
-    <div x-show="activeTab === 'audit' && canEdit()" class="flex-1 p-6 overflow-y-auto">
+    <div x-show="activeTab === 'audit' && canEdit()" class="flex-1 p-3 sm:p-6 overflow-y-auto">
       <div class="max-w-5xl mx-auto space-y-4">
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-bold text-slate-900" x-text="t('auditTitle')"></h2>
             <p class="text-xs text-slate-500" x-text="t('auditSubtitle')"></p>
@@ -1557,13 +2268,13 @@
           <button
             type="button"
             @click="loadAuditLogs()"
-            class="h-8 px-3 rounded-lg bg-white enterprise-border hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
+            class="h-8 px-3 rounded-lg bg-white enterprise-border hover:bg-slate-50 text-xs font-medium text-slate-700 transition shrink-0"
             x-text="t('refresh')"
           ></button>
         </div>
 
-        <div class="bg-white rounded-xl enterprise-border overflow-hidden">
-          <table class="w-full text-left border-collapse">
+        <div class="bg-white rounded-xl enterprise-border overflow-x-auto">
+          <table class="w-full min-w-[680px] text-left border-collapse">
             <thead>
               <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th class="py-2.5 px-4 w-48"><span x-text="t('timeHeader')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)</th>
@@ -1612,18 +2323,18 @@
   <div
     x-cloak
     x-show="showBatchModal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-2.5 sm:p-4"
   >
     <div
       @click.away="showBatchModal = false"
-      class="bg-white rounded-xl enterprise-border shadow-xl max-w-4xl w-full overflow-hidden"
+      class="bg-white rounded-xl enterprise-border shadow-xl max-w-[95vw] sm:max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden"
     >
-      <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
         <h3 class="text-sm font-bold text-slate-900" x-text="t('modalCreateTitle')"></h3>
-        <button type="button" @click="showBatchModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
+        <button type="button" @click="showBatchModal = false" class="text-slate-400 hover:text-slate-700 text-xs w-7 h-7 flex items-center justify-center">✕</button>
       </div>
 
-      <div class="p-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
+      <div class="p-4 sm:p-5 space-y-3.5 overflow-y-auto flex-1">
         <div class="flex items-center justify-between flex-wrap gap-2">
           <span class="text-xs text-slate-500">
             <span x-text="t('modalCreateHint')"></span>
@@ -1724,7 +2435,7 @@
 
               <div class="sm:col-span-4">
                 <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('alarmBeforeHoursLabel')"></label>
-                <div class="flex items-center gap-1">
+                <div class="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     @click="row.alert_enabled = !row.alert_enabled"
@@ -1806,18 +2517,18 @@
   <div
     x-cloak
     x-show="showEditVesselModal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-2.5 sm:p-4"
   >
     <div
       @click.away="showEditVesselModal = false"
-      class="bg-white rounded-xl enterprise-border shadow-xl max-w-xl w-full overflow-hidden"
+      class="bg-white rounded-xl enterprise-border shadow-xl max-w-[95vw] sm:max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden"
     >
-      <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
         <h3 class="text-sm font-bold text-slate-900" x-text="t('modalEditTitle')"></h3>
-        <button type="button" @click="showEditVesselModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
+        <button type="button" @click="showEditVesselModal = false" class="text-slate-400 hover:text-slate-700 text-xs w-7 h-7 flex items-center justify-center">✕</button>
       </div>
 
-      <form @submit.prevent="submitEditVessel()" class="p-5 space-y-3 text-xs max-h-[80vh] overflow-y-auto">
+      <form @submit.prevent="submitEditVessel()" class="p-4 sm:p-5 space-y-3 text-xs overflow-y-auto flex-1">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label class="block font-medium text-slate-700 mb-1" x-text="t('vesselNameLabel')"></label>
@@ -1966,18 +2677,18 @@
   <div
     x-cloak
     x-show="showQuickAlarmModal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-2.5 sm:p-4"
   >
     <div
       @click.away="showQuickAlarmModal = false"
-      class="bg-white rounded-xl enterprise-border shadow-xl max-w-sm w-full overflow-hidden"
+      class="bg-white rounded-xl enterprise-border shadow-xl max-w-[95vw] sm:max-w-sm w-full max-h-[90vh] flex flex-col overflow-hidden"
     >
-      <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-        <h3 class="text-sm font-bold text-slate-900" x-text="t('quickAlarmTitle') + ' · ' + (selectedVessel?.vessel_name || '')"></h3>
-        <button type="button" @click="showQuickAlarmModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
+      <div class="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0 gap-2">
+        <h3 class="text-sm font-bold text-slate-900 truncate" x-text="t('quickAlarmTitle') + ' · ' + (selectedVessel?.vessel_name || '')"></h3>
+        <button type="button" @click="showQuickAlarmModal = false" class="text-slate-400 hover:text-slate-700 text-xs w-7 h-7 flex items-center justify-center shrink-0">✕</button>
       </div>
 
-      <form @submit.prevent="submitQuickAlarm()" class="p-5 space-y-3.5 text-xs">
+      <form @submit.prevent="submitQuickAlarm()" class="p-4 sm:p-5 space-y-3.5 text-xs overflow-y-auto flex-1">
         <div class="flex items-center justify-between bg-[#F8FAFC] px-3 py-2.5 rounded-lg enterprise-border">
           <span class="font-medium text-slate-700" x-text="t('alarmEnableToggleLabel')"></span>
           <button
@@ -1991,7 +2702,7 @@
 
         <div>
           <label class="block font-medium text-slate-700 mb-1.5" x-text="t('alarmBeforeHoursLabel')"></label>
-          <div class="flex items-center gap-1.5 mb-2">
+          <div class="flex flex-wrap items-center gap-1.5 mb-2">
             <button type="button" @click="quickAlarmForm.alert_before_hours = 6; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 6 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">6h</button>
             <button type="button" @click="quickAlarmForm.alert_before_hours = 12; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 12 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">12h</button>
             <button type="button" @click="quickAlarmForm.alert_before_hours = 24; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 24 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">24h</button>
@@ -2033,18 +2744,18 @@
   <div
     x-cloak
     x-show="showCreateUserModal"
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-2.5 sm:p-4"
   >
     <div
       @click.away="showCreateUserModal = false"
-      class="bg-white rounded-xl enterprise-border shadow-xl max-w-md w-full overflow-hidden"
+      class="bg-white rounded-xl enterprise-border shadow-xl max-w-[95vw] sm:max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden"
     >
-      <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
         <h3 class="text-sm font-bold text-slate-900" x-text="t('btnCreateUser')"></h3>
-        <button type="button" @click="showCreateUserModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
+        <button type="button" @click="showCreateUserModal = false" class="text-slate-400 hover:text-slate-700 text-xs w-7 h-7 flex items-center justify-center">✕</button>
       </div>
 
-      <form @submit.prevent="submitCreateUser()" class="p-5 space-y-3 text-xs">
+      <form @submit.prevent="submitCreateUser()" class="p-4 sm:p-5 space-y-3 text-xs overflow-y-auto flex-1">
         <div>
           <label class="block font-medium text-slate-700 mb-1" x-text="t('username')"></label>
           <input
@@ -2267,6 +2978,14 @@
         metaBoardingShort: 'NV',
         sgclDirect: 'SGCL trực tiếp',
         btnSave: 'Lưu thay đổi',
+        menuAriaLabel: 'Mở menu điều hướng',
+        drawerNavSection: 'Điều hướng',
+        drawerFilterSection: 'Lọc trạng thái tàu',
+        drawerSettingsSection: 'Múi giờ & Ngôn ngữ',
+        backToVesselList: 'Danh sách tàu',
+        noVesselSelectedHint: 'Vui lòng chọn một tàu từ danh sách để xem và kiểm tra chứng từ.',
+        checklistSectionLabel: 'Bảng kiểm chứng từ Pre-Arrival',
+        noFilesAttached: 'Chưa có chứng từ đính kèm',
       },
       en: {
         loginSubtitle: 'SGCL Maritime Port-Call Document Checklist',
@@ -2428,6 +3147,14 @@
         metaBoardingShort: 'BA',
         sgclDirect: 'SGCL Direct',
         btnSave: 'Save Changes',
+        menuAriaLabel: 'Open navigation menu',
+        drawerNavSection: 'Navigation',
+        drawerFilterSection: 'Filter Vessels by Status',
+        drawerSettingsSection: 'Timezone & Language',
+        backToVesselList: 'Vessels List',
+        noVesselSelectedHint: 'Select a vessel from the list to view and verify documents.',
+        checklistSectionLabel: 'Pre-Arrival Document Checklist',
+        noFilesAttached: 'No documents attached yet',
       }
     };
 
@@ -2512,6 +3239,9 @@
         sortBy: 'ETA',
         sortDir: 'asc',
 
+        mobileMenuOpen: false,
+        mobileDemoOpen: false,
+        mobileView: 'list',
         showDemoMenu: false,
         showExportMenu: false,
         showBulkExportMenu: false,
@@ -2907,7 +3637,9 @@
 
         async jumpToAlarmVessel(vesselId) {
           this.showAlarmDropdown = false;
+          this.mobileMenuOpen = false;
           this.activeTab = 'vessels';
+          this.mobileView = 'detail';
           await this.selectVessel(vesselId);
         },
 
@@ -3011,6 +3743,8 @@
             }
             this.currentUser = data.user;
             this.activeTab = 'vessels';
+            this.mobileView = 'list';
+            this.mobileMenuOpen = false;
             this.loginForm.password = '';
             this.showToast(`${this.lang === 'en' ? 'Signed in' : 'Đăng nhập thành công'} (${this.currentUser.role})`, 'success');
           } catch (err) {
@@ -3039,6 +3773,9 @@
           this.loginForm.password = '';
           this.showDemoMenu = false;
           this.showAlarmDropdown = false;
+          this.mobileMenuOpen = false;
+          this.mobileDemoOpen = false;
+          this.mobileView = 'list';
           this.vessels = [];
           this.usersList = [];
           this.auditLogs = [];
@@ -3049,11 +3786,13 @@
 
         async switchTab(tab) {
           this.activeTab = tab;
+          this.mobileMenuOpen = false;
           if (tab === 'users' && this.currentUser?.role === 'ADMIN') {
             await Promise.all([this.loadUsers(), this.loadGdriveStatus()]);
           } else if (tab === 'audit' && this.canEdit()) {
             await this.loadAuditLogs();
           } else if (tab === 'vessels') {
+            this.mobileView = 'list';
             await this.fetchVessels(true);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId, true);
           }
@@ -3261,6 +4000,9 @@
         async selectVessel(id) {
           this.selectedVesselId = id;
           this.selectedFileIds = [];
+          this.mobileView = 'detail';
+          this.mobileMenuOpen = false;
+          if (typeof window !== 'undefined' && window.innerWidth < 1024) window.scrollTo(0, 0);
           await this.loadVesselDetail(id, true);
         },
 
@@ -3300,6 +4042,7 @@
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Error deleting vessels');
             this.selectedVesselIds = [];
+            this.mobileView = 'list';
             await this.fetchVessels(false);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
             this.showToast(data.message, 'info');
@@ -3461,7 +4204,10 @@
             if (!res.ok) throw new Error(data.detail || 'Error creating vessels');
             this.showBatchModal = false;
             const newId = data.created_vessels && data.created_vessels.length > 0 ? data.created_vessels[0].id : null;
-            if (newId) this.selectedVesselId = newId;
+            if (newId) {
+              this.selectedVesselId = newId;
+              this.mobileView = 'detail';
+            }
             await this.fetchVessels(true);
             if (newId) await this.loadVesselDetail(newId);
             this.checkAndDispatchAlarms();
@@ -3493,6 +4239,7 @@
         async handleDropOnVesselCard(event, vesselId) {
           this.dragOverVesselId = null;
           this.selectedVesselId = vesselId;
+          this.mobileView = 'detail';
           const files = event.dataTransfer?.files;
           if (files && files.length > 0) {
             await this.uploadFilesToVessel(vesselId, files);
@@ -3525,6 +4272,8 @@
 
         async simulateUploadFiles(filenames) {
           if (!this.selectedVessel) return;
+          this.mobileMenuOpen = false;
+          this.mobileView = 'detail';
           const targetId = this.selectedVessel.id;
           this.isLoading = true;
           try {
@@ -3721,6 +4470,8 @@
 
         async runDemoScenario(scenario) {
           if (!this.selectedVessel) return;
+          this.mobileMenuOpen = false;
+          this.mobileView = 'detail';
           const vid = this.selectedVessel.id;
           const activeFiles = (this.selectedVessel.checklist || [])
             .map(item => CODE_TO_SAMPLE_FILE[item.doc_type])
@@ -3810,6 +4561,7 @@
             if (!res.ok) throw new Error(data.detail || 'Delete vessel failed');
             this.selectedFileIds = [];
             this.selectedVesselIds = this.selectedVesselIds.filter(id => id !== vesselId);
+            this.mobileView = 'list';
             await this.fetchVessels(false);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
             this.showToast(data.message, 'info');
@@ -3832,6 +4584,8 @@
             this.selectedFileIds = [];
             this.selectedVesselIds = [];
             this.triggeredAlarmKeys = {};
+            this.mobileMenuOpen = false;
+            this.mobileView = 'list';
             await this.fetchVessels(false);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
             this.checkAndDispatchAlarms();

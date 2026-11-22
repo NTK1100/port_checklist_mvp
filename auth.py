@@ -172,7 +172,7 @@ def get_current_user(request: Request) -> Dict[str, Any]:
 
 
 def require_roles(*allowed_roles: str) -> Callable:
-    """Dependency kiểm tra phân quyền RBAC (ADMIN, OPS, VIEWER)."""
+    """Dependency kiểm tra phân quyền RBAC 2 vai trò (ADMIN, SGCL)."""
     def _role_checker(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
         if current_user["role"] not in allowed_roles:
             raise HTTPException(

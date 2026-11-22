@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PortCall Docs</title>
+  <title>PortCall Docs — SGCL</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -28,6 +28,13 @@
     .dropzone-hover {
       border-color: #0F172A !important;
       background-color: #F1F5F9 !important;
+    }
+    @keyframes alarmPulseSoft {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.68; }
+    }
+    .alarm-pulse {
+      animation: alarmPulseSoft 1.8s ease-in-out infinite;
     }
     ::-webkit-scrollbar {
       width: 5px;
@@ -69,7 +76,7 @@
   </div>
 
   <!-- ========================================================================= -->
-  <!-- VIEW 1: LOGIN SCREEN                                                      -->
+  <!-- VIEW 1: LOGIN SCREEN (2 ROLES: ADMIN & SGCL)                              -->
   <!-- ========================================================================= -->
   <div
     x-cloak
@@ -77,7 +84,6 @@
     class="fixed inset-0 z-40 flex items-center justify-center p-4 bg-[#F8FAFC] overflow-y-auto"
   >
     <div class="w-full max-w-[400px] bg-white rounded-xl enterprise-border shadow-sm p-6 sm:p-7">
-      <!-- Top right language switch on login -->
       <div class="flex items-center justify-between mb-6">
         <div class="flex items-center gap-3">
           <div class="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center font-mono-code text-xs font-bold shadow-sm">
@@ -103,7 +109,7 @@
             x-model="loginForm.username"
             required
             autocomplete="username"
-            placeholder="admin, ops_kien, viewer"
+            placeholder="admin, sgcl_member"
             class="w-full h-9 px-3 rounded-lg enterprise-border text-xs font-mono-code text-slate-900 bg-white focus:outline-none focus:border-slate-900 focus:ring-2 focus:ring-slate-900/10 transition"
           />
         </div>
@@ -146,7 +152,7 @@
         </button>
       </form>
 
-      <!-- Quick-fill Demo Accounts -->
+      <!-- Quick-fill Demo Accounts (2 Roles: ADMIN & SGCL) -->
       <div class="mt-6 pt-5 border-t border-[#E2E8F0]">
         <div class="flex items-center justify-between mb-2.5">
           <span class="text-[11px] font-medium text-slate-500" x-text="t('demoAccountsHint')"></span>
@@ -167,26 +173,14 @@
 
           <button
             type="button"
-            @click="quickLogin('ops_kien', 'Ops@123')"
+            @click="quickLogin('sgcl_member', 'Sgcl@123')"
             class="w-full px-3 py-2 rounded-lg enterprise-border hover:border-slate-400 hover:bg-slate-50 flex items-center justify-between text-left transition"
           >
             <div>
-              <div class="text-xs font-semibold text-slate-900" x-text="t('roleOpsLabel')"></div>
-              <div class="text-[11px] font-mono-code text-slate-500">ops_kien / Ops@123</div>
+              <div class="text-xs font-semibold text-slate-900" x-text="t('roleSgclLabel')"></div>
+              <div class="text-[11px] font-mono-code text-slate-500">sgcl_member / Sgcl@123</div>
             </div>
-            <span class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-blue-50 text-blue-700 border border-blue-200">OPS</span>
-          </button>
-
-          <button
-            type="button"
-            @click="quickLogin('viewer', 'View@123')"
-            class="w-full px-3 py-2 rounded-lg enterprise-border hover:border-slate-400 hover:bg-slate-50 flex items-center justify-between text-left transition"
-          >
-            <div>
-              <div class="text-xs font-semibold text-slate-900" x-text="t('roleViewerLabel')"></div>
-              <div class="text-[11px] font-mono-code text-slate-500">viewer / View@123</div>
-            </div>
-            <span class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-slate-100 text-slate-600 border border-slate-200">VIEWER</span>
+            <span class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-blue-50 text-blue-700 border border-blue-200">SGCL</span>
           </button>
         </div>
       </div>
@@ -201,7 +195,7 @@
     <!-- TOP NAVIGATION BAR (48px) -->
     <header class="h-12 bg-white border-b border-[#E2E8F0] px-3.5 flex items-center justify-between sticky top-0 z-30 gap-2">
       <!-- Left: Brand + View Tabs + Storage Indicator -->
-      <div class="flex items-center gap-3 min-w-0">
+      <div class="flex items-center gap-2.5 min-w-0">
         <div class="flex items-center gap-2 shrink-0">
           <div class="w-6 h-6 rounded bg-slate-900 text-white flex items-center justify-center font-mono-code text-[11px] font-bold">
             PC
@@ -227,7 +221,7 @@
           ></button>
           <button
             type="button"
-            x-show="currentUser && currentUser.role === 'ADMIN'"
+            x-show="canEdit()"
             @click="switchTab('audit')"
             class="px-2 py-1 rounded-md text-xs font-medium transition whitespace-nowrap"
             :class="activeTab === 'audit' ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-900'"
@@ -236,7 +230,7 @@
         </nav>
 
         <div
-          class="hidden xl:flex items-center gap-1.5 px-2 py-0.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code shrink-0"
+          class="hidden 2xl:flex items-center gap-1.5 px-2 py-0.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code shrink-0"
           :title="gdriveStatus.enabled ? ('Google Drive 2-Way Sync: ' + (gdriveStatus.last_sync_at ? formatDisplayTime(gdriveStatus.last_sync_at, true) : '—')) : 'Local Storage'"
         >
           <span class="w-1.5 h-1.5 rounded-full" :class="gdriveStatus.enabled ? 'bg-[#10B981]' : 'bg-slate-400'"></span>
@@ -244,8 +238,8 @@
         </div>
       </div>
 
-      <!-- Right: Filter + Action Buttons + Timezone + Language + Profile -->
-      <div class="flex items-center gap-2 shrink-0">
+      <!-- Right: Filter + Action Buttons + ETA Alarm Bell + Timezone + Language + Profile -->
+      <div class="flex items-center gap-1.5 shrink-0">
         <!-- Quick Status Filter -->
         <div x-show="activeTab === 'vessels'" class="hidden xl:flex items-center bg-slate-100 p-0.5 rounded-lg text-[11px]">
           <button
@@ -315,7 +309,7 @@
             x-cloak
             x-show="showDemoMenu"
             x-transition.opacity.duration.100ms
-            class="absolute right-0 mt-1.5 w-80 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs max-h-[80vh] overflow-y-auto"
+            class="absolute right-0 mt-1.5 w-88 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs max-h-[82vh] overflow-y-auto"
           >
             <div class="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               <span x-text="t('demoScenarioTitle')"></span> (<span x-text="selectedVessel?.vessel_name || '—'"></span>)
@@ -334,7 +328,7 @@
               class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
             >
               <span class="w-2 h-2 rounded-full bg-[#10B981] shrink-0"></span>
-              <span x-text="t('demoFull10')"></span>
+              <span x-text="t('demoFullVessel')"></span>
             </button>
             <button
               type="button"
@@ -346,11 +340,27 @@
             </button>
             <button
               type="button"
-              @click="runDemoScenario('WRONG_VESSEL_RED'); showDemoMenu = false"
+              @click="runDemoScenario('WRONG_VESSEL_PREFIX'); showDemoMenu = false"
               class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
             >
               <span class="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"></span>
-              <span x-text="t('demoWrongVessel')"></span>
+              <span x-text="t('demoWrongPrefix')"></span>
+            </button>
+            <button
+              type="button"
+              @click="runDemoScenario('WRONG_VESSEL_TABLE'); showDemoMenu = false"
+              class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+            >
+              <span class="w-2 h-2 rounded-full bg-[#EF4444] shrink-0"></span>
+              <span x-text="t('demoWrongTable')"></span>
+            </button>
+            <button
+              type="button"
+              @click="runDemoScenario('UNVERIFIED_VESSEL_NO_NAME'); showDemoMenu = false"
+              class="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700"
+            >
+              <span class="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0"></span>
+              <span x-text="t('demoMissingName')"></span>
             </button>
 
             <div class="my-1 border-t border-[#E2E8F0]"></div>
@@ -376,7 +386,83 @@
           </div>
         </div>
 
-        <!-- SETTINGS: 2 COMPACT DROPDOWNS (TIMEZONE + VI/EN LANGUAGE, Persisted in localStorage) -->
+        <!-- MỤC 1: CHUÔNG THÔNG BÁO BÁO ĐỘNG ETA TRÊN TOP NAVBAR -->
+        <div class="relative" @click.away="showAlarmDropdown = false">
+          <button
+            id="navbarAlarmBtn"
+            type="button"
+            @click="toggleAlarmDropdown()"
+            class="h-7 px-2 rounded-md enterprise-border flex items-center gap-1 text-xs font-medium transition relative"
+            :class="alarmVessels().length > 0 ? 'bg-red-50 border-red-200 text-red-700 hover:bg-red-100' : 'bg-white text-slate-600 hover:bg-slate-50'"
+            :title="t('alarmCenterTitle')"
+          >
+            <span class="text-xs" :class="alarmVessels().length > 0 && !alarmMuted ? 'alarm-pulse' : ''">🔔</span>
+            <span
+              x-show="alarmVessels().length > 0"
+              class="min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-white font-mono-code text-[10px] font-bold flex items-center justify-center"
+              x-text="alarmVessels().length"
+            ></span>
+          </button>
+
+          <div
+            x-cloak
+            x-show="showAlarmDropdown"
+            x-transition.opacity.duration.100ms
+            class="absolute right-0 mt-1.5 w-96 bg-white rounded-xl enterprise-border shadow-xl z-40 text-xs overflow-hidden"
+          >
+            <div class="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+              <div>
+                <div class="font-bold text-slate-900" x-text="t('alarmCenterTitle')"></div>
+                <div class="text-[10px] text-slate-500 font-mono-code" x-text="alarmVessels().length + ' ' + t('alarmActiveSuffix')"></div>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  x-show="supportsNotification && notificationPermission !== 'granted'"
+                  @click="requestBrowserNotificationPermission()"
+                  class="px-2 py-1 rounded bg-slate-900 text-white text-[10px] font-medium hover:bg-slate-800 transition"
+                  x-text="t('enableNotifBtn')"
+                ></button>
+                <button
+                  type="button"
+                  @click="acknowledgeAllAlarms()"
+                  class="px-2 py-1 rounded enterprise-border bg-white text-slate-700 hover:bg-slate-100 text-[10px] font-medium transition"
+                  x-text="alarmMuted ? t('unmuteAlarmBtn') : t('muteSeenAlarmBtn')"
+                ></button>
+              </div>
+            </div>
+
+            <div class="max-h-80 overflow-y-auto divide-y divide-[#E2E8F0]">
+              <template x-for="av in alarmVessels()" :key="av.id">
+                <button
+                  type="button"
+                  @click="jumpToAlarmVessel(av.id)"
+                  class="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition space-y-1"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-slate-900 truncate" x-text="av.vessel_name"></span>
+                    <span
+                      class="px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold shrink-0"
+                      :class="av.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border border-red-200' : 'bg-amber-50 text-[#F59E0B] border border-amber-200'"
+                      x-text="getVesselAlarmState(av).countdownText"
+                    ></span>
+                  </div>
+                  <div class="flex items-center justify-between text-[11px] text-slate-500 gap-2">
+                    <span class="truncate" x-text="(av.port_name || '—') + ' · ETA: ' + formatDisplayTime(av.eta, false)"></span>
+                    <span
+                      class="font-semibold shrink-0"
+                      :class="av.completed_checklist_count < av.total_checklist_count ? 'text-[#EF4444]' : 'text-[#10B981]'"
+                      x-text="av.completed_checklist_count < av.total_checklist_count ? (t('missingDocsPrefix') + ' ' + (av.total_checklist_count - av.completed_checklist_count) + ' ' + t('docUnit')) : t('statusGreen')"
+                    ></span>
+                  </div>
+                </button>
+              </template>
+              <div x-show="alarmVessels().length === 0" class="px-4 py-6 text-center text-slate-400" x-text="t('noActiveAlarms')"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SETTINGS: TIMEZONE + VI/EN LANGUAGE -->
         <div class="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
           <select
             id="timezoneSelect"
@@ -405,16 +491,12 @@
           </select>
         </div>
 
-        <!-- User Profile & Logout -->
+        <!-- User Profile & Logout (2 Roles: ADMIN, SGCL) -->
         <div class="flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0]">
-          <span class="text-xs font-medium text-slate-700 hidden lg:inline max-w-[120px] truncate" x-text="currentUser?.full_name || currentUser?.username"></span>
+          <span class="text-xs font-medium text-slate-700 hidden lg:inline max-w-[115px] truncate" x-text="currentUser?.full_name || currentUser?.username"></span>
           <span
             class="px-1.5 py-0.5 rounded text-[10px] font-mono-code font-semibold uppercase border"
-            :class="{
-              'bg-slate-900 text-white border-slate-900': currentUser?.role === 'ADMIN',
-              'bg-blue-50 text-blue-700 border-blue-200': currentUser?.role === 'OPS',
-              'bg-slate-100 text-slate-600 border-slate-200': currentUser?.role === 'VIEWER'
-            }"
+            :class="currentUser?.role === 'ADMIN' ? 'bg-slate-900 text-white border-slate-900' : 'bg-blue-50 text-blue-700 border-blue-200'"
             x-text="currentUser?.role"
           ></span>
           <button
@@ -433,8 +515,8 @@
     <!-- ========================================================================= -->
     <div x-show="activeTab === 'vessels'" class="flex-1 flex overflow-hidden">
 
-      <!-- LEFT PANE: VESSEL LIST + BULK SELECT + SORTING (WIDTH 328PX) -->
-      <aside class="w-[328px] shrink-0 bg-white border-r border-[#E2E8F0] flex flex-col h-[calc(100vh-48px)]">
+      <!-- LEFT PANE: VESSEL LIST + BULK SELECT + REAL-TIME SEARCH + SORTING -->
+      <aside class="w-[340px] shrink-0 bg-white border-r border-[#E2E8F0] flex flex-col h-[calc(100vh-48px)]">
         <div class="px-3.5 py-2.5 border-b border-[#E2E8F0] space-y-2">
           <!-- Title Bar with Select All Checkbox -->
           <div class="flex items-center justify-between gap-2">
@@ -515,7 +597,7 @@
 
               <button
                 type="button"
-                x-show="currentUser && currentUser.role === 'ADMIN'"
+                x-show="canEdit()"
                 @click="batchDeleteSelectedVessels()"
                 :disabled="isLoading"
                 class="h-7 px-2.5 rounded bg-[#EF4444] hover:bg-red-600 text-white font-semibold transition flex items-center gap-1"
@@ -523,6 +605,27 @@
                 <span x-text="t('bulkDeleteVesselsBtn')"></span>
               </button>
             </div>
+          </div>
+
+          <!-- MỤC 2: Ô TÌM KIẾM REAL-TIME KHÔNG DẤU (PHÍA TRÊN THANH SẮP XẾP) -->
+          <div class="relative">
+            <svg class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 105.64 5.64a7.5 7.5 0 0010.61 10.61z" />
+            </svg>
+            <input
+              id="vesselSearchInput"
+              type="text"
+              x-model="searchQuery"
+              :placeholder="t('searchPlaceholder')"
+              class="w-full h-8 pl-8 pr-7 rounded-md enterprise-border bg-[#F8FAFC] focus:bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 transition"
+            />
+            <button
+              type="button"
+              x-show="searchQuery && searchQuery.trim() !== ''"
+              @click="searchQuery = ''"
+              class="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full text-slate-400 hover:text-slate-800 hover:bg-slate-200/70 flex items-center justify-center text-[10px]"
+              :title="t('clearSearch')"
+            >✕</button>
           </div>
 
           <!-- Sorting Controls -->
@@ -558,7 +661,7 @@
                 dragOverVesselId === vessel.id ? 'dropzone-hover' : ''
               ]"
             >
-              <!-- Row 1: Checkbox + 8px Status Dot + Vessel Name + Progress Counter -->
+              <!-- Row 1: Checkbox + Status Dot + Vessel Name + Phito/Supp/Progress -->
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0">
                   <input
@@ -578,7 +681,12 @@
                   ></span>
                   <span class="text-xs font-semibold text-slate-900 truncate" x-text="vessel.vessel_name"></span>
                 </div>
-                <div class="flex items-center gap-1.5 shrink-0">
+                <div class="flex items-center gap-1 shrink-0">
+                  <span
+                    x-show="vessel.is_agricultural"
+                    class="px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono-code text-[9px] font-semibold"
+                    title="Phytosanitary (Phito)"
+                  >Phito</span>
                   <span
                     x-show="(vessel.supplementary_count || 0) > 0"
                     class="px-1 py-0.5 rounded bg-sky-50 text-[#0284C7] border border-sky-200 font-mono-code text-[9px] font-semibold"
@@ -592,12 +700,17 @@
                 </div>
               </div>
 
-              <!-- Row 2: ETA (Formatted in Selected Timezone) + Progress Bar -->
-              <div class="mt-1.5 pl-5 flex items-center justify-between gap-2">
-                <div class="min-w-0 flex items-center gap-1.5 truncate">
-                  <span class="font-mono-code text-[10px] text-slate-500 truncate" x-text="'ETA: ' + formatDisplayTime(vessel.eta, false)"></span>
+              <!-- Row 2: Port Op & Port Name + ETA + Progress Bar -->
+              <div class="mt-1 pl-5 flex items-center justify-between gap-2">
+                <div class="min-w-0 flex items-center gap-1.5 truncate text-[10px]">
+                  <span
+                    class="px-1 py-0.5 rounded font-semibold shrink-0"
+                    :class="vessel.port_operation === 'DISCHARGING_PORT' ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-700'"
+                    x-text="portOpShort(vessel.port_operation)"
+                  ></span>
+                  <span class="text-slate-500 truncate" x-text="(vessel.port_name ? vessel.port_name + ' · ' : '') + formatDisplayTime(vessel.eta, false)"></span>
                 </div>
-                <div class="w-16 h-1 bg-slate-200 rounded-full overflow-hidden shrink-0">
+                <div class="w-12 h-1 bg-slate-200 rounded-full overflow-hidden shrink-0">
                   <div
                     class="h-full rounded-full transition-all duration-300"
                     :class="{
@@ -608,6 +721,15 @@
                     :style="'width: ' + vessel.progress_percent + '%'"
                   ></div>
                 </div>
+              </div>
+
+              <!-- Row 3: Active ETA Alarm Countdown Badge (Mục 1) -->
+              <div x-show="getVesselAlarmState(vessel).isAlarming" class="mt-1.5 pl-5">
+                <span
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono-code font-semibold border alarm-pulse"
+                  :class="vessel.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border-red-200' : 'bg-amber-50 text-[#F59E0B] border-amber-200'"
+                  x-text="getVesselAlarmState(vessel).countdownText"
+                ></span>
               </div>
             </div>
           </template>
@@ -620,12 +742,23 @@
       <main class="flex-1 overflow-y-auto h-[calc(100vh-48px)] p-5">
         <div x-show="selectedVessel" class="max-w-6xl mx-auto space-y-3">
 
-          <!-- VESSEL COMPACT HEADER (NO B/L COUNT!) -->
-          <div class="bg-white rounded-xl enterprise-border px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div class="space-y-1">
-              <div class="flex items-center gap-2.5 flex-wrap">
+          <!-- VESSEL EXTENDED HEADER CARD (MỤC 1, MỤC 3) -->
+          <div class="bg-white rounded-xl enterprise-border px-5 py-3.5 space-y-3">
+            <!-- Top Header Row: Title, Badges, Status & Actions -->
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2 flex-wrap">
                 <h2 class="text-base font-bold text-slate-900 tracking-tight" x-text="selectedVessel?.vessel_name"></h2>
-                <span class="px-2 py-0.5 rounded bg-slate-100 text-xs text-slate-700 font-medium" x-text="vesselTypeLabel(selectedVessel)"></span>
+                <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] text-slate-700 font-medium" x-text="vesselTypeLabel(selectedVessel)"></span>
+                <span
+                  class="px-2 py-0.5 rounded text-[11px] font-semibold border"
+                  :class="selectedVessel?.port_operation === 'DISCHARGING_PORT' ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : 'bg-slate-50 text-slate-700 border-slate-200'"
+                  x-text="portOpLabel(selectedVessel)"
+                ></span>
+                <span
+                  x-show="selectedVessel?.is_agricultural"
+                  class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold"
+                  x-text="t('phitoBadge')"
+                ></span>
 
                 <button
                   type="button"
@@ -656,107 +789,151 @@
                     x-text="statusLabel(selectedVessel?.status_color)"
                   ></span>
                 </div>
+
+                <!-- Live Countdown Badge on Header (Mục 1) -->
+                <span
+                  x-show="selectedVessel && getVesselAlarmState(selectedVessel).isAlarming"
+                  class="px-2 py-0.5 rounded text-[11px] font-mono-code font-semibold border alarm-pulse"
+                  :class="selectedVessel?.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border-red-200' : 'bg-amber-50 text-[#F59E0B] border-amber-200'"
+                  x-text="selectedVessel ? getVesselAlarmState(selectedVessel).countdownText : ''"
+                ></span>
               </div>
 
-              <div class="flex items-center gap-4 text-xs text-slate-500 flex-wrap">
-                <span>
-                  <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>):
-                  <strong class="font-mono-code font-semibold text-slate-800" x-text="formatDisplayTime(selectedVessel?.eta, false)"></strong>
-                </span>
-                <span>
-                  <span x-text="t('preArrivalProgress')"></span>:
-                  <strong class="font-mono-code font-semibold text-slate-800" x-text="(selectedVessel?.completed_checklist_count || 0) + '/' + (selectedVessel?.total_checklist_count || 10)"></strong>
-                </span>
-                <span x-show="(selectedVessel?.supplementary_count || 0) > 0" class="text-[#0284C7] font-medium">
-                  · <span x-text="t('supplementaryDocs')"></span>:
-                  <strong class="font-mono-code" x-text="selectedVessel?.supplementary_count"></strong>
-                </span>
+              <!-- Header Action Buttons -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                <!-- Quick ETA Alarm Bell Button (Mục 1) -->
+                <button
+                  type="button"
+                  x-show="canEdit()"
+                  @click="openQuickAlarmModal()"
+                  class="h-7 px-2.5 rounded-md enterprise-border text-xs font-medium transition flex items-center gap-1"
+                  :class="selectedVessel?.alert_enabled ? 'bg-amber-50/70 border-amber-200 text-amber-800 hover:bg-amber-100/70' : 'bg-white text-slate-500 hover:bg-slate-50'"
+                  :title="t('quickAlarmTitle')"
+                >
+                  <span>🔔</span>
+                  <span
+                    class="font-mono-code text-[11px]"
+                    x-text="selectedVessel?.alert_enabled ? (t('beforePrefix') + formatHours(selectedVessel?.alert_before_hours) + 'h') : t('alarmOffLabel')"
+                  ></span>
+                </button>
+
+                <button
+                  type="button"
+                  @click="syncVesselFromDrive(selectedVessel.id, false)"
+                  :disabled="isLoading || isSyncingDrive"
+                  class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-700 font-medium transition flex items-center gap-1.5"
+                >
+                  <span :class="isSyncingDrive ? 'animate-spin inline-block' : ''">↻</span>
+                  <span x-text="t('btnSyncDrive')"></span>
+                </button>
+
+                <a
+                  x-show="selectedVessel && selectedVessel.gdrive_folder_url"
+                  :href="selectedVessel?.gdrive_folder_url || '#'"
+                  target="_blank"
+                  rel="noopener"
+                  class="h-7 px-2.5 rounded-md enterprise-border bg-emerald-50/70 hover:bg-emerald-50 border-emerald-200 text-xs text-emerald-800 font-medium transition flex items-center gap-1.5"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-[#10B981]"></span>
+                  <span x-text="t('btnDriveFolder')"></span>
+                </a>
+
+                <!-- Export Report Dropdown -->
+                <div class="relative" @click.away="showExportMenu = false">
+                  <button
+                    type="button"
+                    @click="showExportMenu = !showExportMenu"
+                    class="h-7 px-2.5 rounded-md enterprise-border bg-slate-900 hover:bg-slate-800 text-xs text-white font-medium transition flex items-center gap-1.5"
+                  >
+                    <span x-text="t('btnExportReport')"></span>
+                  </button>
+
+                  <div
+                    x-cloak
+                    x-show="showExportMenu"
+                    x-transition.opacity.duration.100ms
+                    class="absolute right-0 mt-1.5 w-48 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs"
+                  >
+                    <a
+                      :href="exportVesselUrl(selectedVessel?.id, 'pdf')"
+                      @click="showExportMenu = false"
+                      class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
+                    >
+                      <span x-text="t('exportPdf')"></span>
+                      <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-red-50 text-red-700">PDF</span>
+                    </a>
+                    <a
+                      :href="exportVesselUrl(selectedVessel?.id, 'docx')"
+                      @click="showExportMenu = false"
+                      class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
+                    >
+                      <span x-text="t('exportDocx')"></span>
+                      <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">DOCX</span>
+                    </a>
+                    <a
+                      :href="exportVesselUrl(selectedVessel?.id, 'xlsx')"
+                      @click="showExportMenu = false"
+                      class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
+                    >
+                      <span x-text="t('exportXlsx')"></span>
+                      <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">XLSX</span>
+                    </a>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  x-show="canEdit() && (selectedVessel?.files?.length || 0) > 0"
+                  @click="clearVesselFiles(selectedVessel.id)"
+                  :disabled="isLoading"
+                  class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-600 font-medium transition"
+                  x-text="t('btnClearFiles')"
+                ></button>
+
+                <button
+                  type="button"
+                  x-show="canEdit()"
+                  @click="deleteVessel(selectedVessel.id)"
+                  :disabled="isLoading"
+                  class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-red-50 hover:text-red-600 hover:border-red-200 text-xs text-slate-500 font-medium transition"
+                  x-text="t('btnDeleteVessel')"
+                ></button>
               </div>
             </div>
 
-            <!-- Header Actions -->
-            <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                @click="syncVesselFromDrive(selectedVessel.id, false)"
-                :disabled="isLoading || isSyncingDrive"
-                class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-700 font-medium transition flex items-center gap-1.5"
-              >
-                <span :class="isSyncingDrive ? 'animate-spin inline-block' : ''">↻</span>
-                <span x-text="t('btnSyncDrive')"></span>
-              </button>
+            <!-- Metadata Grid (Mục 3: Clean 4-Cell Grid Under Vessel Title) -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2.5 border-t border-[#E2E8F0] text-xs">
+              <div class="bg-[#F8FAFC] rounded-lg px-3 py-2 border border-slate-200/70">
+                <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400" x-text="t('metaPortLabel')"></div>
+                <div class="font-semibold text-slate-800 truncate mt-0.5" x-text="selectedVessel?.port_name || '—'"></div>
+              </div>
 
-              <a
-                x-show="selectedVessel && selectedVessel.gdrive_folder_url"
-                :href="selectedVessel?.gdrive_folder_url || '#'"
-                target="_blank"
-                rel="noopener"
-                class="h-7 px-2.5 rounded-md enterprise-border bg-emerald-50/70 hover:bg-emerald-50 border-emerald-200 text-xs text-emerald-800 font-medium transition flex items-center gap-1.5"
-              >
-                <span class="w-1.5 h-1.5 rounded-full bg-[#10B981]"></span>
-                <span x-text="t('btnDriveFolder')"></span>
-              </a>
+              <div class="bg-[#F8FAFC] rounded-lg px-3 py-2 border border-slate-200/70">
+                <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400" x-text="t('metaCargoLabel')"></div>
+                <div class="font-semibold text-slate-800 truncate mt-0.5" x-text="selectedVessel?.cargo_info || '—'"></div>
+              </div>
 
-              <!-- Export Report Dropdown -->
-              <div class="relative" @click.away="showExportMenu = false">
-                <button
-                  type="button"
-                  @click="showExportMenu = !showExportMenu"
-                  class="h-7 px-2.5 rounded-md enterprise-border bg-slate-900 hover:bg-slate-800 text-xs text-white font-medium transition flex items-center gap-1.5"
-                >
-                  <span x-text="t('btnExportReport')"></span>
-                </button>
-
-                <div
-                  x-cloak
-                  x-show="showExportMenu"
-                  x-transition.opacity.duration.100ms
-                  class="absolute right-0 mt-1.5 w-48 bg-white rounded-xl enterprise-border shadow-lg py-1.5 z-40 text-xs"
-                >
-                  <a
-                    :href="exportVesselUrl(selectedVessel?.id, 'pdf')"
-                    @click="showExportMenu = false"
-                    class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
-                  >
-                    <span x-text="t('exportPdf')"></span>
-                    <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-red-50 text-red-700">PDF</span>
-                  </a>
-                  <a
-                    :href="exportVesselUrl(selectedVessel?.id, 'docx')"
-                    @click="showExportMenu = false"
-                    class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
-                  >
-                    <span x-text="t('exportDocx')"></span>
-                    <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">DOCX</span>
-                  </a>
-                  <a
-                    :href="exportVesselUrl(selectedVessel?.id, 'xlsx')"
-                    @click="showExportMenu = false"
-                    class="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between text-slate-700 font-medium"
-                  >
-                    <span x-text="t('exportXlsx')"></span>
-                    <span class="text-[10px] font-mono-code px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">XLSX</span>
-                  </a>
+              <div class="bg-[#F8FAFC] rounded-lg px-3 py-2 border border-slate-200/70">
+                <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400" x-text="t('metaAgentLabel')"></div>
+                <div class="text-slate-800 truncate mt-0.5">
+                  <span class="font-semibold" x-text="selectedVessel?.sub_agent || t('sgclDirect')"></span>
+                  <span class="text-slate-400"> · </span>
+                  <span class="text-slate-600" x-text="(t('metaBoardingShort') + ': ') + (selectedVessel?.boarding_agent || '—')"></span>
                 </div>
               </div>
 
-              <button
-                type="button"
-                x-show="canEdit() && (selectedVessel?.files?.length || 0) > 0"
-                @click="clearVesselFiles(selectedVessel.id)"
-                :disabled="isLoading"
-                class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs text-slate-600 font-medium transition"
-                x-text="t('btnClearFiles')"
-              ></button>
-
-              <button
-                type="button"
-                x-show="currentUser && currentUser.role === 'ADMIN'"
-                @click="deleteVessel(selectedVessel.id)"
-                :disabled="isLoading"
-                class="h-7 px-2.5 rounded-md enterprise-border bg-white hover:bg-red-50 hover:text-red-600 hover:border-red-200 text-xs text-slate-500 font-medium transition"
-                x-text="t('btnDeleteVessel')"
-              ></button>
+              <div class="bg-[#F8FAFC] rounded-lg px-3 py-2 border border-slate-200/70">
+                <div class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+                  <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>) & <span x-text="t('checklistProgressShort')"></span>
+                </div>
+                <div class="flex items-center justify-between gap-2 mt-0.5">
+                  <strong class="font-mono-code font-semibold text-slate-900 truncate" x-text="formatDisplayTime(selectedVessel?.eta, false)"></strong>
+                  <span class="font-mono-code font-semibold text-slate-700 shrink-0">
+                    <span x-text="(selectedVessel?.completed_checklist_count || 0) + '/' + (selectedVessel?.total_checklist_count || 0)"></span>
+                    <span x-show="(selectedVessel?.supplementary_count || 0) > 0" class="text-[#0284C7] ml-1" x-text="'(+' + selectedVessel?.supplementary_count + ')'"></span>
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -812,8 +989,8 @@
             <table class="w-full text-left border-collapse table-fixed">
               <thead>
                 <tr class="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  <th class="py-2.5 px-3.5 w-40" x-text="t('colCode')"></th>
-                  <th class="py-2.5 px-3.5 w-52" x-text="t('colDocType')"></th>
+                  <th class="py-2.5 px-3.5 w-44" x-text="t('colCode')"></th>
+                  <th class="py-2.5 px-3.5 w-56" x-text="t('colDocType')"></th>
                   <th class="py-2.5 px-3.5">
                     <div class="flex items-center justify-between gap-2">
                       <span x-text="t('colSubmitted')"></span>
@@ -836,7 +1013,7 @@
               </thead>
 
               <tbody class="divide-y divide-[#E2E8F0] text-xs">
-                <!-- BATCH FILE ACTION TOOLBAR (INSIDE TABLE BELOW THEAD WHEN >= 1 FILE CHECKED) -->
+                <!-- BATCH FILE ACTION TOOLBAR -->
                 <tr x-cloak x-show="canEdit() && selectedFileIds.length > 0" class="bg-slate-900 text-white">
                   <td colspan="4" class="px-3.5 py-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -885,7 +1062,8 @@
                     </div>
                   </td>
                 </tr>
-                <!-- 10 STANDARD PRE-ARRIVAL ITEMS -->
+
+                <!-- DYNAMIC CHECKLIST ITEMS (13/14 LOADING OR 16/17 DISCHARGING) -->
                 <template x-for="item in (selectedVessel?.checklist || [])" :key="item.id">
                   <tr class="hover:bg-slate-50/60 transition-colors align-top">
                     <!-- Col 1: Status Dot + Doc Code -->
@@ -903,10 +1081,13 @@
                       </div>
                     </td>
 
-                    <!-- Col 2: Document Name (VI/EN) -->
-                    <td class="py-2.5 px-3.5 text-slate-700 font-medium leading-snug" x-text="itemDocName(item)"></td>
+                    <!-- Col 2: Document Name & Purpose Subtitle -->
+                    <td class="py-2.5 px-3.5 leading-snug">
+                      <div class="text-slate-800 font-medium" x-text="itemDocName(item)"></div>
+                      <div x-show="itemDocPurpose(item)" class="text-[10px] text-slate-400 font-normal mt-0.5" x-text="itemDocPurpose(item)"></div>
+                    </td>
 
-                    <!-- Col 3: Submitted Files (Compact 1-Line 28px Pill UI + Pending Warning Pills Inside Row) -->
+                    <!-- Col 3: Submitted Files + Staged Warnings (WRONG_VESSEL / UNVERIFIED_VESSEL) -->
                     <td class="py-2.5 px-3.5">
                       <span
                         x-show="(!item.files || item.files.length === 0) && (!item.pending_files || item.pending_files.length === 0)"
@@ -917,7 +1098,7 @@
                         x-show="(item.files && item.files.length > 0) || (item.pending_files && item.pending_files.length > 0)"
                         class="space-y-1"
                       >
-                        <!-- Valid files (1 compact line 28px each) -->
+                        <!-- Valid files -->
                         <template x-for="f in (item.files || [])" :key="f.id">
                           <div class="h-7 px-2 rounded-md border border-slate-200/90 bg-slate-50/80 hover:bg-slate-100/90 flex items-center justify-between gap-2 overflow-hidden">
                             <div class="flex items-center gap-1.5 min-w-0 flex-1">
@@ -970,7 +1151,7 @@
                           </div>
                         </template>
 
-                        <!-- Pending warning files belonging to this row (e.g. Wrong Vessel - NOT on Drive yet) -->
+                        <!-- Pending warning files (WRONG_VESSEL or UNVERIFIED_VESSEL - STAGED, NOT on Drive) -->
                         <template x-for="pf in (item.pending_files || [])" :key="pf.id">
                           <div class="h-7 px-2 rounded-md border border-amber-300 bg-amber-50/90 flex items-center justify-between gap-2 overflow-hidden">
                             <div class="flex items-center gap-1.5 min-w-0 flex-1">
@@ -992,7 +1173,8 @@
                               ></a>
                               <span
                                 class="text-[10px] text-amber-800 truncate shrink"
-                                x-text="'(' + (pf.detected_vessel_name ? t('wrongVesselShort') + ': ' + pf.detected_vessel_name : t('pendingConfirm')) + ' · ' + formatTimeOnly(pf.uploaded_at) + ')'"
+                                :title="pf.error_message"
+                                x-text="pendingFileTag(pf)"
                               ></span>
                             </div>
 
@@ -1017,7 +1199,7 @@
                       </div>
                     </td>
 
-                    <!-- Col 4: ĐỐI CHIẾU (NO B/L COUNTS; NO ✓ Xác nhận Đạt when empty; NO ↺ Tự động!) -->
+                    <!-- Col 4: ĐỐI CHIẾU (NO button when empty!) -->
                     <td class="py-2.5 px-3.5 text-right">
                       <div class="flex flex-col items-end gap-1">
                         <span
@@ -1030,7 +1212,6 @@
                           x-text="itemMatchLabel(item)"
                         ></span>
 
-                        <!-- Only render ✓ Xác nhận Đạt when files exist & item is pending confirmation (ORANGE). Never render on empty rows! -->
                         <template x-if="canEdit() && item.match_state === 'ORANGE' && ((item.pending_files && item.pending_files.length > 0) || (item.files && item.files.length > 0))">
                           <button
                             type="button"
@@ -1044,7 +1225,7 @@
                   </tr>
                 </template>
 
-                <!-- CHỜ PHÂN LOẠI (OUT-OF-CHECKLIST STAGED FILES INSIDE TABLE BELOW THEAD) -->
+                <!-- CHỜ PHÂN LOẠI (OUT-OF-CHECKLIST STAGED FILES) -->
                 <tr
                   x-cloak
                   x-show="selectedVessel?.unclassified_files && selectedVessel.unclassified_files.length > 0"
@@ -1101,16 +1282,16 @@
                           <div class="flex flex-wrap items-center gap-1.5" x-show="canEdit()">
                             <select
                               x-model="stagedDocTypes[uFile.id]"
-                              x-init="if (!stagedDocTypes[uFile.id]) stagedDocTypes[uFile.id] = 'SHIP_PARTICULARS'"
-                              class="h-6 px-1.5 rounded bg-white border border-amber-300 text-[11px] font-mono-code text-slate-800 max-w-[180px] focus:outline-none"
+                              x-init="if (!stagedDocTypes[uFile.id]) stagedDocTypes[uFile.id] = getAssignableCodes()[0] || 'LOA'"
+                              class="h-6 px-1.5 rounded bg-white border border-amber-300 text-[11px] font-mono-code text-slate-800 max-w-[210px] focus:outline-none"
                             >
-                              <template x-for="code in standardDocCodes" :key="code">
+                              <template x-for="code in getAssignableCodes()" :key="code">
                                 <option :value="code" x-text="code + ' · ' + docTypeShortLabel(code)"></option>
                               </template>
                             </select>
                             <button
                               type="button"
-                              @click="confirmStagedFile(uFile.id, stagedDocTypes[uFile.id] || 'SHIP_PARTICULARS')"
+                              @click="confirmStagedFile(uFile.id, stagedDocTypes[uFile.id] || getAssignableCodes()[0] || 'LOA')"
                               class="h-6 px-2 rounded bg-[#10B981] hover:bg-emerald-600 text-white text-[11px] font-semibold transition whitespace-nowrap"
                               x-text="t('btnAssignShort')"
                             ></button>
@@ -1134,7 +1315,7 @@
                   </td>
                 </tr>
 
-                <!-- ROW 11 (BOTTOM): HỒ SƠ BỔ SUNG / SUPPLEMENTARY DOCS (SKY-BLUE #0284C7) -->
+                <!-- BOTTOM ROW: HỒ SƠ BỔ SUNG / SUPPLEMENTARY DOCS (SKY-BLUE #0284C7) -->
                 <tr class="bg-sky-50/45 border-t-2 border-sky-200 hover:bg-sky-50/80 transition-colors align-top">
                   <td class="py-2.5 px-3.5">
                     <div class="flex items-center gap-2 min-w-0">
@@ -1179,7 +1360,7 @@
                             ></a>
                             <span
                               class="text-[10px] text-slate-400 font-mono-code truncate shrink"
-                              x-text="(sf.uploaded_by || 'ops') + ' · ' + formatTimeOnly(sf.uploaded_at)"
+                              x-text="(sf.uploaded_by || 'sgcl') + ' · ' + formatTimeOnly(sf.uploaded_at)"
                             ></span>
                           </div>
 
@@ -1262,8 +1443,7 @@
                       class="h-7 px-2 rounded enterprise-border bg-white font-mono-code text-xs font-medium text-slate-800 disabled:opacity-50"
                     >
                       <option value="ADMIN" :selected="u.role === 'ADMIN'">ADMIN</option>
-                      <option value="OPS" :selected="u.role === 'OPS'">OPS</option>
-                      <option value="VIEWER" :selected="u.role === 'VIEWER'">VIEWER</option>
+                      <option value="SGCL" :selected="u.role === 'SGCL'">SGCL</option>
                     </select>
                   </td>
                   <td class="py-3 px-4">
@@ -1365,9 +1545,9 @@
     </div>
 
     <!-- ========================================================================= -->
-    <!-- VIEW 3B: AUDIT LOGS (ADMIN ONLY - TIMEZONE CONVERTED)                     -->
+    <!-- VIEW 3B: AUDIT LOGS (ADMIN + SGCL - TIMEZONE CONVERTED)                   -->
     <!-- ========================================================================= -->
-    <div x-show="activeTab === 'audit' && currentUser?.role === 'ADMIN'" class="flex-1 p-6 overflow-y-auto">
+    <div x-show="activeTab === 'audit' && canEdit()" class="flex-1 p-6 overflow-y-auto">
       <div class="max-w-5xl mx-auto space-y-4">
         <div class="flex items-center justify-between">
           <div>
@@ -1427,7 +1607,7 @@
   </div>
 
   <!-- ========================================================================= -->
-  <!-- MODAL: TẠO LỊCH TÀU HÀNG LOẠT (3 LOẠI TÀU MỚI + MÚI GIỜ ĐANG CHỌN)        -->
+  <!-- MODAL: TẠO LỊCH TÀU HÀNG LOẠT (FULL SGCL METADATA + ETA ALARM)            -->
   <!-- ========================================================================= -->
   <div
     x-cloak
@@ -1436,14 +1616,14 @@
   >
     <div
       @click.away="showBatchModal = false"
-      class="bg-white rounded-xl enterprise-border shadow-xl max-w-2xl w-full overflow-hidden"
+      class="bg-white rounded-xl enterprise-border shadow-xl max-w-4xl w-full overflow-hidden"
     >
       <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
         <h3 class="text-sm font-bold text-slate-900" x-text="t('modalCreateTitle')"></h3>
         <button type="button" @click="showBatchModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
       </div>
 
-      <div class="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
+      <div class="p-5 space-y-3.5 max-h-[75vh] overflow-y-auto">
         <div class="flex items-center justify-between flex-wrap gap-2">
           <span class="text-xs text-slate-500">
             <span x-text="t('modalCreateHint')"></span>
@@ -1466,39 +1646,137 @@
         </div>
 
         <template x-for="(row, index) in batchRows" :key="index">
-          <div class="grid grid-cols-12 gap-2.5 items-center">
-            <div class="col-span-4">
-              <input
-                type="text"
-                x-model="row.vessel_name"
-                :placeholder="t('vesselNamePlaceholder')"
-                class="w-full h-9 px-2.5 rounded-md enterprise-border text-xs uppercase font-medium focus:outline-none focus:border-slate-900"
-              />
-            </div>
-            <div class="col-span-3">
-              <select
-                x-model="row.vessel_type"
-                class="w-full h-9 px-2 rounded-md enterprise-border text-xs bg-white focus:outline-none focus:border-slate-900"
-              >
-                <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')">Tàu hàng rời</option>
-                <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')">Tàu hàng thiết bị</option>
-                <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')">Tàu hàng đóng bao</option>
-              </select>
-            </div>
-            <div class="col-span-4">
-              <input
-                type="datetime-local"
-                x-model="row.eta"
-                class="w-full h-9 px-2.5 rounded-md enterprise-border text-xs font-mono-code focus:outline-none focus:border-slate-900"
-              />
-            </div>
-            <div class="col-span-1 text-right">
+          <div class="rounded-xl enterprise-border bg-[#F8FAFC] p-3.5 space-y-3 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="font-mono-code text-[11px] font-bold text-slate-600" x-text="'#' + (index + 1) + ' · ' + (row.vessel_name || t('newVesselLabel'))"></span>
               <button
                 type="button"
                 @click="removeBatchRow(index)"
                 :disabled="batchRows.length <= 1"
-                class="text-slate-400 hover:text-red-600 disabled:opacity-30 text-xs px-1"
+                class="text-slate-400 hover:text-red-600 disabled:opacity-30 text-xs px-1.5"
               >✕</button>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('vesselNameLabel')"></label>
+                <input
+                  type="text"
+                  x-model="row.vessel_name"
+                  :placeholder="t('vesselNamePlaceholder')"
+                  class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs uppercase font-semibold focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div class="sm:col-span-3">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('portOpLabel')"></label>
+                <select
+                  x-model="row.port_operation"
+                  class="w-full h-8 px-2 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+                >
+                  <option value="LOADING_PORT" x-text="portOpCodeLabel('LOADING_PORT')"></option>
+                  <option value="DISCHARGING_PORT" x-text="portOpCodeLabel('DISCHARGING_PORT')"></option>
+                </select>
+              </div>
+
+              <div class="sm:col-span-2">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('vesselTypeLabel')"></label>
+                <select
+                  x-model="row.vessel_type"
+                  class="w-full h-8 px-2 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+                >
+                  <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')"></option>
+                  <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')"></option>
+                  <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')"></option>
+                </select>
+              </div>
+
+              <div class="sm:col-span-3">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('portNameLabel')"></label>
+                <input
+                  type="text"
+                  x-model="row.port_name"
+                  :placeholder="t('portNamePlaceholder')"
+                  class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1">
+                  <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)
+                </label>
+                <input
+                  type="datetime-local"
+                  x-model="row.eta"
+                  class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs font-mono-code focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('cargoInfoLabel')"></label>
+                <input
+                  type="text"
+                  x-model="row.cargo_info"
+                  :placeholder="t('cargoInfoPlaceholder')"
+                  class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('alarmBeforeHoursLabel')"></label>
+                <div class="flex items-center gap-1">
+                  <button
+                    type="button"
+                    @click="row.alert_enabled = !row.alert_enabled"
+                    class="h-8 px-2 rounded-md border text-[11px] font-semibold transition shrink-0"
+                    :class="row.alert_enabled ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-white text-slate-400 border-slate-200'"
+                  >
+                    <span x-text="row.alert_enabled ? '🔔 ON' : '🔕 OFF'"></span>
+                  </button>
+                  <button type="button" @click="row.alert_before_hours = 12; row.alert_enabled = true" class="h-8 px-1.5 rounded border text-[11px] font-mono-code" :class="Number(row.alert_before_hours) === 12 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">12h</button>
+                  <button type="button" @click="row.alert_before_hours = 24; row.alert_enabled = true" class="h-8 px-1.5 rounded border text-[11px] font-mono-code" :class="Number(row.alert_before_hours) === 24 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">24h</button>
+                  <button type="button" @click="row.alert_before_hours = 48; row.alert_enabled = true" class="h-8 px-1.5 rounded border text-[11px] font-mono-code" :class="Number(row.alert_before_hours) === 48 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">48h</button>
+                  <input
+                    type="number"
+                    min="0"
+                    max="720"
+                    step="0.5"
+                    x-model.number="row.alert_before_hours"
+                    class="w-16 h-8 px-1.5 rounded-md enterprise-border bg-white font-mono-code text-xs focus:outline-none focus:border-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('subAgentLabel')"></label>
+                <input
+                  type="text"
+                  x-model="row.sub_agent"
+                  :placeholder="t('subAgentPlaceholder')"
+                  class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div class="sm:col-span-4">
+                <label class="block text-[11px] font-medium text-slate-600 mb-1" x-text="t('boardingAgentLabel')"></label>
+                <input
+                  type="text"
+                  x-model="row.boarding_agent"
+                  :placeholder="t('boardingAgentPlaceholder')"
+                  class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div class="sm:col-span-4 flex items-end pb-1">
+                <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-white px-2.5 py-1.5 rounded-md enterprise-border w-full">
+                  <input
+                    type="checkbox"
+                    x-model="row.is_agricultural"
+                    class="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
+                  />
+                  <span class="text-[11px] font-medium text-slate-700" x-text="t('agriCheckboxLabel')"></span>
+                </label>
+              </div>
             </div>
           </div>
         </template>
@@ -1523,7 +1801,7 @@
   </div>
 
   <!-- ========================================================================= -->
-  <!-- MODAL: CHỈNH SỬA THÔNG TIN TÀU & ETA (3 LOẠI TÀU MỚI)                    -->
+  <!-- MODAL: CHỈNH SỬA THÔNG TIN TÀU & BÁO THỨC ETA                             -->
   <!-- ========================================================================= -->
   <div
     x-cloak
@@ -1532,44 +1810,136 @@
   >
     <div
       @click.away="showEditVesselModal = false"
-      class="bg-white rounded-xl enterprise-border shadow-xl max-w-md w-full overflow-hidden"
+      class="bg-white rounded-xl enterprise-border shadow-xl max-w-xl w-full overflow-hidden"
     >
       <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
         <h3 class="text-sm font-bold text-slate-900" x-text="t('modalEditTitle')"></h3>
         <button type="button" @click="showEditVesselModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
       </div>
 
-      <form @submit.prevent="submitEditVessel()" class="p-5 space-y-3.5 text-xs">
-        <div>
-          <label class="block font-medium text-slate-700 mb-1" x-text="t('vesselNameLabel')"></label>
-          <input
-            type="text"
-            x-model="editVesselForm.vessel_name"
-            required
-            class="w-full h-9 px-3 rounded-md enterprise-border uppercase font-semibold focus:outline-none focus:border-slate-900"
-          />
+      <form @submit.prevent="submitEditVessel()" class="p-5 space-y-3 text-xs max-h-[80vh] overflow-y-auto">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-medium text-slate-700 mb-1" x-text="t('vesselNameLabel')"></label>
+            <input
+              type="text"
+              x-model="editVesselForm.vessel_name"
+              required
+              class="w-full h-9 px-3 rounded-md enterprise-border uppercase font-semibold focus:outline-none focus:border-slate-900"
+            />
+          </div>
+
+          <div>
+            <label class="block font-medium text-slate-700 mb-1" x-text="t('vesselTypeLabel')"></label>
+            <select
+              x-model="editVesselForm.vessel_type"
+              class="w-full h-9 px-2.5 rounded-md enterprise-border bg-white focus:outline-none focus:border-slate-900"
+            >
+              <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')"></option>
+              <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')"></option>
+              <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')"></option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block font-medium text-slate-700 mb-1" x-text="t('portOpLabel')"></label>
+            <select
+              x-model="editVesselForm.port_operation"
+              class="w-full h-9 px-2.5 rounded-md enterprise-border bg-white focus:outline-none focus:border-slate-900"
+            >
+              <option value="LOADING_PORT" x-text="portOpCodeLabel('LOADING_PORT')"></option>
+              <option value="DISCHARGING_PORT" x-text="portOpCodeLabel('DISCHARGING_PORT')"></option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block font-medium text-slate-700 mb-1" x-text="t('portNameLabel')"></label>
+            <input
+              type="text"
+              x-model="editVesselForm.port_name"
+              :placeholder="t('portNamePlaceholder')"
+              class="w-full h-9 px-3 rounded-md enterprise-border focus:outline-none focus:border-slate-900"
+            />
+          </div>
+
+          <div>
+            <label class="block font-medium text-slate-700 mb-1">
+              <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)
+            </label>
+            <input
+              type="datetime-local"
+              x-model="editVesselForm.eta"
+              required
+              class="w-full h-9 px-3 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
+            />
+          </div>
+
+          <div>
+            <label class="block font-medium text-slate-700 mb-1" x-text="t('cargoInfoLabel')"></label>
+            <input
+              type="text"
+              x-model="editVesselForm.cargo_info"
+              :placeholder="t('cargoInfoPlaceholder')"
+              class="w-full h-9 px-3 rounded-md enterprise-border focus:outline-none focus:border-slate-900"
+            />
+          </div>
+
+          <div>
+            <label class="block font-medium text-slate-700 mb-1" x-text="t('subAgentLabel')"></label>
+            <input
+              type="text"
+              x-model="editVesselForm.sub_agent"
+              :placeholder="t('subAgentPlaceholder')"
+              class="w-full h-9 px-3 rounded-md enterprise-border focus:outline-none focus:border-slate-900"
+            />
+          </div>
+
+          <div>
+            <label class="block font-medium text-slate-700 mb-1" x-text="t('boardingAgentLabel')"></label>
+            <input
+              type="text"
+              x-model="editVesselForm.boarding_agent"
+              :placeholder="t('boardingAgentPlaceholder')"
+              class="w-full h-9 px-3 rounded-md enterprise-border focus:outline-none focus:border-slate-900"
+            />
+          </div>
         </div>
-        <div>
-          <label class="block font-medium text-slate-700 mb-1" x-text="t('vesselTypeLabel')"></label>
-          <select
-            x-model="editVesselForm.vessel_type"
-            class="w-full h-9 px-2.5 rounded-md enterprise-border bg-white focus:outline-none focus:border-slate-900"
-          >
-            <option value="BULK_CARRIER" x-text="vesselTypeCodeLabel('BULK_CARRIER')">Tàu hàng rời</option>
-            <option value="EQUIPMENT_CARGO" x-text="vesselTypeCodeLabel('EQUIPMENT_CARGO')">Tàu hàng thiết bị</option>
-            <option value="BAGGED_CARGO" x-text="vesselTypeCodeLabel('BAGGED_CARGO')">Tàu hàng đóng bao</option>
-          </select>
+
+        <!-- Alarm Setting Row inside Edit Modal -->
+        <div class="pt-2 border-t border-[#E2E8F0] space-y-2">
+          <label class="block font-medium text-slate-700" x-text="t('alarmBeforeHoursLabel')"></label>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              @click="editVesselForm.alert_enabled = !editVesselForm.alert_enabled"
+              class="h-8 px-2.5 rounded-md border font-semibold transition"
+              :class="editVesselForm.alert_enabled ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-white text-slate-500 border-slate-200'"
+            >
+              <span x-text="editVesselForm.alert_enabled ? '🔔 ' + t('alarmOnText') : '🔕 ' + t('alarmOffLabel')"></span>
+            </button>
+            <button type="button" @click="editVesselForm.alert_before_hours = 12; editVesselForm.alert_enabled = true" class="h-8 px-2.5 rounded border font-mono-code" :class="Number(editVesselForm.alert_before_hours) === 12 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">12h</button>
+            <button type="button" @click="editVesselForm.alert_before_hours = 24; editVesselForm.alert_enabled = true" class="h-8 px-2.5 rounded border font-mono-code" :class="Number(editVesselForm.alert_before_hours) === 24 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">24h</button>
+            <button type="button" @click="editVesselForm.alert_before_hours = 48; editVesselForm.alert_enabled = true" class="h-8 px-2.5 rounded border font-mono-code" :class="Number(editVesselForm.alert_before_hours) === 48 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">48h</button>
+            <input
+              type="number"
+              min="0"
+              max="720"
+              step="0.5"
+              x-model.number="editVesselForm.alert_before_hours"
+              class="w-20 h-8 px-2 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
+            />
+          </div>
         </div>
+
         <div>
-          <label class="block font-medium text-slate-700 mb-1">
-            <span x-text="t('etaLabel')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)
+          <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-[#F8FAFC] px-3 py-2 rounded-md enterprise-border w-full">
+            <input
+              type="checkbox"
+              x-model="editVesselForm.is_agricultural"
+              class="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
+            />
+            <span class="font-medium text-slate-700" x-text="t('agriCheckboxLabel')"></span>
           </label>
-          <input
-            type="datetime-local"
-            x-model="editVesselForm.eta"
-            required
-            class="w-full h-9 px-3 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
-          />
         </div>
 
         <div class="pt-2 flex items-center justify-end gap-2">
@@ -1591,7 +1961,74 @@
   </div>
 
   <!-- ========================================================================= -->
-  <!-- MODAL: TẠO TÀI KHOẢN USER MỚI (ADMIN ONLY)                                 -->
+  <!-- MODAL: CHỈNH NHANH BÁO THỨC ETA (MỤC 1)                                    -->
+  <!-- ========================================================================= -->
+  <div
+    x-cloak
+    x-show="showQuickAlarmModal"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4"
+  >
+    <div
+      @click.away="showQuickAlarmModal = false"
+      class="bg-white rounded-xl enterprise-border shadow-xl max-w-sm w-full overflow-hidden"
+    >
+      <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
+        <h3 class="text-sm font-bold text-slate-900" x-text="t('quickAlarmTitle') + ' · ' + (selectedVessel?.vessel_name || '')"></h3>
+        <button type="button" @click="showQuickAlarmModal = false" class="text-slate-400 hover:text-slate-700 text-xs">✕</button>
+      </div>
+
+      <form @submit.prevent="submitQuickAlarm()" class="p-5 space-y-3.5 text-xs">
+        <div class="flex items-center justify-between bg-[#F8FAFC] px-3 py-2.5 rounded-lg enterprise-border">
+          <span class="font-medium text-slate-700" x-text="t('alarmEnableToggleLabel')"></span>
+          <button
+            type="button"
+            @click="quickAlarmForm.alert_enabled = !quickAlarmForm.alert_enabled"
+            class="h-7 px-3 rounded-md font-semibold border transition"
+            :class="quickAlarmForm.alert_enabled ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-white text-slate-400 border-slate-200'"
+            x-text="quickAlarmForm.alert_enabled ? '🔔 ' + t('alarmOnText') : '🔕 ' + t('alarmOffLabel')"
+          ></button>
+        </div>
+
+        <div>
+          <label class="block font-medium text-slate-700 mb-1.5" x-text="t('alarmBeforeHoursLabel')"></label>
+          <div class="flex items-center gap-1.5 mb-2">
+            <button type="button" @click="quickAlarmForm.alert_before_hours = 6; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 6 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">6h</button>
+            <button type="button" @click="quickAlarmForm.alert_before_hours = 12; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 12 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">12h</button>
+            <button type="button" @click="quickAlarmForm.alert_before_hours = 24; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 24 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">24h</button>
+            <button type="button" @click="quickAlarmForm.alert_before_hours = 36; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 36 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">36h</button>
+            <button type="button" @click="quickAlarmForm.alert_before_hours = 48; quickAlarmForm.alert_enabled = true" class="h-7 px-2.5 rounded border font-mono-code" :class="Number(quickAlarmForm.alert_before_hours) === 48 ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'">48h</button>
+          </div>
+          <input
+            type="number"
+            min="0"
+            max="720"
+            step="0.5"
+            required
+            x-model.number="quickAlarmForm.alert_before_hours"
+            class="w-full h-9 px-3 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
+          />
+        </div>
+
+        <div class="pt-1 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            @click="showQuickAlarmModal = false"
+            class="h-8 px-3 rounded-md enterprise-border bg-white text-slate-600 hover:bg-slate-50"
+            x-text="t('btnCancel')"
+          ></button>
+          <button
+            type="submit"
+            :disabled="isLoading"
+            class="h-8 px-3.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-medium"
+            x-text="t('btnSave')"
+          ></button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================= -->
+  <!-- MODAL: TẠO TÀI KHOẢN USER MỚI (ADMIN ONLY - 2 ROLES)                      -->
   <!-- ========================================================================= -->
   <div
     x-cloak
@@ -1614,7 +2051,7 @@
             type="text"
             x-model="newUserForm.username"
             required
-            placeholder="ops_lan"
+            placeholder="sgcl_nam"
             class="w-full h-8 px-2.5 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
           />
         </div>
@@ -1624,7 +2061,7 @@
             type="text"
             x-model="newUserForm.full_name"
             required
-            placeholder="Nguyễn Văn A"
+            placeholder="Nguyễn Văn Nam"
             class="w-full h-8 px-2.5 rounded-md enterprise-border focus:outline-none focus:border-slate-900"
           />
         </div>
@@ -1644,9 +2081,8 @@
             x-model="newUserForm.role"
             class="w-full h-8 px-2 rounded-md enterprise-border font-mono-code bg-white focus:outline-none focus:border-slate-900"
           >
-            <option value="OPS">OPS</option>
-            <option value="VIEWER">VIEWER</option>
-            <option value="ADMIN">ADMIN</option>
+            <option value="SGCL">SGCL (Thành viên SGCL)</option>
+            <option value="ADMIN">ADMIN (Quản trị viên)</option>
           </select>
         </div>
 
@@ -1672,7 +2108,7 @@
   <script>
     const I18N_DICT = {
       vi: {
-        loginSubtitle: 'Hệ thống kiểm tra chứng từ Pre-Arrival',
+        loginSubtitle: 'Hệ thống Kiểm tra Hồ sơ Tàu SGCL',
         username: 'Tên đăng nhập',
         password: 'Mật khẩu',
         hidePassword: 'Ẩn mật khẩu',
@@ -1681,9 +2117,8 @@
         signIn: 'Đăng nhập',
         authenticating: 'Đang xác thực...',
         demoAccountsHint: 'Tài khoản Demo (Bấm để đăng nhập 1-Click):',
-        roleAdminLabel: 'Quản trị viên (Full Access)',
-        roleOpsLabel: 'Chuyên viên Chứng từ',
-        roleViewerLabel: 'Ban Giám đốc / Cảng vụ (Chỉ xem)',
+        roleAdminLabel: 'Quản trị viên (Toàn quyền + User)',
+        roleSgclLabel: 'Thành viên SGCL (Full Nghiệp vụ)',
         navVessels: 'Lịch Tàu',
         navUsers: 'Quản lý User & Cloud',
         navAudit: 'Audit Logs',
@@ -1694,12 +2129,14 @@
         btnCreateVessel: '+ Tạo tàu',
         btnDemoMenu: 'Nạp File Demo',
         demoScenarioTitle: 'Kịch bản nhanh',
-        demoPartial: 'Nạp 6/10 chứng từ Pre-Arrival',
-        demoFull10: 'Nạp đủ 10/10 bộ Pre-Arrival',
-        demoOutChecklist: 'Nạp file ngoài checklist (Test Hồ sơ bổ sung)',
-        demoWrongVessel: 'Nạp file sai tên tàu (Chờ xác nhận)',
+        demoPartial: 'Nạp 50% chứng từ (Thiếu - Cam)',
+        demoFullVessel: 'Nạp đủ 100% bộ chứng từ tàu này',
+        demoOutChecklist: 'Nạp file ngoài checklist (Hồ sơ bổ sung)',
+        demoWrongPrefix: 'Test NOA sai tàu dạng M/V EVER GIVEN',
+        demoWrongTable: 'Test NOA sai tàu bảng Word 2 cột',
+        demoMissingName: 'Test NOA thiếu tên tàu trong file',
         demoSingleFileTitle: 'Nạp từng file lẻ (.pdf, .xlsx, .docx)',
-        demoReset: 'Khôi phục dữ liệu 3 tàu mẫu mặc định',
+        demoReset: 'Khôi phục dữ liệu 3 tàu mẫu SGCL mặc định',
         tzTitle: 'Chọn Múi giờ hiển thị',
         signOut: 'Đăng xuất',
         vesselsListTitle: 'Danh sách tàu',
@@ -1707,21 +2144,24 @@
         deselectAll: 'Bỏ chọn',
         vesselUnit: 'tàu',
         fileUnit: 'chứng từ',
+        docUnit: 'hạng mục',
         selectedCountPrefix: 'Đã chọn ',
         bulkExportBtn: '↓ Xuất báo cáo ▾',
         bulkDeleteVesselsBtn: '✕ Xóa tàu đã chọn',
+        searchPlaceholder: 'Tìm tên tàu, cảng, hàng hóa, NV hiện trường...',
+        clearSearch: 'Xóa từ khóa',
         sortEta: 'Sắp xếp: Giờ cập cảng (ETA)',
         sortStatus: 'Sắp xếp: Trạng thái hồ sơ',
         sortName: 'Sắp xếp: Tên tàu (A → Z)',
         sortAsc: '↑ Tăng',
         sortDesc: '↓ Giảm',
-        noVesselsMatch: 'Không có tàu nào khớp bộ lọc.',
+        noVesselsMatch: 'Không có tàu nào khớp bộ lọc / tìm kiếm.',
         btnEditVessel: '✎ Sửa thông tin / ETA',
         statusGreen: '✓ Đủ hồ sơ',
         statusOrange: '— Thiếu chứng từ',
         statusRed: '✕ Cần xử lý',
         etaLabel: 'Giờ cập cảng (ETA)',
-        preArrivalProgress: 'Tiến độ Pre-Arrival',
+        checklistProgressShort: 'Tiến độ',
         supplementaryDocs: 'Hồ sơ bổ sung',
         suppCode: 'HỒ SƠ BỔ SUNG',
         suppSaved: '✓ Đã lưu bổ sung',
@@ -1734,13 +2174,8 @@
         exportXlsx: 'Xuất Excel (.xlsx)',
         btnClearFiles: 'Làm trống',
         btnDeleteVessel: 'Xóa tàu',
-        conflictDupPrefix: 'Trùng loại & định dạng',
-        btnReplaceOld: '⇄ Ghi đè file cũ',
-        btnKeepBoth: 'Giữ bổ sung _(2)',
         outChecklistWarn: 'Cảnh báo: File không nằm trong checklist tiêu chuẩn!',
-        viewFile: 'Xem file',
-        btnAssignDoc: '✓ Xác nhận & Lưu Drive',
-        btnConfirmSupplementary: '✓ Xác nhận là Hồ sơ bổ sung & Lưu Drive',
+        btnReplaceOld: '⇄ Ghi đè file cũ',
         dropzoneText: 'Kéo thả chứng từ',
         dropzonePick: 'hoặc Chọn file tải lên',
         dupModeLabel: 'Khi trùng định dạng:',
@@ -1751,7 +2186,7 @@
         batchDeleteFiles: '✕ Xóa các file đã chọn',
         pendingClassifyCode: 'CHỜ PHÂN LOẠI',
         pendingClassifyName: 'Ngoài checklist tiêu chuẩn',
-        pendingClassifyHint: 'Chọn 1 trong 10 mã hoặc lưu Hồ sơ bổ sung',
+        pendingClassifyHint: 'Chọn mã checklist hoặc lưu Hồ sơ bổ sung',
         btnAssignShort: '✓ Phân loại',
         btnSuppShort: '✓ Hồ sơ bổ sung',
         dupSavedToast: 'Đã lưu bản trùng lặp _(2) — bấm ⇄ trên file để ghi đè file cũ.',
@@ -1762,13 +2197,14 @@
         openDriveTip: 'Mở file trên Google Drive',
         removeFileTip: 'Gỡ chứng từ',
         wrongVesselShort: 'Sai tàu',
+        unverifiedVesselShort: 'Chưa thấy tên tàu',
         pendingConfirm: 'Chờ xác nhận',
         matchGreen: '✓ Đạt',
         matchOrange: '— Chờ xác nhận',
         matchRed: '✕ Chưa nộp',
         btnVerifyPass: '✓ Xác nhận Đạt',
         usersTitle: 'Quản lý Tài khoản & Phân quyền (RBAC)',
-        usersSubtitle: 'Quản lý danh sách người dùng và cấp quyền truy cập hệ thống',
+        usersSubtitle: 'Admin quản lý tài khoản, phân quyền SGCL/ADMIN và khóa/mở khóa người dùng',
         btnCreateUser: '+ Tạo tài khoản',
         fullName: 'Họ và tên',
         statusHeader: 'Trạng thái',
@@ -1784,26 +2220,56 @@
         saveConnect: 'Lưu & Kết nối',
         lastSyncLabel: 'Lần đồng bộ gần nhất',
         auditTitle: 'Nhật ký Bảo mật (Audit Logs)',
-        auditSubtitle: 'Ghi nhận mọi sự kiện đăng nhập, tạo tàu, tải lên và xóa chứng từ',
+        auditSubtitle: 'Ghi nhận mọi sự kiện đăng nhập, tạo/sửa tàu, tải lên và xóa chứng từ',
         refresh: 'Làm mới',
         timeHeader: 'Thời gian',
         actionHeader: 'Hành động',
         detailsHeader: 'Chi tiết',
         noAuditLogs: 'Chưa có bản ghi nhật ký nào.',
-        modalCreateTitle: 'Tạo lịch tàu cập cảng',
-        modalCreateHint: 'Nhập Tên tàu, Loại tàu và Giờ dự kiến đến (ETA)',
+        modalCreateTitle: 'Tạo lịch tàu cập cảng SGCL',
+        modalCreateHint: 'Nhập đầy đủ thông tin tàu, tác nghiệp cảng, hàng hóa, nhân sự & báo thức trước ETA',
+        newVesselLabel: 'Tàu mới',
         btnFillSample: 'Điền mẫu',
         btnAddRow: '+ Thêm dòng',
-        vesselNamePlaceholder: 'Tên tàu (VD: MV PACIFIC)',
+        vesselNamePlaceholder: 'Tên tàu (VD: MV HAI AN)',
         btnCancel: 'Hủy',
         btnSubmitCreate: 'Tạo lịch tàu',
-        modalEditTitle: 'Sửa thông tin tàu & Giờ cập cảng (ETA)',
+        modalEditTitle: 'Sửa thông tin tàu, tác nghiệp & Báo thức ETA',
         vesselNameLabel: 'Tên tàu',
         vesselTypeLabel: 'Loại tàu',
+        portOpLabel: 'Loại cảng (Xếp / Dỡ)',
+        portNameLabel: 'Cảng tàu cập',
+        portNamePlaceholder: 'VD: Cảng Phú Mỹ, Cảng Cát Lái',
+        cargoInfoLabel: 'Tên hàng & ĐVT',
+        cargoInfoPlaceholder: 'VD: Hàng rời - Gạo - 100.000 MTS',
+        subAgentLabel: 'Đại lý tiếp nhận (bên thứ 3)',
+        subAgentPlaceholder: 'Để trống nếu SGCL trực tiếp',
+        boardingAgentLabel: 'NV hiện trường chính',
+        boardingAgentPlaceholder: 'VD: Nguyễn Văn Hùng',
+        agriCheckboxLabel: 'Hàng nông sản (Thêm kiểm dịch thực vật - Phito)',
+        alarmBeforeHoursLabel: 'Cảnh báo trước ETA (giờ)',
+        alarmEnableToggleLabel: 'Trạng thái báo thức ETA',
+        alarmOnText: 'Bật báo thức',
+        alarmOffLabel: 'Tắt',
+        quickAlarmTitle: 'Cài đặt Báo thức ETA',
+        beforePrefix: 'Trước ',
+        alarmCenterTitle: 'Cảnh báo tàu sắp cập cảng',
+        alarmActiveSuffix: 'tàu đang tới hạn cảnh báo',
+        enableNotifBtn: 'Bật thông báo',
+        muteSeenAlarmBtn: 'Tắt tiếng / Đã xem',
+        unmuteAlarmBtn: 'Bật lại âm thanh',
+        missingDocsPrefix: 'Thiếu',
+        noActiveAlarms: 'Hiện chưa có tàu nào lọt ngưỡng cảnh báo ETA.',
+        phitoBadge: 'Nông sản / Phito',
+        metaPortLabel: 'Cảng tàu cập',
+        metaCargoLabel: 'Tên hàng & ĐVT',
+        metaAgentLabel: 'Đại lý tiếp nhận & NV hiện trường',
+        metaBoardingShort: 'NV',
+        sgclDirect: 'SGCL trực tiếp',
         btnSave: 'Lưu thay đổi',
       },
       en: {
-        loginSubtitle: 'Pre-Arrival Maritime Document Checklist',
+        loginSubtitle: 'SGCL Maritime Port-Call Document Checklist',
         username: 'Username',
         password: 'Password',
         hidePassword: 'Hide',
@@ -1812,9 +2278,8 @@
         signIn: 'Sign In',
         authenticating: 'Authenticating...',
         demoAccountsHint: 'Demo Accounts (Click for 1-Click Login):',
-        roleAdminLabel: 'Administrator (Full Access)',
-        roleOpsLabel: 'Documentation Officer',
-        roleViewerLabel: 'Director / Port Authority (Read-Only)',
+        roleAdminLabel: 'Administrator (Full + User Mgmt)',
+        roleSgclLabel: 'SGCL Member (Full Operations)',
         navVessels: 'Vessels',
         navUsers: 'Users & Cloud',
         navAudit: 'Audit Logs',
@@ -1825,12 +2290,14 @@
         btnCreateVessel: '+ New Vessel',
         btnDemoMenu: 'Demo Files',
         demoScenarioTitle: 'Quick Scenarios',
-        demoPartial: 'Load 6/10 Pre-Arrival Docs',
-        demoFull10: 'Load Full 10/10 Pre-Arrival Set',
+        demoPartial: 'Load 50% Active Checklist (Incomplete)',
+        demoFullVessel: 'Load 100% Active Checklist (Complete)',
         demoOutChecklist: 'Load Out-of-Checklist File (Supplementary)',
-        demoWrongVessel: 'Load Wrong-Vessel File (Pending Confirm)',
+        demoWrongPrefix: 'Test Wrong-Vessel NOA (M/V EVER GIVEN)',
+        demoWrongTable: 'Test Wrong-Vessel NOA (Word 2-Col Table)',
+        demoMissingName: 'Test Missing-Vessel NOA (Fail-Closed)',
         demoSingleFileTitle: 'Load Single File (.pdf, .xlsx, .docx)',
-        demoReset: 'Reset 3 Default Sample Vessels',
+        demoReset: 'Reset Default SGCL Sample Vessels',
         tzTitle: 'Select Display Timezone',
         signOut: 'Sign Out',
         vesselsListTitle: 'Vessels List',
@@ -1838,21 +2305,24 @@
         deselectAll: 'Clear',
         vesselUnit: 'vessels',
         fileUnit: 'files',
+        docUnit: 'docs',
         selectedCountPrefix: 'Selected ',
         bulkExportBtn: '↓ Export Report ▾',
         bulkDeleteVesselsBtn: '✕ Delete Selected',
+        searchPlaceholder: 'Search vessel, port, cargo, agent...',
+        clearSearch: 'Clear search',
         sortEta: 'Sort: Vessel ETA',
         sortStatus: 'Sort: Compliance Status',
         sortName: 'Sort: Vessel Name (A → Z)',
         sortAsc: '↑ Asc',
         sortDesc: '↓ Desc',
-        noVesselsMatch: 'No vessels match filter.',
+        noVesselsMatch: 'No vessels match filter / search.',
         btnEditVessel: '✎ Edit Info / ETA',
         statusGreen: '✓ Verified',
         statusOrange: '— Incomplete',
         statusRed: '✕ Action Needed',
         etaLabel: 'ETA',
-        preArrivalProgress: 'Pre-Arrival Progress',
+        checklistProgressShort: 'Progress',
         supplementaryDocs: 'Supplementary Docs',
         suppCode: 'SUPPLEMENTARY',
         suppSaved: '✓ Supplementary Saved',
@@ -1865,13 +2335,8 @@
         exportXlsx: 'Export Excel (.xlsx)',
         btnClearFiles: 'Clear Files',
         btnDeleteVessel: 'Delete Vessel',
-        conflictDupPrefix: 'Duplicate type & ext',
+        outChecklistWarn: 'Warning: File does not match standard checklist items!',
         btnReplaceOld: '⇄ Replace Existing',
-        btnKeepBoth: 'Keep _(2)',
-        outChecklistWarn: 'Warning: File does not match the 10 standard Pre-Arrival documents!',
-        viewFile: 'Preview',
-        btnAssignDoc: '✓ Assign & Save Drive',
-        btnConfirmSupplementary: '✓ Save as Supplementary Docs to Drive',
         dropzoneText: 'Drag & drop files',
         dropzonePick: 'or Browse files',
         dupModeLabel: 'On duplicate ext:',
@@ -1882,10 +2347,10 @@
         batchDeleteFiles: '✕ Delete Selected Files',
         pendingClassifyCode: 'PENDING CLASSIFY',
         pendingClassifyName: 'Out-of-Checklist Docs',
-        pendingClassifyHint: 'Assign standard code or save as Supplementary',
+        pendingClassifyHint: 'Assign checklist code or save as Supplementary',
         btnAssignShort: '✓ Assign',
         btnSuppShort: '✓ Supplementary',
-        dupSavedToast: 'Duplicate extension saved as _(2) — click ⇄ on the file row to replace.',
+        dupSavedToast: 'Duplicate extension saved as _(2) — click ⇄ on file row to replace.',
         colCode: 'Doc Code',
         colDocType: 'Document Type',
         colSubmitted: 'Submitted Files',
@@ -1893,13 +2358,14 @@
         openDriveTip: 'Open file in Google Drive',
         removeFileTip: 'Remove document',
         wrongVesselShort: 'Mismatch',
+        unverifiedVesselShort: 'Vessel not found in file',
         pendingConfirm: 'Pending Confirm',
         matchGreen: '✓ Verified',
         matchOrange: '— Pending Confirm',
         matchRed: '✕ Missing',
         btnVerifyPass: '✓ Verify',
         usersTitle: 'User Management & RBAC',
-        usersSubtitle: 'Manage portal users and access permissions',
+        usersSubtitle: 'Manage SGCL/ADMIN portal users, roles, and account lock state',
         btnCreateUser: '+ Create User',
         fullName: 'Full Name',
         statusHeader: 'Status',
@@ -1922,15 +2388,45 @@
         detailsHeader: 'Details',
         noAuditLogs: 'No audit logs recorded.',
         modalCreateTitle: 'Create Port-Call Schedule',
-        modalCreateHint: 'Enter Vessel Name, Vessel Type and ETA',
+        modalCreateHint: 'Enter vessel details, port operation, cargo, agents & ETA alarm',
+        newVesselLabel: 'New Vessel',
         btnFillSample: 'Fill Sample',
         btnAddRow: '+ Add Row',
-        vesselNamePlaceholder: 'Vessel Name (e.g. MV PACIFIC)',
+        vesselNamePlaceholder: 'Vessel Name (e.g. MV HAI AN)',
         btnCancel: 'Cancel',
         btnSubmitCreate: 'Create Vessels',
-        modalEditTitle: 'Edit Vessel Info & ETA',
+        modalEditTitle: 'Edit Vessel Info, Port & ETA Alarm',
         vesselNameLabel: 'Vessel Name',
         vesselTypeLabel: 'Vessel Type',
+        portOpLabel: 'Port Operation',
+        portNameLabel: 'Port Name',
+        portNamePlaceholder: 'e.g. Phu My Port, Cat Lai Port',
+        cargoInfoLabel: 'Cargo & Unit',
+        cargoInfoPlaceholder: 'e.g. Bulk Rice - 100,000 MTS',
+        subAgentLabel: 'Sub-Agent (3rd Party)',
+        subAgentPlaceholder: 'Leave empty if SGCL Direct',
+        boardingAgentLabel: 'Boarding Agent',
+        boardingAgentPlaceholder: 'e.g. Nguyen Van Hung',
+        agriCheckboxLabel: 'Agricultural Cargo (Add Phytosanitary - Phito)',
+        alarmBeforeHoursLabel: 'ETA Alarm (hours before)',
+        alarmEnableToggleLabel: 'ETA Alarm Active',
+        alarmOnText: 'Enabled',
+        alarmOffLabel: 'Off',
+        quickAlarmTitle: 'ETA Alarm Settings',
+        beforePrefix: 'Alert ',
+        alarmCenterTitle: 'Approaching ETA Alarms',
+        alarmActiveSuffix: 'vessels approaching ETA alert',
+        enableNotifBtn: 'Enable Alerts',
+        muteSeenAlarmBtn: 'Mute / Mark Seen',
+        unmuteAlarmBtn: 'Unmute',
+        missingDocsPrefix: 'Missing',
+        noActiveAlarms: 'No vessels currently inside ETA alert threshold.',
+        phitoBadge: 'Agri / Phito',
+        metaPortLabel: 'Port Name',
+        metaCargoLabel: 'Cargo & Unit',
+        metaAgentLabel: 'Sub-Agent & Boarding Agent',
+        metaBoardingShort: 'BA',
+        sgclDirect: 'SGCL Direct',
         btnSave: 'Save Changes',
       }
     };
@@ -1941,72 +2437,57 @@
       BAGGED_CARGO: { vi: 'Tàu hàng đóng bao', en: 'Bagged Cargo Vessel' },
     };
 
+    const PORT_OPERATION_LABELS = {
+      LOADING_PORT: { vi: 'Cảng xếp hàng', en: 'Loading Port', short_vi: 'Xếp', short_en: 'Load' },
+      DISCHARGING_PORT: { vi: 'Cảng dỡ hàng', en: 'Discharging Port', short_vi: 'Dỡ', short_en: 'Disch' },
+    };
+
     const DOC_TYPE_LABELS = {
-      SHIP_PARTICULARS: {
-        vi: 'Bản khai thông tin tàu (Ship’s Particulars)',
-        en: 'Ship’s Particulars',
-        short_vi: 'Thông tin tàu',
-        short_en: 'Ship Particulars',
-      },
-      LOA: {
-        vi: 'Giấy ủy quyền Đại lý (LOA – Letter Appointment)',
-        en: 'Letter of Appointment (LOA)',
-        short_vi: 'Ủy quyền Đại lý',
-        short_en: 'Letter of Appointment',
-      },
-      SI: {
-        vi: 'Shipping Instruction - SI',
-        en: 'Shipping Instruction (SI)',
-        short_vi: 'Shipping Instruction',
-        short_en: 'Shipping Instruction',
-      },
-      CREW_LIST: {
-        vi: 'Danh sách thuyền viên & Bản khai hành lý (Crew List & Crew Effect Declaration)',
-        en: 'Crew List & Crew Effect Declaration',
-        short_vi: 'Thuyền viên & Hành lý',
-        short_en: 'Crew List & Effect',
-      },
-      SPECIAL_DECLARATION: {
-        vi: 'Bản khai các danh mục đặc biệt (Vũ khí, Tiền Mặt....)',
-        en: 'Special Declarations (Arms, Cash, etc.)',
-        short_vi: 'Danh mục đặc biệt',
-        short_en: 'Special Declarations',
-      },
-      HEALTH_DECLARATION: {
-        vi: 'Thông báo tình trạng y tế tàu (Maritime Declaration of Health)',
-        en: 'Maritime Declaration of Health',
-        short_vi: 'Y tế tàu',
-        short_en: 'Health Declaration',
-      },
-      NOA: {
-        vi: 'Thông báo tàu đến (NOA – Notice of Arrival)',
-        en: 'Notice of Arrival (NOA)',
-        short_vi: 'Thông báo tàu đến',
-        short_en: 'Notice of Arrival',
-      },
-      STOWAGE_PLAN: {
-        vi: 'Sơ đồ xếp hàng (SP - Stowage Plan) & Sơ đồ các hầm hàng (Hatch Cover/Hold Plan)',
-        en: 'Stowage Plan & Hatch Cover/Hold Plan',
-        short_vi: 'Sơ đồ xếp hàng / Hầm',
-        short_en: 'Stowage & Hold Plan',
-      },
-      CARGO_MANIFEST: {
-        vi: 'Bản lược khai hàng hóa (Cargo Manifest)',
-        en: 'Cargo Manifest',
-        short_vi: 'Lược khai hàng hóa',
-        short_en: 'Cargo Manifest',
-      },
-      BILL_OF_LADING: {
-        vi: 'Vận đơn đường biển (B/L – Bill of Lading)',
-        en: 'Bill of Lading (B/L)',
-        short_vi: 'Vận đơn B/L',
-        short_en: 'Bill of Lading',
-      },
+      LOA: { vi: 'LOA - Letter of Appointment', en: 'LOA - Letter of Appointment', short: 'Letter Appointment', purpose_vi: 'Xác nhận chỉ định đại lý tại cảng', purpose_en: 'Confirm agency appointment at port' },
+      NOA: { vi: 'NOA - Notice of Arrival', en: 'NOA - Notice of Arrival', short: 'Notice of Arrival', purpose_vi: 'Thông báo thời gian tàu dự kiến đến', purpose_en: 'Pre-arrival time & vessel notification' },
+      SI: { vi: 'SI - Shipping Instruction', en: 'SI - Shipping Instruction', short: 'Shipping Instruction', purpose_vi: 'Cung cấp thông tin phục vụ lập vận đơn, hướng dẫn lô hàng', purpose_en: 'B/L preparation & shipment instructions' },
+      CARGO_MANIFEST: { vi: 'Cargo Manifest', en: 'Cargo Manifest', short: 'Cargo Manifest', purpose_vi: 'Bản lược khai chi tiết hàng hóa trên tàu', purpose_en: 'Detailed declaration of cargo on board' },
+      BILL_OF_LADING: { vi: 'B/L - Bill of Lading', en: 'B/L - Bill of Lading', short: 'Bill of Lading', purpose_vi: 'Vận đơn đường biển chứng nhận quyền sở hữu hàng', purpose_en: 'Ocean Bill of Lading cargo title' },
+      PHYTOSANITARY: { vi: 'Giấy chứng nhận kiểm dịch thực vật (Phytosanitary Certificate)', en: 'Phytosanitary Certificate (Phito)', short: 'Phytosanitary (Phito)', purpose_vi: 'Kiểm dịch thực vật đối với hàng nông sản', purpose_en: 'Plant quarantine for agricultural cargo' },
+      STOWAGE_PLAN: { vi: 'SP - Stowage Plan', en: 'SP - Stowage Plan', short: 'Stowage Plan', purpose_vi: 'Sơ đồ xếp hàng chi tiết theo từng hầm hàng', purpose_en: 'Cargo stowage & hold distribution plan' },
+      GENERAL_DECL: { vi: 'General Declaration', en: 'General Declaration', short: 'General Decl', purpose_vi: 'Khai báo thông tin chung của tàu', purpose_en: 'IMO general vessel declaration' },
+      SHIPS_CERTS: { vi: 'Ship’s Certificates', en: 'Ship’s Certificates', short: 'Ship’s Certs', purpose_vi: 'Kiểm tra giấy chứng nhận của tàu', purpose_en: 'Statutory vessel certificates' },
+      LIST_OF_CERTS: { vi: 'List of Certificates – Excel', en: 'List of Certificates – Excel', short: 'Cert List (Excel)', purpose_vi: 'Tổng hợp danh sách giấy chứng nhận', purpose_en: 'Consolidated certificate register' },
+      CREW_LICENSES: { vi: 'Crew Licenses – COE/COC', en: 'Crew Licenses – COE/COC', short: 'Crew COE/COC', purpose_vi: 'Kiểm tra chứng chỉ chuyên môn thuyền viên', purpose_en: 'Crew competency certificates' },
+      ARRIVAL_DRAFT: { vi: 'Estimated Arrival Draft', en: 'Estimated Arrival Draft', short: 'Arrival Draft', purpose_vi: 'Cung cấp mớn nước dự kiến khi tàu đến', purpose_en: 'Expected arrival draft fwd & aft' },
+      ROB: { vi: 'ROB (FO/DO/FW)', en: 'ROB (FO/DO/FW)', short: 'ROB Bunkers', purpose_vi: 'Cung cấp lượng nhiên liệu, dầu và nước ngọt còn lại', purpose_en: 'Remaining On Board FO/DO/FW' },
+      LAST_PORT_CLEARANCE: { vi: 'Last Port Clearance', en: 'Last Port Clearance', short: 'Port Clearance', purpose_vi: 'Thông tin về cảng tàu vừa rời', purpose_en: 'Clearance from previous port' },
+      VN_DECLARATION: { vi: 'Vietnam – Declaration Form', en: 'Vietnam – Declaration Form', short: 'VN Declaration', purpose_vi: 'Khai báo theo quy định cảng Việt Nam', purpose_en: 'Vietnamese port authority forms' },
+      VOYAGE_MEMO: { vi: 'Voyage Memo', en: 'Voyage Memo', short: 'Voyage Memo', purpose_vi: 'Thông tin hành trình phục vụ phối hợp nghiệp vụ', purpose_en: 'Voyage itinerary memo' },
+      PILOTAGE_INWARD: { vi: 'Pilotage Order – Inward', en: 'Pilotage Order – Inward', short: 'Pilotage Order', purpose_vi: 'Chuẩn bị yêu cầu hoa tiêu đưa tàu vào cảng', purpose_en: 'Inward pilotage order' },
+      MATES_RECEIPT: { vi: 'Mate’s Receipt', en: 'Mate’s Receipt', short: 'Mate’s Receipt', purpose_vi: 'Biên lai thuyền phó xác nhận hàng hóa thực tế', purpose_en: 'Mate’s receipt confirming cargo' },
+    };
+
+    const CODE_TO_SAMPLE_FILE = {
+      LOA: '01_loa_appointment.pdf',
+      NOA: '02_noa_notice_of_arrival.pdf',
+      SI: '03_shipping_instruction.docx',
+      GENERAL_DECL: '04_general_declaration.docx',
+      SHIPS_CERTS: '05_ships_certificates.pdf',
+      LIST_OF_CERTS: '06_list_of_certificates.xlsx',
+      CREW_LICENSES: '07_crew_licenses_coe_coc.docx',
+      ARRIVAL_DRAFT: '08_estimated_arrival_draft.pdf',
+      ROB: '09_rob_bunker_freshwater.pdf',
+      LAST_PORT_CLEARANCE: '10_last_port_clearance.pdf',
+      VN_DECLARATION: '11_vietnam_declaration_form.pdf',
+      VOYAGE_MEMO: '12_voyage_memo.pdf',
+      PILOTAGE_INWARD: '13_pilotage_order_inward.pdf',
+      CARGO_MANIFEST: '14_cargo_manifest.pdf',
+      BILL_OF_LADING: '15_bill_of_lading.pdf',
+      STOWAGE_PLAN: '16_stowage_plan.xlsx',
+      PHYTOSANITARY: '17_phytosanitary_certificate.pdf',
+      MATES_RECEIPT: '18_mates_receipt.pdf',
     };
 
     function portCallApp() {
       const savedLang = localStorage.getItem('portcall_lang');
       const savedTz = localStorage.getItem('portcall_tz');
+      const supportsNotif = typeof window !== 'undefined' && 'Notification' in window;
 
       return {
         authChecked: true,
@@ -2015,7 +2496,6 @@
         showPassword: false,
         loginError: '',
 
-        // Language & Timezone Preferences (persisted in localStorage)
         lang: (savedLang === 'en' || savedLang === 'vi') ? savedLang : 'vi',
         tzOffset: (savedTz !== null && !isNaN(parseFloat(savedTz))) ? parseFloat(savedTz) : 7,
 
@@ -2027,6 +2507,7 @@
         selectedVesselId: null,
         selectedVesselIds: [],
         filterColor: 'ALL',
+        searchQuery: '',
 
         sortBy: 'ETA',
         sortDir: 'asc',
@@ -2034,8 +2515,10 @@
         showDemoMenu: false,
         showExportMenu: false,
         showBulkExportMenu: false,
+        showAlarmDropdown: false,
         showBatchModal: false,
         showEditVesselModal: false,
+        showQuickAlarmModal: false,
         showCreateUserModal: false,
         isDraggingOverMain: false,
         dragOverVesselId: null,
@@ -2043,15 +2526,41 @@
         isSyncingDrive: false,
         driveAutoSyncTimer: null,
 
+        // ETA Alarm Runtime State (Mục 1)
+        nowMs: Date.now(),
+        alarmTimer: null,
+        alarmMuted: false,
+        triggeredAlarmKeys: {},
+        supportsNotification: supportsNotif,
+        notificationPermission: supportsNotif ? Notification.permission : 'denied',
+
         replaceOnUpload: false,
         selectedFileIds: [],
         stagedDocTypes: {},
 
         batchRows: [],
-        editVesselForm: { id: null, vessel_name: '', vessel_type: 'BULK_CARRIER', eta: '' },
+        editVesselForm: {
+          id: null,
+          vessel_name: '',
+          vessel_type: 'BULK_CARRIER',
+          port_operation: 'LOADING_PORT',
+          port_name: '',
+          cargo_info: '',
+          sub_agent: '',
+          boarding_agent: '',
+          is_agricultural: false,
+          alert_before_hours: 24,
+          alert_enabled: true,
+          eta: '',
+        },
+        quickAlarmForm: {
+          vessel_id: null,
+          alert_before_hours: 24,
+          alert_enabled: true,
+        },
         usersList: [],
         auditLogs: [],
-        newUserForm: { username: '', full_name: '', password: '', role: 'OPS' },
+        newUserForm: { username: '', full_name: '', password: '', role: 'SGCL' },
         gdriveStatus: {
           enabled: false,
           mode: 'LOCAL_HYBRID',
@@ -2080,6 +2589,7 @@
           const parsed = parseFloat(val);
           this.tzOffset = isNaN(parsed) ? 7 : parsed;
           localStorage.setItem('portcall_tz', String(this.tzOffset));
+          this.nowMs = Date.now();
         },
 
         tzLabel() {
@@ -2093,6 +2603,22 @@
           return `GMT${sign}${hrs}:${String(mins).padStart(2, '0')}`;
         },
 
+        normalizeSearchText(str) {
+          if (!str) return '';
+          return String(str)
+            .replace(/[Đđ]/g, 'D')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toUpperCase()
+            .replace(/\s+/g, ' ')
+            .trim();
+        },
+
+        formatHours(val) {
+          const n = Number(val ?? 24);
+          return Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10);
+        },
+
         parseToUtcMs(tsStr) {
           if (!tsStr) return null;
           const s = String(tsStr).trim();
@@ -2100,7 +2626,6 @@
             const ms = Date.parse(s.includes('T') ? s : s.replace(' ', 'T'));
             return isNaN(ms) ? null : ms;
           }
-          // Naive timestamp (no Z): legacy default GMT+7
           const normalized = (s.includes('T') ? s : s.replace(' ', 'T')) + '+07:00';
           const ms = Date.parse(normalized);
           return isNaN(ms) ? null : ms;
@@ -2120,10 +2645,6 @@
           const mi = String(shifted.getUTCMinutes()).padStart(2, '0');
           const ss = String(shifted.getUTCSeconds()).padStart(2, '0');
           return includeSeconds ? `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}` : `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
-        },
-
-        formatDateTime(tsStr, includeSeconds = false) {
-          return this.formatDisplayTime(tsStr, includeSeconds);
         },
 
         formatTimeOnly(tsStr) {
@@ -2150,7 +2671,7 @@
         },
 
         canEdit() {
-          return Boolean(this.currentUser && (this.currentUser.role === 'ADMIN' || this.currentUser.role === 'OPS'));
+          return Boolean(this.currentUser && (this.currentUser.role === 'ADMIN' || this.currentUser.role === 'SGCL'));
         },
 
         statusLabel(color) {
@@ -2170,6 +2691,21 @@
           return this.vesselTypeCodeLabel(vessel.vessel_type) || vessel.vessel_type_label || '';
         },
 
+        portOpCodeLabel(code) {
+          const meta = PORT_OPERATION_LABELS[code] || PORT_OPERATION_LABELS.LOADING_PORT;
+          return this.lang === 'en' ? meta.en : meta.vi;
+        },
+
+        portOpLabel(vessel) {
+          if (!vessel) return '';
+          return this.portOpCodeLabel(vessel.port_operation);
+        },
+
+        portOpShort(code) {
+          const meta = PORT_OPERATION_LABELS[code] || PORT_OPERATION_LABELS.LOADING_PORT;
+          return this.lang === 'en' ? meta.short_en : meta.short_vi;
+        },
+
         itemDocName(item) {
           if (!item) return '';
           const meta = DOC_TYPE_LABELS[item.doc_type];
@@ -2177,10 +2713,33 @@
           return this.lang === 'en' ? (item.doc_name_en || item.doc_name) : item.doc_name;
         },
 
+        itemDocPurpose(item) {
+          if (!item) return '';
+          const meta = DOC_TYPE_LABELS[item.doc_type];
+          if (meta) return this.lang === 'en' ? meta.purpose_en : meta.purpose_vi;
+          return this.lang === 'en' ? (item.purpose_en || '') : (item.purpose_vi || '');
+        },
+
         docTypeShortLabel(code) {
           const meta = DOC_TYPE_LABELS[code];
-          if (!meta) return code;
-          return this.lang === 'en' ? meta.short_en : meta.short_vi;
+          return meta ? meta.short : code;
+        },
+
+        getAssignableCodes() {
+          const active = (this.selectedVessel?.checklist || []).map(i => i.doc_type);
+          const extras = this.standardDocCodes.filter(c => !active.includes(c));
+          return [...active, ...extras];
+        },
+
+        pendingFileTag(pf) {
+          if (!pf) return '';
+          if (pf.error_code === 'UNVERIFIED_VESSEL') {
+            return `(${this.t('unverifiedVesselShort')} · ${this.formatTimeOnly(pf.uploaded_at)})`;
+          }
+          if (pf.detected_vessel_name) {
+            return `(${this.t('wrongVesselShort')}: ${pf.detected_vessel_name} · ${this.formatTimeOnly(pf.uploaded_at)})`;
+          }
+          return `(${this.t('pendingConfirm')} · ${this.formatTimeOnly(pf.uploaded_at)})`;
         },
 
         itemMatchLabel(item) {
@@ -2192,12 +2751,6 @@
 
         formatUnclassifiedWarning(uFile) {
           if (!uFile) return this.t('outChecklistWarn');
-          if (this.lang === 'en') {
-            if (uFile.is_wrong_vessel === 1 && uFile.detected_vessel_name) {
-              return `${this.t('outChecklistWarn')} (Vessel mismatch: ${uFile.detected_vessel_name})`;
-            }
-            return this.t('outChecklistWarn');
-          }
           return uFile.error_message || this.t('outChecklistWarn');
         },
 
@@ -2212,6 +2765,190 @@
           return `/api/vessels/batch-export/${fmt}?ids=${encodeURIComponent(ids)}&lang=${encodeURIComponent(this.lang)}&tz_offset=${encodeURIComponent(this.tzOffset)}`;
         },
 
+        // ==================== MỤC 1: ETA ALARM ENGINE ====================
+        getVesselAlarmState(vessel) {
+          if (!vessel || !vessel.alert_enabled) {
+            return { isAlarming: false, countdownText: '', diffMs: null };
+          }
+          const etaMs = this.parseToUtcMs(vessel.eta);
+          if (etaMs === null) {
+            return { isAlarming: false, countdownText: '', diffMs: null };
+          }
+          const diffMs = etaMs - this.nowMs;
+          const thresholdMs = Number(vessel.alert_before_hours ?? 24) * 3600 * 1000;
+          const pastLimitMs = -24 * 3600 * 1000;
+          const isAlarming = diffMs <= thresholdMs && diffMs >= pastLimitMs;
+          if (!isAlarming) {
+            return { isAlarming: false, countdownText: '', diffMs };
+          }
+          let countdownText = '';
+          if (diffMs > 0) {
+            const totalMins = Math.max(1, Math.ceil(diffMs / 60000));
+            const h = Math.floor(totalMins / 60);
+            const m = totalMins % 60;
+            if (this.lang === 'en') {
+              countdownText = h > 0 ? `🔔 ${h}h ${m}m to ETA` : `🔔 ${m}m to ETA`;
+            } else {
+              countdownText = h > 0 ? `🔔 Còn ${h}h ${m}p - Sắp cập cảng` : `🔔 Còn ${m}p - Sắp cập cảng`;
+            }
+          } else {
+            const pastMins = Math.abs(Math.floor(diffMs / 60000));
+            const oh = Math.floor(pastMins / 60);
+            const om = pastMins % 60;
+            countdownText = this.lang === 'en'
+              ? `🔔 ${oh}h ${om}m past ETA`
+              : `🔔 Quá ETA ${oh}h ${om}p`;
+          }
+          return { isAlarming: true, countdownText, diffMs };
+        },
+
+        alarmVessels() {
+          return (this.vessels || [])
+            .filter(v => this.getVesselAlarmState(v).isAlarming)
+            .sort((a, b) => (this.parseToUtcMs(a.eta) || 0) - (this.parseToUtcMs(b.eta) || 0));
+        },
+
+        startAlarmTimer() {
+          this.stopAlarmTimer();
+          this.checkAndDispatchAlarms();
+          this.alarmTimer = setInterval(() => {
+            this.nowMs = Date.now();
+            this.checkAndDispatchAlarms();
+          }, 30000);
+        },
+
+        stopAlarmTimer() {
+          if (this.alarmTimer) {
+            clearInterval(this.alarmTimer);
+            this.alarmTimer = null;
+          }
+        },
+
+        checkAndDispatchAlarms() {
+          this.nowMs = Date.now();
+          if (!this.currentUser || this.alarmMuted) return;
+          const active = this.alarmVessels();
+          let hasNewAlert = false;
+
+          for (const v of active) {
+            const key = `${v.id}_${v.eta}_${v.alert_before_hours}`;
+            if (!this.triggeredAlarmKeys[key]) {
+              this.triggeredAlarmKeys[key] = true;
+              hasNewAlert = true;
+              if (this.supportsNotification && Notification.permission === 'granted') {
+                try {
+                  const st = this.getVesselAlarmState(v);
+                  const missingCnt = Math.max(0, (v.total_checklist_count || 0) - (v.completed_checklist_count || 0));
+                  new Notification(`PortCall Docs · ${v.vessel_name}`, {
+                    body: `${st.countdownText} | ${v.port_name || ''} | ${missingCnt > 0 ? `Thiếu ${missingCnt} chứng từ` : 'Đủ hồ sơ'}`,
+                  });
+                } catch (e) {}
+              }
+            }
+          }
+          if (hasNewAlert) {
+            this.playAlarmChime();
+          }
+        },
+
+        playAlarmChime() {
+          if (this.alarmMuted) return;
+          try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            const ctx = new AudioCtx();
+            const now = ctx.currentTime;
+            [880, 1174.66].forEach((freq, idx) => {
+              const osc = ctx.createOscillator();
+              const gain = ctx.createGain();
+              osc.type = 'sine';
+              osc.frequency.setValueAtTime(freq, now + idx * 0.16);
+              gain.gain.setValueAtTime(0.001, now + idx * 0.16);
+              gain.gain.exponentialRampToValueAtTime(0.05, now + idx * 0.16 + 0.03);
+              gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.16 + 0.35);
+              osc.connect(gain);
+              gain.connect(ctx.destination);
+              osc.start(now + idx * 0.16);
+              osc.stop(now + idx * 0.16 + 0.36);
+            });
+          } catch (e) {}
+        },
+
+        async requestBrowserNotificationPermission() {
+          if (!this.supportsNotification) return;
+          try {
+            const res = await Notification.requestPermission();
+            this.notificationPermission = res;
+            if (res === 'granted') {
+              this.showToast(this.lang === 'en' ? 'Browser ETA notifications enabled.' : 'Đã bật thông báo trình duyệt cho ETA Alarm.', 'success');
+            }
+          } catch (e) {}
+        },
+
+        toggleAlarmDropdown() {
+          this.showAlarmDropdown = !this.showAlarmDropdown;
+          if (this.showAlarmDropdown && this.supportsNotification && Notification.permission === 'default') {
+            this.requestBrowserNotificationPermission();
+          }
+        },
+
+        acknowledgeAllAlarms() {
+          this.alarmMuted = !this.alarmMuted;
+          for (const v of this.alarmVessels()) {
+            this.triggeredAlarmKeys[`${v.id}_${v.eta}_${v.alert_before_hours}`] = true;
+          }
+          this.showToast(
+            this.alarmMuted
+              ? (this.lang === 'en' ? 'ETA alarm sound muted.' : 'Đã tắt tiếng & xác nhận đã xem cảnh báo ETA.')
+              : (this.lang === 'en' ? 'ETA alarm sound enabled.' : 'Đã bật lại âm thanh cảnh báo ETA.'),
+            'info'
+          );
+        },
+
+        async jumpToAlarmVessel(vesselId) {
+          this.showAlarmDropdown = false;
+          this.activeTab = 'vessels';
+          await this.selectVessel(vesselId);
+        },
+
+        openQuickAlarmModal() {
+          if (!this.selectedVessel) return;
+          this.quickAlarmForm = {
+            vessel_id: this.selectedVessel.id,
+            alert_before_hours: this.selectedVessel.alert_before_hours ?? 24,
+            alert_enabled: Boolean(this.selectedVessel.alert_enabled),
+          };
+          this.showQuickAlarmModal = true;
+        },
+
+        async submitQuickAlarm() {
+          if (!this.quickAlarmForm.vessel_id) return;
+          this.isLoading = true;
+          try {
+            const vid = this.quickAlarmForm.vessel_id;
+            const res = await fetch(`/api/vessels/${vid}/alarm`, {
+              method: 'PATCH',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                alert_before_hours: Number(this.quickAlarmForm.alert_before_hours ?? 24),
+                alert_enabled: Boolean(this.quickAlarmForm.alert_enabled),
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Alarm update failed');
+            this.showQuickAlarmModal = false;
+            await this.refreshAfterMutation(vid);
+            this.checkAndDispatchAlarms();
+            this.showToast(data.message, 'success');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        // ==================== TOAST & SESSION ====================
         showToast(message, type = 'info') {
           if (this.toast.timer) clearTimeout(this.toast.timer);
           this.toast.message = message;
@@ -2293,6 +3030,7 @@
 
         async logout() {
           this.stopDriveAutoSyncTimer();
+          this.stopAlarmTimer();
           try {
             await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
           } catch (e) {}
@@ -2300,6 +3038,7 @@
           this.loginError = '';
           this.loginForm.password = '';
           this.showDemoMenu = false;
+          this.showAlarmDropdown = false;
           this.vessels = [];
           this.usersList = [];
           this.auditLogs = [];
@@ -2312,7 +3051,7 @@
           this.activeTab = tab;
           if (tab === 'users' && this.currentUser?.role === 'ADMIN') {
             await Promise.all([this.loadUsers(), this.loadGdriveStatus()]);
-          } else if (tab === 'audit' && this.currentUser?.role === 'ADMIN') {
+          } else if (tab === 'audit' && this.canEdit()) {
             await this.loadAuditLogs();
           } else if (tab === 'vessels') {
             await this.fetchVessels(true);
@@ -2323,6 +3062,7 @@
         async loadWorkspaceData() {
           await Promise.all([this.loadConfig(), this.fetchVessels(false)]);
           this.startDriveAutoSyncTimer();
+          this.startAlarmTimer();
           if (this.selectedVesselId && this.gdriveStatus?.enabled) {
             this.syncVesselFromDrive(this.selectedVesselId, true);
           }
@@ -2357,7 +3097,9 @@
           if (res.ok) {
             const data = await res.json();
             this.sampleFiles = data.sample_files || [];
-            if (data.standard_doc_codes) this.standardDocCodes = data.standard_doc_codes;
+            if (data.all_standard_doc_codes || data.standard_doc_codes) {
+              this.standardDocCodes = data.all_standard_doc_codes || data.standard_doc_codes;
+            }
             if (data.gdrive) {
               this.gdriveStatus = data.gdrive;
               this.gdriveForm.bridge_url = data.gdrive.bridge_url || '';
@@ -2417,7 +3159,7 @@
           }
         },
 
-        // ==================== CORE FETCH & ZERO-REFRESH HELPERS ====================
+        // ==================== CORE FETCH, SEARCH & SORT ====================
         async fetchVessels(keepSelected = true) {
           const res = await fetch('/api/vessels', { credentials: 'same-origin' });
           if (res.status === 401) {
@@ -2465,7 +3207,6 @@
           if (targetId && this.vessels.some(v => v.id === targetId)) {
             await this.loadVesselDetail(targetId);
           }
-          // If Google Drive Bridge is syncing asynchronously, gently refresh once more so ↗ Drive links appear automatically
           const active = this.vessels.find(v => v.id === targetId);
           if (this.gdriveStatus?.enabled && active && (active.files || []).some(f => f.sync_status === 'PENDING_SYNC')) {
             setTimeout(async () => {
@@ -2480,6 +3221,22 @@
           let list = this.filterColor === 'ALL'
             ? [...this.vessels]
             : this.vessels.filter(v => v.status_color === this.filterColor);
+
+          const q = this.normalizeSearchText(this.searchQuery);
+          if (q) {
+            list = list.filter(v => {
+              const haystack = [
+                v.vessel_name,
+                v.port_name,
+                v.cargo_info,
+                v.sub_agent || 'SGCL trực tiếp SGCL Direct',
+                v.boarding_agent,
+              ]
+                .map(x => this.normalizeSearchText(x))
+                .join(' ');
+              return haystack.includes(q);
+            });
+          }
 
           const statusWeight = { RED: 1, ORANGE: 2, GREEN: 3 };
           const dir = this.sortDir === 'asc' ? 1 : -1;
@@ -2560,7 +3317,15 @@
             id: this.selectedVessel.id,
             vessel_name: this.selectedVessel.vessel_name,
             vessel_type: this.selectedVessel.vessel_type,
-            eta: this.toDatetimeLocalValue(this.selectedVessel.eta)
+            port_operation: this.selectedVessel.port_operation || 'LOADING_PORT',
+            port_name: this.selectedVessel.port_name || '',
+            cargo_info: this.selectedVessel.cargo_info || '',
+            sub_agent: this.selectedVessel.sub_agent || '',
+            boarding_agent: this.selectedVessel.boarding_agent || '',
+            is_agricultural: Boolean(this.selectedVessel.is_agricultural),
+            alert_before_hours: this.selectedVessel.alert_before_hours ?? 24,
+            alert_enabled: this.selectedVessel.alert_enabled !== undefined ? Boolean(this.selectedVessel.alert_enabled) : true,
+            eta: this.toDatetimeLocalValue(this.selectedVessel.eta),
           };
           this.showEditVesselModal = true;
         },
@@ -2577,13 +3342,22 @@
               body: JSON.stringify({
                 vessel_name: this.editVesselForm.vessel_name.trim(),
                 vessel_type: this.editVesselForm.vessel_type,
-                eta: this.localInputToUtcIso(this.editVesselForm.eta)
+                port_operation: this.editVesselForm.port_operation,
+                port_name: (this.editVesselForm.port_name || '').trim(),
+                cargo_info: (this.editVesselForm.cargo_info || '').trim(),
+                sub_agent: (this.editVesselForm.sub_agent || '').trim(),
+                boarding_agent: (this.editVesselForm.boarding_agent || '').trim(),
+                is_agricultural: Boolean(this.editVesselForm.is_agricultural),
+                alert_before_hours: Number(this.editVesselForm.alert_before_hours ?? 24),
+                alert_enabled: Boolean(this.editVesselForm.alert_enabled),
+                eta: this.localInputToUtcIso(this.editVesselForm.eta),
               })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Error updating vessel');
             this.showEditVesselModal = false;
             await this.refreshAfterMutation(targetId);
+            this.checkAndDispatchAlarms();
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2592,21 +3366,30 @@
           }
         },
 
+        _defaultBatchRow(etaIsoStr = null) {
+          const base = etaIsoStr || new Date(Date.now() + 36 * 3600 * 1000).toISOString();
+          return {
+            vessel_name: '',
+            vessel_type: 'BULK_CARRIER',
+            port_operation: 'LOADING_PORT',
+            port_name: '',
+            cargo_info: '',
+            sub_agent: '',
+            boarding_agent: '',
+            is_agricultural: false,
+            alert_before_hours: 24,
+            alert_enabled: true,
+            eta: this.toDatetimeLocalValue(base),
+          };
+        },
+
         openBatchCreateModal() {
-          const baseDate = this.formatDisplayTime(new Date().toISOString(), false).slice(0, 10);
-          this.batchRows = [
-            { vessel_name: '', vessel_type: 'BULK_CARRIER', eta: `${baseDate}T16:30` }
-          ];
+          this.batchRows = [this._defaultBatchRow()];
           this.showBatchModal = true;
         },
 
         addBatchRow() {
-          const baseDate = this.formatDisplayTime(new Date().toISOString(), false).slice(0, 10);
-          this.batchRows.push({
-            vessel_name: '',
-            vessel_type: 'BULK_CARRIER',
-            eta: `${baseDate}T18:00`
-          });
+          this.batchRows.push(this._defaultBatchRow(new Date(Date.now() + 48 * 3600 * 1000).toISOString()));
         },
 
         removeBatchRow(index) {
@@ -2614,11 +3397,35 @@
         },
 
         fillSampleBatchRows() {
-          const baseDate = this.formatDisplayTime(new Date().toISOString(), false).slice(0, 10);
+          const etaSoon = new Date(Date.now() + 14 * 3600 * 1000).toISOString();
+          const etaLater = new Date(Date.now() + 60 * 3600 * 1000).toISOString();
           this.batchRows = [
-            { vessel_name: 'MV GOLDEN LOTUS', vessel_type: 'BULK_CARRIER', eta: `${baseDate}T15:30` },
-            { vessel_name: 'MV PROJECT STAR', vessel_type: 'EQUIPMENT_CARGO', eta: `${baseDate}T19:00` },
-            { vessel_name: 'MV MEKONG RICE', vessel_type: 'BAGGED_CARGO', eta: `${baseDate}T21:00` }
+            {
+              vessel_name: 'MV GOLDEN LOTUS',
+              vessel_type: 'BULK_CARRIER',
+              port_operation: 'LOADING_PORT',
+              port_name: 'Cảng Phú Mỹ',
+              cargo_info: 'Hàng rời - Than đá - 52.000 MTS',
+              sub_agent: '',
+              boarding_agent: 'Nguyễn Văn Hùng',
+              is_agricultural: false,
+              alert_before_hours: 24,
+              alert_enabled: true,
+              eta: this.toDatetimeLocalValue(etaSoon),
+            },
+            {
+              vessel_name: 'MV MEKONG RICE',
+              vessel_type: 'BAGGED_CARGO',
+              port_operation: 'DISCHARGING_PORT',
+              port_name: 'Cảng Cát Lái',
+              cargo_info: 'Hàng đóng bao - Gạo - 100.000 MTS',
+              sub_agent: 'Đại lý Phương Nam',
+              boarding_agent: 'Trần Minh Tuấn',
+              is_agricultural: true,
+              alert_before_hours: 24,
+              alert_enabled: true,
+              eta: this.toDatetimeLocalValue(etaLater),
+            },
           ];
         },
 
@@ -2628,7 +3435,15 @@
             .map(r => ({
               vessel_name: r.vessel_name.trim(),
               vessel_type: r.vessel_type,
-              eta: this.localInputToUtcIso(r.eta)
+              port_operation: r.port_operation || 'LOADING_PORT',
+              port_name: (r.port_name || '').trim(),
+              cargo_info: (r.cargo_info || '').trim(),
+              sub_agent: (r.sub_agent || '').trim(),
+              boarding_agent: (r.boarding_agent || '').trim(),
+              is_agricultural: Boolean(r.is_agricultural),
+              alert_before_hours: Number(r.alert_before_hours ?? 24),
+              alert_enabled: Boolean(r.alert_enabled),
+              eta: this.localInputToUtcIso(r.eta),
             }));
           if (validRows.length === 0) {
             this.showToast(this.lang === 'en' ? 'Please enter vessel name.' : 'Vui lòng nhập tên tàu.', 'warning');
@@ -2649,6 +3464,7 @@
             if (newId) this.selectedVesselId = newId;
             await this.fetchVessels(true);
             if (newId) await this.loadVesselDetail(newId);
+            this.checkAndDispatchAlarms();
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -2906,34 +3722,25 @@
         async runDemoScenario(scenario) {
           if (!this.selectedVessel) return;
           const vid = this.selectedVessel.id;
+          const activeFiles = (this.selectedVessel.checklist || [])
+            .map(item => CODE_TO_SAMPLE_FILE[item.doc_type])
+            .filter(Boolean);
+
           if (scenario === 'PARTIAL_ORANGE') {
             await this.clearVesselFiles(vid, true);
-            await this.simulateUploadFiles([
-              '01_ship_particulars.pdf',
-              '02_loa_appointment.pdf',
-              '03_shipping_instruction.docx',
-              '04_crew_list_effect.docx',
-              '07_notice_of_arrival.pdf',
-              '09_cargo_manifest.pdf'
-            ]);
+            const half = Math.max(1, Math.floor(activeFiles.length / 2));
+            await this.simulateUploadFiles(activeFiles.slice(0, half));
           } else if (scenario === 'FULL_GREEN') {
             await this.clearVesselFiles(vid, true);
-            await this.simulateUploadFiles([
-              '01_ship_particulars.pdf',
-              '02_loa_appointment.pdf',
-              '03_shipping_instruction.docx',
-              '04_crew_list_effect.docx',
-              '05_special_declaration.pdf',
-              '06_maritime_health_decl.pdf',
-              '07_notice_of_arrival.pdf',
-              '08_stowage_hatch_plan.xlsx',
-              '09_cargo_manifest.pdf',
-              '10_bill_of_lading.pdf'
-            ]);
+            await this.simulateUploadFiles(activeFiles);
           } else if (scenario === 'SUPPLEMENTARY_TEST') {
             await this.simulateUploadFiles(['phu_luc_hop_dong_bo_sung.pdf']);
-          } else if (scenario === 'WRONG_VESSEL_RED') {
-            await this.simulateUploadFiles(['file_nham_tau.pdf']);
+          } else if (scenario === 'WRONG_VESSEL_PREFIX') {
+            await this.simulateUploadFiles(['test_noa_wrong_vessel_prefix.pdf']);
+          } else if (scenario === 'WRONG_VESSEL_TABLE') {
+            await this.simulateUploadFiles(['test_noa_wrong_vessel_table.docx']);
+          } else if (scenario === 'UNVERIFIED_VESSEL_NO_NAME') {
+            await this.simulateUploadFiles(['test_noa_no_vessel_name.pdf']);
           }
         },
 
@@ -3024,8 +3831,10 @@
             if (!res.ok) throw new Error(data.detail || 'Reset failed');
             this.selectedFileIds = [];
             this.selectedVesselIds = [];
+            this.triggeredAlarmKeys = {};
             await this.fetchVessels(false);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
+            this.checkAndDispatchAlarms();
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -3056,7 +3865,7 @@
             if (!res.ok) throw new Error(data.detail || 'Create user failed');
             this.usersList = data.users || [];
             this.showCreateUserModal = false;
-            this.newUserForm = { username: '', full_name: '', password: '', role: 'OPS' };
+            this.newUserForm = { username: '', full_name: '', password: '', role: 'SGCL' };
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');

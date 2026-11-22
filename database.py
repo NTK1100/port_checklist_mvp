@@ -13,104 +13,286 @@ DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
 STORAGE_ROOT = os.path.join(BASE_DIR, "storage")
 SUPPLEMENTARY_SUBFOLDER = "Hồ sơ bổ sung"
 
-STANDARD_PRE_ARRIVAL_CODES: List[str] = [
-    "SHIP_PARTICULARS",
+# ==================== BỘ CHECKLIST ĐỘNG LOADING / DISCHARGING + PHITO (18 MÃ) ====================
+
+LOADING_PORT_CODES: List[str] = [
     "LOA",
-    "SI",
-    "CREW_LIST",
-    "SPECIAL_DECLARATION",
-    "HEALTH_DECLARATION",
     "NOA",
-    "STOWAGE_PLAN",
-    "CARGO_MANIFEST",
-    "BILL_OF_LADING",
+    "SI",
+    "GENERAL_DECL",
+    "SHIPS_CERTS",
+    "LIST_OF_CERTS",
+    "CREW_LICENSES",
+    "ARRIVAL_DRAFT",
+    "ROB",
+    "LAST_PORT_CLEARANCE",
+    "VN_DECLARATION",
+    "VOYAGE_MEMO",
+    "PILOTAGE_INWARD",
 ]
 
+DISCHARGING_PORT_CODES: List[str] = [
+    "LOA",
+    "NOA",
+    "CARGO_MANIFEST",
+    "BILL_OF_LADING",
+    # PHYTOSANITARY chèn ngay vị trí thứ 5 nếu is_agricultural == True
+    "STOWAGE_PLAN",
+    "GENERAL_DECL",
+    "SHIPS_CERTS",
+    "LIST_OF_CERTS",
+    "CREW_LICENSES",
+    "ARRIVAL_DRAFT",
+    "ROB",
+    "LAST_PORT_CLEARANCE",
+    "VN_DECLARATION",
+    "VOYAGE_MEMO",
+    "PILOTAGE_INWARD",
+    "MATES_RECEIPT",
+]
+
+ALL_STANDARD_DOC_CODES: List[str] = [
+    "LOA",
+    "NOA",
+    "SI",
+    "CARGO_MANIFEST",
+    "BILL_OF_LADING",
+    "PHYTOSANITARY",
+    "STOWAGE_PLAN",
+    "GENERAL_DECL",
+    "SHIPS_CERTS",
+    "LIST_OF_CERTS",
+    "CREW_LICENSES",
+    "ARRIVAL_DRAFT",
+    "ROB",
+    "LAST_PORT_CLEARANCE",
+    "VN_DECLARATION",
+    "VOYAGE_MEMO",
+    "PILOTAGE_INWARD",
+    "MATES_RECEIPT",
+]
+
+# Alias tương thích ngược
+STANDARD_PRE_ARRIVAL_CODES: List[str] = ALL_STANDARD_DOC_CODES
+
 DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
-    "SHIP_PARTICULARS": {
-        "code": "SHIP_PARTICULARS",
-        "name": "Ship’s Particulars",
-        "en_name": "Ship’s Particulars",
-        "vn_name": "Bản khai thông tin tàu (Ship’s Particulars)",
-    },
     "LOA": {
         "code": "LOA",
-        "name": "Letter of Appointment (LOA)",
-        "en_name": "Letter of Appointment (LOA)",
-        "vn_name": "Giấy ủy quyền Đại lý (LOA – Letter Appointment)",
-    },
-    "SI": {
-        "code": "SI",
-        "name": "Shipping Instruction (SI)",
-        "en_name": "Shipping Instruction (SI)",
-        "vn_name": "Shipping Instruction - SI",
-    },
-    "CREW_LIST": {
-        "code": "CREW_LIST",
-        "name": "Crew List & Crew Effect Declaration",
-        "en_name": "Crew List & Crew Effect Declaration",
-        "vn_name": "Danh sách thuyền viên & Bản khai hành lý (Crew List & Crew Effect Declaration)",
-    },
-    "SPECIAL_DECLARATION": {
-        "code": "SPECIAL_DECLARATION",
-        "name": "Special Declarations (Arms, Cash, etc.)",
-        "en_name": "Special Declarations (Arms, Cash, etc.)",
-        "vn_name": "Bản khai các danh mục đặc biệt (Vũ khí, Tiền Mặt....)",
-    },
-    "HEALTH_DECLARATION": {
-        "code": "HEALTH_DECLARATION",
-        "name": "Maritime Declaration of Health",
-        "en_name": "Maritime Declaration of Health",
-        "vn_name": "Thông báo tình trạng y tế tàu (Maritime Declaration of Health)",
+        "name": "LOA - Letter of Appointment",
+        "en_name": "LOA - Letter of Appointment",
+        "vn_name": "LOA - Letter of Appointment",
+        "purpose_vi": "Xác nhận chỉ định đại lý tại cảng",
+        "purpose_en": "Confirm agency appointment at port",
     },
     "NOA": {
         "code": "NOA",
-        "name": "Notice of Arrival (NOA)",
-        "en_name": "Notice of Arrival (NOA)",
-        "vn_name": "Thông báo tàu đến (NOA – Notice of Arrival)",
+        "name": "NOA - Notice of Arrival",
+        "en_name": "NOA - Notice of Arrival",
+        "vn_name": "NOA - Notice of Arrival",
+        "purpose_vi": "Thông báo thời gian tàu dự kiến đến",
+        "purpose_en": "Pre-arrival time & vessel notification",
     },
-    "STOWAGE_PLAN": {
-        "code": "STOWAGE_PLAN",
-        "name": "Stowage Plan & Hatch Cover/Hold Plan",
-        "en_name": "Stowage Plan & Hatch Cover/Hold Plan",
-        "vn_name": "Sơ đồ xếp hàng (SP - Stowage Plan) & Sơ đồ các hầm hàng (Hatch Cover/Hold Plan)",
+    "SI": {
+        "code": "SI",
+        "name": "SI - Shipping Instruction",
+        "en_name": "SI - Shipping Instruction",
+        "vn_name": "SI - Shipping Instruction",
+        "purpose_vi": "Cung cấp thông tin phục vụ lập vận đơn, hướng dẫn lô hàng",
+        "purpose_en": "B/L preparation & shipment instructions",
     },
     "CARGO_MANIFEST": {
         "code": "CARGO_MANIFEST",
         "name": "Cargo Manifest",
         "en_name": "Cargo Manifest",
-        "vn_name": "Bản lược khai hàng hóa (Cargo Manifest)",
+        "vn_name": "Cargo Manifest",
+        "purpose_vi": "Bản lược khai chi tiết hàng hóa trên tàu",
+        "purpose_en": "Detailed declaration of cargo on board",
     },
     "BILL_OF_LADING": {
         "code": "BILL_OF_LADING",
-        "name": "Bill of Lading (B/L)",
-        "en_name": "Bill of Lading (B/L)",
-        "vn_name": "Vận đơn đường biển (B/L – Bill of Lading)",
+        "name": "B/L - Bill of Lading",
+        "en_name": "B/L - Bill of Lading",
+        "vn_name": "B/L - Bill of Lading",
+        "purpose_vi": "Vận đơn đường biển chứng nhận quyền sở hữu hàng",
+        "purpose_en": "Ocean Bill of Lading cargo title document",
+    },
+    "PHYTOSANITARY": {
+        "code": "PHYTOSANITARY",
+        "name": "Phytosanitary Certificate (Phito)",
+        "en_name": "Phytosanitary Certificate",
+        "vn_name": "Giấy chứng nhận kiểm dịch thực vật (Phytosanitary Certificate)",
+        "purpose_vi": "Kiểm dịch thực vật đối với hàng nông sản",
+        "purpose_en": "Plant quarantine clearance for agricultural cargo",
+    },
+    "STOWAGE_PLAN": {
+        "code": "STOWAGE_PLAN",
+        "name": "SP - Stowage Plan",
+        "en_name": "SP - Stowage Plan",
+        "vn_name": "SP - Stowage Plan",
+        "purpose_vi": "Sơ đồ xếp hàng chi tiết theo từng hầm hàng",
+        "purpose_en": "Cargo stowage & hold distribution plan",
+    },
+    "GENERAL_DECL": {
+        "code": "GENERAL_DECL",
+        "name": "General Declaration",
+        "en_name": "General Declaration",
+        "vn_name": "General Declaration",
+        "purpose_vi": "Khai báo thông tin chung của tàu",
+        "purpose_en": "IMO general vessel arrival/departure declaration",
+    },
+    "SHIPS_CERTS": {
+        "code": "SHIPS_CERTS",
+        "name": "Ship’s Certificates",
+        "en_name": "Ship’s Certificates",
+        "vn_name": "Ship’s Certificates",
+        "purpose_vi": "Kiểm tra giấy chứng nhận của tàu",
+        "purpose_en": "Statutory vessel registry, class & safety certificates",
+    },
+    "LIST_OF_CERTS": {
+        "code": "LIST_OF_CERTS",
+        "name": "List of Certificates – Excel",
+        "en_name": "List of Certificates – Excel",
+        "vn_name": "List of Certificates – Excel",
+        "purpose_vi": "Tổng hợp danh sách giấy chứng nhận",
+        "purpose_en": "Consolidated certificate validity register",
+    },
+    "CREW_LICENSES": {
+        "code": "CREW_LICENSES",
+        "name": "Crew Licenses – COE/COC",
+        "en_name": "Crew Licenses – COE/COC",
+        "vn_name": "Crew Licenses – COE/COC",
+        "purpose_vi": "Kiểm tra chứng chỉ chuyên môn thuyền viên",
+        "purpose_en": "Crew Certificates of Competency / Endorsement",
+    },
+    "ARRIVAL_DRAFT": {
+        "code": "ARRIVAL_DRAFT",
+        "name": "Estimated Arrival Draft",
+        "en_name": "Estimated Arrival Draft",
+        "vn_name": "Estimated Arrival Draft",
+        "purpose_vi": "Cung cấp mớn nước dự kiến khi tàu đến",
+        "purpose_en": "Expected arrival draft forward & aft",
+    },
+    "ROB": {
+        "code": "ROB",
+        "name": "ROB (FO/DO/FW)",
+        "en_name": "ROB (FO/DO/FW)",
+        "vn_name": "ROB (FO/DO/FW)",
+        "purpose_vi": "Cung cấp lượng nhiên liệu, dầu và nước ngọt còn lại",
+        "purpose_en": "Remaining On Board fuel oil, diesel oil & fresh water",
+    },
+    "LAST_PORT_CLEARANCE": {
+        "code": "LAST_PORT_CLEARANCE",
+        "name": "Last Port Clearance",
+        "en_name": "Last Port Clearance",
+        "vn_name": "Last Port Clearance",
+        "purpose_vi": "Thông tin về cảng tàu vừa rời",
+        "purpose_en": "Port clearance certificate from previous port",
+    },
+    "VN_DECLARATION": {
+        "code": "VN_DECLARATION",
+        "name": "Vietnam – Declaration Form",
+        "en_name": "Vietnam – Declaration Form",
+        "vn_name": "Vietnam – Declaration Form",
+        "purpose_vi": "Khai báo theo quy định cảng Việt Nam",
+        "purpose_en": "Mandatory Vietnamese port authority forms",
+    },
+    "VOYAGE_MEMO": {
+        "code": "VOYAGE_MEMO",
+        "name": "Voyage Memo",
+        "en_name": "Voyage Memo",
+        "vn_name": "Voyage Memo",
+        "purpose_vi": "Thông tin hành trình phục vụ phối hợp nghiệp vụ",
+        "purpose_en": "Voyage itinerary & port-call rotation memo",
+    },
+    "PILOTAGE_INWARD": {
+        "code": "PILOTAGE_INWARD",
+        "name": "Pilotage Order – Inward",
+        "en_name": "Pilotage Order – Inward",
+        "vn_name": "Pilotage Order – Inward",
+        "purpose_vi": "Chuẩn bị yêu cầu hoa tiêu đưa tàu vào cảng",
+        "purpose_en": "Inward pilotage request & berthing coordination",
+    },
+    "MATES_RECEIPT": {
+        "code": "MATES_RECEIPT",
+        "name": "Mate’s Receipt",
+        "en_name": "Mate’s Receipt",
+        "vn_name": "Mate’s Receipt",
+        "purpose_vi": "Biên lai thuyền phó xác nhận hàng hóa thực tế",
+        "purpose_en": "Mate’s receipt confirming cargo condition & quantity",
     },
     "SUPPLEMENTARY": {
         "code": "SUPPLEMENTARY",
         "name": "Supplementary Docs",
         "en_name": "Supplementary Docs",
         "vn_name": "Hồ sơ bổ sung",
+        "purpose_vi": "Chứng từ bổ sung lưu tại Drive/Hồ sơ bổ sung/",
+        "purpose_en": "Additional documents saved in Drive/Hồ sơ bổ sung/",
     },
     "UNCLASSIFIED": {
         "code": "UNCLASSIFIED",
         "name": "Out-of-Checklist Document",
         "en_name": "Out-of-Checklist Document",
         "vn_name": "Chứng từ ngoài checklist tiêu chuẩn",
+        "purpose_vi": "Chờ xác nhận phân loại hoặc lưu Hồ sơ bổ sung",
+        "purpose_en": "Pending classification or save as supplementary",
+    },
+}
+
+PORT_OPERATIONS: Dict[str, Dict[str, str]] = {
+    "LOADING_PORT": {
+        "code": "LOADING_PORT",
+        "label": "Cảng xếp hàng",
+        "en_label": "Loading Port",
+    },
+    "DISCHARGING_PORT": {
+        "code": "DISCHARGING_PORT",
+        "label": "Cảng dỡ hàng",
+        "en_label": "Discharging Port",
     },
 }
 
 
-def _build_pre_arrival_checklist() -> List[Dict[str, Any]]:
+def normalize_port_operation(op_input: Optional[str]) -> str:
+    if not op_input:
+        return "LOADING_PORT"
+    val = op_input.strip().upper()
+    if val in PORT_OPERATIONS:
+        return val
+    if "DISCHARG" in val or "DỠ" in val or "DO HANG" in val or "UNLOAD" in val:
+        return "DISCHARGING_PORT"
+    return "LOADING_PORT"
+
+
+def get_checklist_codes_for_vessel(port_operation: str, is_agricultural: bool = False) -> List[str]:
+    """
+    Sinh danh sách mã chứng từ chuẩn theo loại cảng & hàng nông sản (Mục 5):
+    - LOADING_PORT: 13 mục mặc định; +1 mục PHYTOSANITARY ở cuối nếu is_agricultural=True (14 mục).
+    - DISCHARGING_PORT: 16 mục mặc định; +1 mục PHYTOSANITARY tại vị trí #5 nếu is_agricultural=True (17 mục).
+    """
+    op = normalize_port_operation(port_operation)
+    if op == "DISCHARGING_PORT":
+        codes = list(DISCHARGING_PORT_CODES)
+        if is_agricultural:
+            codes.insert(4, "PHYTOSANITARY")
+        return codes
+    codes = list(LOADING_PORT_CODES)
+    if is_agricultural:
+        codes.append("PHYTOSANITARY")
+    return codes
+
+
+def _build_checklist_meta(port_operation: str, is_agricultural: bool = False) -> List[Dict[str, Any]]:
+    codes = get_checklist_codes_for_vessel(port_operation, is_agricultural)
     return [
         {
             "doc_type": code,
             "doc_name": DOC_TYPE_INFO[code]["vn_name"],
             "en_name": DOC_TYPE_INFO[code]["en_name"],
+            "purpose_vi": DOC_TYPE_INFO[code]["purpose_vi"],
+            "purpose_en": DOC_TYPE_INFO[code]["purpose_en"],
             "requires_count_match": 0,
         }
-        for code in STANDARD_PRE_ARRIVAL_CODES
+        for code in codes
     ]
 
 
@@ -119,19 +301,16 @@ VESSEL_TYPES: Dict[str, Dict[str, Any]] = {
         "code": "BULK_CARRIER",
         "label": "Tàu hàng rời",
         "en_label": "Bulk Carrier",
-        "checklist": _build_pre_arrival_checklist(),
     },
     "EQUIPMENT_CARGO": {
         "code": "EQUIPMENT_CARGO",
         "label": "Tàu hàng thiết bị",
         "en_label": "Equipment Cargo Vessel",
-        "checklist": _build_pre_arrival_checklist(),
     },
     "BAGGED_CARGO": {
         "code": "BAGGED_CARGO",
         "label": "Tàu hàng đóng bao",
         "en_label": "Bagged Cargo Vessel",
-        "checklist": _build_pre_arrival_checklist(),
     },
 }
 
@@ -143,16 +322,10 @@ DEFAULT_USERS = [
         "role": "ADMIN",
     },
     {
-        "username": "ops_kien",
-        "full_name": "Nguyễn Trung Kiên (Chuyên viên Chứng từ)",
-        "password": "Ops@123",
-        "role": "OPS",
-    },
-    {
-        "username": "viewer",
-        "full_name": "Ban Giám đốc / Cảng vụ",
-        "password": "View@123",
-        "role": "VIEWER",
+        "username": "sgcl_member",
+        "full_name": "Thành viên SGCL",
+        "password": "Sgcl@123",
+        "role": "SGCL",
     },
 ]
 
@@ -177,7 +350,6 @@ def format_timestamp_tz(ts_str: str, tz_offset_hours: float = 7.0, include_secon
         elif re.search(r"[+\-]\d{2}:\d{2}$", raw):
             dt_utc = datetime.fromisoformat(raw.replace(" ", "T")).astimezone(timezone.utc)
         else:
-            # Chuỗi cũ không có hậu tố múi giờ: giả định mặc định đang ở GMT+7
             clean = raw.replace("T", " ")
             fmt = "%Y-%m-%d %H:%M:%S" if len(clean) >= 19 else "%Y-%m-%d %H:%M"
             dt_local = datetime.strptime(clean[:19], fmt).replace(tzinfo=timezone(timedelta(hours=7)))
@@ -236,25 +408,68 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+def _sync_vessel_checklist_rows(
+    cursor: sqlite3.Cursor,
+    vessel_id: int,
+    port_operation: str,
+    is_agricultural: bool,
+) -> None:
+    """Đồng bộ bảng checklist_items theo (port_operation, is_agricultural), bảo toàn is_manual_verified."""
+    cursor.execute("SELECT doc_type, is_manual_verified FROM checklist_items WHERE vessel_id = ?", (vessel_id,))
+    old_rows = [dict(r) for r in cursor.fetchall()]
+    verified_map: Dict[str, int] = {}
+    for r in old_rows:
+        dt = r["doc_type"]
+        if dt == "MANIFEST":
+            dt = "CARGO_MANIFEST"
+        elif dt == "BL":
+            dt = "BILL_OF_LADING"
+        elif dt == "PORT_CLEARANCE":
+            dt = "LAST_PORT_CLEARANCE"
+        verified_map[dt] = max(verified_map.get(dt, 0), int(r.get("is_manual_verified") or 0))
+
+    target_items = _build_checklist_meta(port_operation, is_agricultural)
+    target_codes = [it["doc_type"] for it in target_items]
+    existing_codes = [r["doc_type"] for r in old_rows]
+
+    if existing_codes == target_codes:
+        return
+
+    cursor.execute("DELETE FROM checklist_items WHERE vessel_id = ?", (vessel_id,))
+    for item in target_items:
+        mv = verified_map.get(item["doc_type"], 0)
+        cursor.execute(
+            """
+            INSERT INTO checklist_items (
+                vessel_id, doc_type, doc_name, is_required,
+                requires_count_match, expected_count, actual_count,
+                file_count, status, note, is_manual_verified
+            ) VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'MISSING', '✕ Chưa nộp', ?)
+            """,
+            (vessel_id, item["doc_type"], item["doc_name"], mv),
+        )
+
+
 def _migrate_legacy_data_if_needed() -> None:
     """
-    Nâng cấp mượt dữ liệu DB cũ (từ các phiên bản trước hoặc khi khôi phục port_checklist_backup.db từ Drive):
-    1. Chuyển đổi 3 loại tàu cũ sang 3 loại tàu mới (BULK_CARRIER, EQUIPMENT_CARGO, BAGGED_CARGO).
-    2. Chuyển đổi mã chứng từ cũ (MANIFEST -> CARGO_MANIFEST, BL -> BILL_OF_LADING, khác -> SUPPLEMENTARY).
-    3. Đồng bộ checklist_items sang đầy đủ 10 chứng từ Pre-Arrival chuẩn.
+    Nâng cấp mượt dữ liệu DB cũ (khi chạy lại hoặc khôi phục từ Drive):
+    1. Chuyển toàn bộ user role cũ (OPS, VIEWER, khác) sang 'SGCL' (giữ nguyên ADMIN).
+    2. Chuẩn hóa tên doc_type cũ trong uploaded_files nếu tương ứng mã mới.
+    3. Đồng bộ checklist_items cho từng tàu theo port_operation & is_agricultural hiện tại.
     """
     conn = get_connection()
     cursor = conn.cursor()
 
-    # 1. Cập nhật uploaded_files doc_type cũ trước khi đồng bộ checklist
+    # 1. Migrate phân quyền về đúng 2 vai trò ADMIN & SGCL (Mục 4)
+    cursor.execute("UPDATE users SET role = 'SGCL' WHERE UPPER(role) NOT IN ('ADMIN', 'SGCL')")
+
+    # 2. Chuẩn hóa doc_type cũ -> mã mới tương ứng
     cursor.execute("UPDATE uploaded_files SET doc_type = 'CARGO_MANIFEST' WHERE doc_type = 'MANIFEST'")
     cursor.execute("UPDATE uploaded_files SET doc_type = 'BILL_OF_LADING' WHERE doc_type = 'BL'")
-    cursor.execute(
-        "UPDATE uploaded_files SET doc_type = 'SUPPLEMENTARY' WHERE doc_type IN ('VGM', 'PORT_CLEARANCE', 'MATES_RECEIPT')"
-    )
+    cursor.execute("UPDATE uploaded_files SET doc_type = 'LAST_PORT_CLEARANCE' WHERE doc_type = 'PORT_CLEARANCE'")
 
-    # 2. Kiểm tra từng tàu
-    cursor.execute("SELECT id, vessel_type, vessel_type_label FROM vessels")
+    # 3. Đồng bộ checklist từng tàu & chuẩn hóa vessel_type, port_operation
+    cursor.execute("SELECT id, vessel_type, vessel_type_label, port_operation, is_agricultural FROM vessels")
     vessel_rows = [dict(r) for r in cursor.fetchall()]
     vessels_to_recalc: List[int] = []
 
@@ -262,39 +477,20 @@ def _migrate_legacy_data_if_needed() -> None:
         vid = v["id"]
         norm_type = normalize_vessel_type(v["vessel_type"])
         v_info = VESSEL_TYPES[norm_type]
-        if v["vessel_type"] != norm_type or v["vessel_type_label"] != v_info["label"]:
+        norm_op = normalize_port_operation(v.get("port_operation"))
+        is_agri = bool(v.get("is_agricultural"))
+
+        if v["vessel_type"] != norm_type or v["vessel_type_label"] != v_info["label"] or v.get("port_operation") != norm_op:
             cursor.execute(
-                "UPDATE vessels SET vessel_type = ?, vessel_type_label = ? WHERE id = ?",
-                (norm_type, v_info["label"], vid),
+                "UPDATE vessels SET vessel_type = ?, vessel_type_label = ?, port_operation = ? WHERE id = ?",
+                (norm_type, v_info["label"], norm_op, vid),
             )
 
-        cursor.execute("SELECT doc_type, is_manual_verified FROM checklist_items WHERE vessel_id = ?", (vid,))
-        chk_rows = [dict(r) for r in cursor.fetchall()]
-        existing_types = [r["doc_type"] for r in chk_rows]
-
-        if existing_types != STANDARD_PRE_ARRIVAL_CODES:
-            verified_map: Dict[str, int] = {}
-            for r in chk_rows:
-                dt = r["doc_type"]
-                if dt == "MANIFEST":
-                    dt = "CARGO_MANIFEST"
-                elif dt == "BL":
-                    dt = "BILL_OF_LADING"
-                verified_map[dt] = max(verified_map.get(dt, 0), int(r.get("is_manual_verified") or 0))
-
-            cursor.execute("DELETE FROM checklist_items WHERE vessel_id = ?", (vid,))
-            for item in v_info["checklist"]:
-                mv = verified_map.get(item["doc_type"], 0)
-                cursor.execute(
-                    """
-                    INSERT INTO checklist_items (
-                        vessel_id, doc_type, doc_name, is_required,
-                        requires_count_match, expected_count, actual_count,
-                        file_count, status, note, is_manual_verified
-                    ) VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'MISSING', '✕ Chưa nộp', ?)
-                    """,
-                    (vid, item["doc_type"], item["doc_name"], mv),
-                )
+        cursor.execute("SELECT doc_type FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vid,))
+        existing_codes = [r["doc_type"] for r in cursor.fetchall()]
+        expected_codes = get_checklist_codes_for_vessel(norm_op, is_agri)
+        if existing_codes != expected_codes:
+            _sync_vessel_checklist_rows(cursor, vid, norm_op, is_agri)
             vessels_to_recalc.append(vid)
 
     conn.commit()
@@ -305,7 +501,7 @@ def _migrate_legacy_data_if_needed() -> None:
 
 
 def init_db() -> None:
-    """Khởi tạo các bảng SQLite, migrate cột/dữ liệu mới và seed 3 user mặc định."""
+    """Khởi tạo các bảng SQLite, migrate cột mới an toàn & seed 2 user mặc định (admin, sgcl_member)."""
     os.makedirs(STORAGE_ROOT, exist_ok=True)
     conn = get_connection()
     cursor = conn.cursor()
@@ -346,7 +542,17 @@ def init_db() -> None:
             expected_bl_count INTEGER DEFAULT 0,
             status_color TEXT DEFAULT 'RED',
             status_summary TEXT DEFAULT 'Chưa có chứng từ',
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            gdrive_folder_id TEXT DEFAULT '',
+            gdrive_folder_url TEXT DEFAULT '',
+            port_operation TEXT DEFAULT 'LOADING_PORT',
+            port_name TEXT DEFAULT '',
+            cargo_info TEXT DEFAULT '',
+            sub_agent TEXT DEFAULT '',
+            boarding_agent TEXT DEFAULT '',
+            is_agricultural INTEGER DEFAULT 0,
+            alert_before_hours REAL DEFAULT 24.0,
+            alert_enabled INTEGER DEFAULT 1
         )
     """)
 
@@ -363,6 +569,7 @@ def init_db() -> None:
             file_count INTEGER DEFAULT 0,
             status TEXT DEFAULT 'MISSING',
             note TEXT DEFAULT '✕ Chưa nộp',
+            is_manual_verified INTEGER DEFAULT 0,
             FOREIGN KEY (vessel_id) REFERENCES vessels(id) ON DELETE CASCADE
         )
     """)
@@ -386,18 +593,34 @@ def init_db() -> None:
             extracted_count INTEGER DEFAULT 0,
             extracted_codes_json TEXT DEFAULT '[]',
             extracted_text_preview TEXT DEFAULT '',
-            uploaded_by TEXT DEFAULT 'ops_kien',
+            uploaded_by TEXT DEFAULT 'sgcl_member',
             uploaded_at TEXT NOT NULL,
+            gdrive_file_id TEXT DEFAULT '',
+            gdrive_view_url TEXT DEFAULT '',
+            sync_status TEXT DEFAULT 'LOCAL',
+            sub_folder TEXT DEFAULT '',
             FOREIGN KEY (vessel_id) REFERENCES vessels(id) ON DELETE CASCADE
         )
     """)
 
+    # Migration an toàn các cột bổ sung cho DB cũ (không làm mất dữ liệu)
     cursor.execute("PRAGMA table_info(vessels)")
     vessel_cols = {row["name"] for row in cursor.fetchall()}
-    if "gdrive_folder_id" not in vessel_cols:
-        cursor.execute("ALTER TABLE vessels ADD COLUMN gdrive_folder_id TEXT DEFAULT ''")
-    if "gdrive_folder_url" not in vessel_cols:
-        cursor.execute("ALTER TABLE vessels ADD COLUMN gdrive_folder_url TEXT DEFAULT ''")
+    vessel_migrations = [
+        ("gdrive_folder_id", "TEXT DEFAULT ''"),
+        ("gdrive_folder_url", "TEXT DEFAULT ''"),
+        ("port_operation", "TEXT DEFAULT 'LOADING_PORT'"),
+        ("port_name", "TEXT DEFAULT ''"),
+        ("cargo_info", "TEXT DEFAULT ''"),
+        ("sub_agent", "TEXT DEFAULT ''"),
+        ("boarding_agent", "TEXT DEFAULT ''"),
+        ("is_agricultural", "INTEGER DEFAULT 0"),
+        ("alert_before_hours", "REAL DEFAULT 24.0"),
+        ("alert_enabled", "INTEGER DEFAULT 1"),
+    ]
+    for col_name, col_def in vessel_migrations:
+        if col_name not in vessel_cols:
+            cursor.execute(f"ALTER TABLE vessels ADD COLUMN {col_name} {col_def}")
 
     cursor.execute("PRAGMA table_info(checklist_items)")
     chk_cols = {row["name"] for row in cursor.fetchall()}
@@ -406,17 +629,18 @@ def init_db() -> None:
 
     cursor.execute("PRAGMA table_info(uploaded_files)")
     existing_cols = {row["name"] for row in cursor.fetchall()}
-    if "uploaded_by" not in existing_cols:
-        cursor.execute("ALTER TABLE uploaded_files ADD COLUMN uploaded_by TEXT DEFAULT 'ops_kien'")
-    if "gdrive_file_id" not in existing_cols:
-        cursor.execute("ALTER TABLE uploaded_files ADD COLUMN gdrive_file_id TEXT DEFAULT ''")
-    if "gdrive_view_url" not in existing_cols:
-        cursor.execute("ALTER TABLE uploaded_files ADD COLUMN gdrive_view_url TEXT DEFAULT ''")
-    if "sync_status" not in existing_cols:
-        cursor.execute("ALTER TABLE uploaded_files ADD COLUMN sync_status TEXT DEFAULT 'LOCAL'")
-    if "sub_folder" not in existing_cols:
-        cursor.execute("ALTER TABLE uploaded_files ADD COLUMN sub_folder TEXT DEFAULT ''")
+    file_migrations = [
+        ("uploaded_by", "TEXT DEFAULT 'sgcl_member'"),
+        ("gdrive_file_id", "TEXT DEFAULT ''"),
+        ("gdrive_view_url", "TEXT DEFAULT ''"),
+        ("sync_status", "TEXT DEFAULT 'LOCAL'"),
+        ("sub_folder", "TEXT DEFAULT ''"),
+    ]
+    for col_name, col_def in file_migrations:
+        if col_name not in existing_cols:
+            cursor.execute(f"ALTER TABLE uploaded_files ADD COLUMN {col_name} {col_def}")
 
+    # Seed 2 tài khoản mặc định (admin & sgcl_member)
     now_str = now_utc_iso()
     for u in DEFAULT_USERS:
         cursor.execute("SELECT id FROM users WHERE username = ?", (u["username"],))
@@ -491,6 +715,18 @@ def list_all_users() -> List[Dict[str, Any]]:
 
 # ==================== INTERNAL STORAGE PATH HELPERS (NO PATH DISCLOSURE TO CLIENT) ====================
 
+def _resolve_vessel_storage_dir(storage_folder: str) -> Optional[str]:
+    """Chuyển đổi storage_folder tương đối sang đường dẫn tuyệt đối nằm trong STORAGE_ROOT."""
+    rel_sub = re.sub(r"^(?:\./)?storage/", "", (storage_folder or "").replace("\\", "/").strip()).strip("/")
+    if not rel_sub:
+        return None
+    root_abs = os.path.abspath(STORAGE_ROOT)
+    abs_p = os.path.abspath(os.path.join(root_abs, rel_sub))
+    if not abs_p.startswith(root_abs + os.sep) and abs_p != root_abs:
+        return None
+    return abs_p
+
+
 def get_vessel_storage_abs_path(vessel_id: int) -> Optional[str]:
     """Chỉ dùng nội bộ trên Backend để lấy thư mục vật lý của tàu, tuyệt đối không trả về qua API."""
     conn = get_connection()
@@ -500,16 +736,15 @@ def get_vessel_storage_abs_path(vessel_id: int) -> Optional[str]:
     conn.close()
     if not row:
         return None
-    rel = row["storage_folder"].replace("./", "").strip("/")
-    abs_p = os.path.abspath(os.path.join(BASE_DIR, rel))
-    if not abs_p.startswith(os.path.abspath(STORAGE_ROOT)):
+    abs_p = _resolve_vessel_storage_dir(row["storage_folder"])
+    if not abs_p:
         return None
     os.makedirs(abs_p, exist_ok=True)
     return abs_p
 
 
 def get_vessel_folder_meta_internal(vessel_id: int) -> Dict[str, str]:
-    """Lấy tên thư mục chuẩn (VD: 2026-10-26_MV_BINH_HOA) và gdrive_folder_id phục vụ đồng bộ Google Drive."""
+    """Lấy tên thư mục chuẩn và gdrive_folder_id phục vụ đồng bộ Google Drive."""
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
@@ -546,15 +781,15 @@ def get_file_record_internal(file_id: int) -> Optional[Dict[str, Any]]:
     v_row = cursor.fetchone()
     conn.close()
     if v_row:
-        rel_folder = v_row["storage_folder"].replace("./", "").strip("/")
-        abs_vessel = os.path.abspath(os.path.join(BASE_DIR, rel_folder))
-        sub = sanitize_sub_folder(f_dict.get("sub_folder") or "")
-        target_dir = os.path.join(abs_vessel, sub) if sub else abs_vessel
-        f_dict["sub_folder"] = sub
-        f_dict["abs_vessel_folder"] = abs_vessel
-        f_dict["abs_file_path"] = os.path.abspath(
-            os.path.join(target_dir, os.path.basename(f_dict["stored_filename"]))
-        )
+        abs_vessel = _resolve_vessel_storage_dir(v_row["storage_folder"])
+        if abs_vessel:
+            sub = sanitize_sub_folder(f_dict.get("sub_folder") or "")
+            target_dir = os.path.join(abs_vessel, sub) if sub else abs_vessel
+            f_dict["sub_folder"] = sub
+            f_dict["abs_vessel_folder"] = abs_vessel
+            f_dict["abs_file_path"] = os.path.abspath(
+                os.path.join(target_dir, os.path.basename(f_dict["stored_filename"]))
+            )
         f_dict["vessel_name"] = v_row["vessel_name"]
         f_dict["voyage_no"] = v_row["voyage_no"]
         f_dict["vessel_folder_name"] = v_row["storage_folder"].replace("./storage/", "").strip("/") or (
@@ -571,10 +806,26 @@ def create_vessel(
     vessel_type: str,
     voyage_no: str = "",
     eta_date_override: Optional[str] = None,
+    port_operation: str = "LOADING_PORT",
+    port_name: str = "",
+    cargo_info: str = "",
+    sub_agent: str = "",
+    boarding_agent: str = "",
+    is_agricultural: bool = False,
+    alert_before_hours: float = 24.0,
+    alert_enabled: bool = True,
 ) -> Dict[str, Any]:
-    """Tạo tàu mới với 1 trong 3 loại tàu và tự sinh đủ 10 chứng từ Pre-Arrival."""
+    """Tạo tàu mới với đầy đủ metadata SGCL, ETA Alarm & tự sinh Checklist động theo Cảng xếp/dỡ + Phito."""
     v_type_code = normalize_vessel_type(vessel_type)
     v_type_info = VESSEL_TYPES[v_type_code]
+    v_op_code = normalize_port_operation(port_operation)
+    is_agri_int = 1 if is_agricultural else 0
+    try:
+        alarm_hours = max(0.0, float(alert_before_hours if alert_before_hours is not None else 24.0))
+    except Exception:
+        alarm_hours = 24.0
+    alarm_en_int = 1 if (alert_enabled is None or bool(alert_enabled)) else 0
+
     v_name_clean = vessel_name.strip().upper()
     voyage_clean = (voyage_no or "").strip().upper()
     eta_clean = (eta or now_utc_iso()).strip()
@@ -595,8 +846,10 @@ def create_vessel(
         INSERT INTO vessels (
             vessel_name, voyage_no, eta, eta_date,
             vessel_type, vessel_type_label, storage_folder,
-            expected_bl_count, status_color, status_summary, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'RED', 'Chưa có chứng từ', ?)
+            expected_bl_count, status_color, status_summary, created_at,
+            port_operation, port_name, cargo_info, sub_agent, boarding_agent,
+            is_agricultural, alert_before_hours, alert_enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'RED', 'Chưa có chứng từ', ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             v_name_clean,
@@ -607,18 +860,26 @@ def create_vessel(
             v_type_info["label"],
             rel_storage_folder,
             now_str,
+            v_op_code,
+            (port_name or "").strip(),
+            (cargo_info or "").strip(),
+            (sub_agent or "").strip(),
+            (boarding_agent or "").strip(),
+            is_agri_int,
+            alarm_hours,
+            alarm_en_int,
         ),
     )
     vessel_id = cursor.lastrowid
 
-    for item in v_type_info["checklist"]:
+    for item in _build_checklist_meta(v_op_code, bool(is_agri_int)):
         cursor.execute(
             """
             INSERT INTO checklist_items (
                 vessel_id, doc_type, doc_name, is_required,
                 requires_count_match, expected_count, actual_count,
-                file_count, status, note
-            ) VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'MISSING', '✕ Chưa nộp')
+                file_count, status, note, is_manual_verified
+            ) VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'MISSING', '✕ Chưa nộp', 0)
             """,
             (vessel_id, item["doc_type"], item["doc_name"]),
         )
@@ -633,8 +894,19 @@ def update_vessel_info(
     vessel_name: str,
     eta: str,
     vessel_type: Optional[str] = None,
+    port_operation: Optional[str] = None,
+    port_name: Optional[str] = None,
+    cargo_info: Optional[str] = None,
+    sub_agent: Optional[str] = None,
+    boarding_agent: Optional[str] = None,
+    is_agricultural: Optional[bool] = None,
+    alert_before_hours: Optional[float] = None,
+    alert_enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Cập nhật Tên tàu, Giờ ETA và Loại tàu (kèm đổi tên thư mục lưu trữ nếu thay đổi)."""
+    """
+    Cập nhật thông tin tàu, ETA, metadata SGCL & báo thức.
+    Nếu port_operation hoặc is_agricultural thay đổi -> đồng bộ lại Checklist mà vẫn giữ nguyên các file hợp lệ đã nộp.
+    """
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM vessels WHERE id = ?", (vessel_id,))
@@ -651,6 +923,25 @@ def update_vessel_info(
     eta_date = extract_date_str(eta_clean)
     v_type_code = normalize_vessel_type(vessel_type) if vessel_type else normalize_vessel_type(old_vessel["vessel_type"])
     v_type_info = VESSEL_TYPES[v_type_code]
+
+    v_op_code = normalize_port_operation(port_operation) if port_operation is not None else normalize_port_operation(old_vessel.get("port_operation"))
+    v_port_name = old_vessel.get("port_name", "") if port_name is None else port_name.strip()
+    v_cargo_info = old_vessel.get("cargo_info", "") if cargo_info is None else cargo_info.strip()
+    v_sub_agent = old_vessel.get("sub_agent", "") if sub_agent is None else sub_agent.strip()
+    v_boarding_agent = old_vessel.get("boarding_agent", "") if boarding_agent is None else boarding_agent.strip()
+    v_is_agri = int(bool(is_agricultural)) if is_agricultural is not None else int(bool(old_vessel.get("is_agricultural")))
+
+    if alert_before_hours is not None:
+        try:
+            v_alarm_hours = max(0.0, float(alert_before_hours))
+        except Exception:
+            v_alarm_hours = float(old_vessel.get("alert_before_hours") if old_vessel.get("alert_before_hours") is not None else 24.0)
+    else:
+        v_alarm_hours = float(old_vessel.get("alert_before_hours") if old_vessel.get("alert_before_hours") is not None else 24.0)
+
+    v_alarm_enabled = int(bool(alert_enabled)) if alert_enabled is not None else int(
+        old_vessel.get("alert_enabled") if old_vessel.get("alert_enabled") is not None else 1
+    )
 
     old_folder_meta = get_vessel_folder_meta_internal(vessel_id)
     old_abs_folder = get_vessel_storage_abs_path(vessel_id)
@@ -673,11 +964,31 @@ def update_vessel_info(
     cursor.execute(
         """
         UPDATE vessels
-        SET vessel_name = ?, eta = ?, eta_date = ?, vessel_type = ?, vessel_type_label = ?, storage_folder = ?
+        SET vessel_name = ?, eta = ?, eta_date = ?, vessel_type = ?, vessel_type_label = ?, storage_folder = ?,
+            port_operation = ?, port_name = ?, cargo_info = ?, sub_agent = ?, boarding_agent = ?,
+            is_agricultural = ?, alert_before_hours = ?, alert_enabled = ?
         WHERE id = ?
         """,
-        (v_name_clean, eta_clean, eta_date, v_type_code, v_type_info["label"], new_rel_storage_folder, vessel_id),
+        (
+            v_name_clean,
+            eta_clean,
+            eta_date,
+            v_type_code,
+            v_type_info["label"],
+            new_rel_storage_folder,
+            v_op_code,
+            v_port_name,
+            v_cargo_info,
+            v_sub_agent,
+            v_boarding_agent,
+            v_is_agri,
+            v_alarm_hours,
+            v_alarm_enabled,
+            vessel_id,
+        ),
     )
+
+    _sync_vessel_checklist_rows(cursor, vessel_id, v_op_code, bool(v_is_agri))
 
     conn.commit()
     conn.close()
@@ -688,15 +999,42 @@ def update_vessel_info(
     return detail
 
 
+def update_vessel_alarm(
+    vessel_id: int,
+    alert_before_hours: Optional[float] = None,
+    alert_enabled: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Cập nhật nhanh cấu hình cảnh báo trước giờ tàu cập cảng (ETA Alarm)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, alert_before_hours, alert_enabled FROM vessels WHERE id = ?", (vessel_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return {}
+
+    cur_hours = float(row["alert_before_hours"] if row["alert_before_hours"] is not None else 24.0)
+    cur_en = int(row["alert_enabled"] if row["alert_enabled"] is not None else 1)
+
+    new_hours = max(0.0, float(alert_before_hours)) if alert_before_hours is not None else cur_hours
+    new_en = (1 if alert_enabled else 0) if alert_enabled is not None else cur_en
+
+    cursor.execute(
+        "UPDATE vessels SET alert_before_hours = ?, alert_enabled = ? WHERE id = ?",
+        (new_hours, new_en, vessel_id),
+    )
+    conn.commit()
+    conn.close()
+    return get_vessel_detail(vessel_id)
+
+
 def get_next_sequence_number(
     vessel_id: int,
     doc_type: str,
     file_ext: str = "",
     conn: Optional[sqlite3.Connection] = None,
 ) -> int:
-    """
-    Tính số thứ tự cho file mới theo (vessel_id, doc_type, file_ext).
-    """
+    """Tính số thứ tự cho file mới theo (vessel_id, doc_type, file_ext)."""
     should_close = False
     if conn is None:
         conn = get_connection()
@@ -725,11 +1063,11 @@ def get_next_sequence_number(
 
 def recalculate_vessel_status(vessel_id: int) -> Dict[str, Any]:
     """
-    Tính toán lại trạng thái Checklist (không đếm B/L, bỏ ngoặc B/L):
+    Tính toán lại trạng thái Checklist động của tàu:
     - Chưa có file: MISSING -> '✕ Chưa nộp' (RED)
-    - Có file chờ xác nhận (sai tàu): INCOMPLETE -> '— Chờ xác nhận' (ORANGE)
+    - Có file chờ xác nhận (WRONG_VESSEL / UNVERIFIED_VESSEL): INCOMPLETE -> '— Chờ xác nhận' (ORANGE)
     - Có file hợp lệ / đã xác nhận: COMPLETED -> '✓ Đạt' (GREEN)
-    - Hồ sơ bổ sung (SUPPLEMENTARY): tách riêng ở dòng cuối màu #0284C7 (Sky-600).
+    - Hồ sơ bổ sung (SUPPLEMENTARY hoặc file không nằm trong bộ checklist hiện tại): tách riêng màu #0284C7.
     """
     conn = get_connection()
     cursor = conn.cursor()
@@ -745,13 +1083,22 @@ def recalculate_vessel_status(vessel_id: int) -> Dict[str, Any]:
 
     cursor.execute("SELECT * FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
     checklist_items = [dict(r) for r in cursor.fetchall()]
+    active_codes = {item["doc_type"] for item in checklist_items}
 
     total_files = len(files)
     all_wrong_vessel_files = [f for f in files if f["is_wrong_vessel"] == 1]
-    unclassified_files = [f for f in files if f["doc_type"] == "UNCLASSIFIED"]
-    pending_row_files = [f for f in files if f["is_wrong_vessel"] == 1 and f["doc_type"] != "UNCLASSIFIED"]
+    wrong_mismatch_files = [f for f in all_wrong_vessel_files if f.get("error_code") != "UNVERIFIED_VESSEL"]
+    unverified_vessel_files = [f for f in all_wrong_vessel_files if f.get("error_code") == "UNVERIFIED_VESSEL"]
+    unclassified_files = [
+        f
+        for f in files
+        if f["doc_type"] == "UNCLASSIFIED" or (f["is_wrong_vessel"] == 1 and f["doc_type"] not in active_codes)
+    ]
+    pending_row_files = [
+        f for f in files if f["is_wrong_vessel"] == 1 and f["doc_type"] in active_codes
+    ]
     valid_standard_files = [
-        f for f in files if f["is_wrong_vessel"] == 0 and f["doc_type"] not in ("UNCLASSIFIED", "SUPPLEMENTARY")
+        f for f in files if f["is_wrong_vessel"] == 0 and f["doc_type"] in active_codes
     ]
 
     all_required_completed = True
@@ -787,13 +1134,17 @@ def recalculate_vessel_status(vessel_id: int) -> Dict[str, Any]:
             (f_count, f_count, status, note, item["id"]),
         )
 
-    # Trạng thái tổng thể của tàu
     if total_files == 0:
         status_color = "RED"
         status_summary = "Cần xử lý · Chưa có chứng từ"
     elif len(all_wrong_vessel_files) > 0:
         status_color = "RED"
-        status_summary = f"Cần xử lý · {len(all_wrong_vessel_files)} chứng từ sai tên tàu"
+        warn_parts = []
+        if wrong_mismatch_files:
+            warn_parts.append(f"{len(wrong_mismatch_files)} chứng từ sai tên tàu")
+        if unverified_vessel_files:
+            warn_parts.append(f"{len(unverified_vessel_files)} chứng từ chưa xác minh tên tàu")
+        status_summary = "Cần xử lý · " + " · ".join(warn_parts)
     elif not all_required_completed or len(unclassified_files) > 0:
         status_color = "ORANGE"
         parts = []
@@ -839,12 +1190,6 @@ def _sanitize_file_for_response(r: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _build_standardized_match_info(item: Dict[str, Any], pending_files: List[Dict[str, Any]]) -> Dict[str, str]:
-    """
-    Quy toàn bộ cột ĐỐI CHIẾU về 3 trạng thái sạch sẽ (KHÔNG hiển thị số đếm B/L):
-    1. Chưa nộp: RED '✕ Chưa nộp' / '✕ Missing'
-    2. Chờ xác nhận: ORANGE '— Chờ xác nhận' / '— Pending Confirm'
-    3. Đạt: GREEN '✓ Đạt' / '✓ Verified'
-    """
     valid_count = len(item.get("files") or [])
     if len(pending_files) > 0 or (item.get("status") == "INCOMPLETE" and valid_count > 0):
         return {
@@ -866,9 +1211,7 @@ def _build_standardized_match_info(item: Dict[str, Any], pending_files: List[Dic
 
 
 def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
-    """
-    Lấy thông tin chi tiết của 1 tàu kèm 10 hạng mục Pre-Arrival Checklist & danh sách Hồ sơ bổ sung.
-    """
+    """Lấy thông tin chi tiết của 1 tàu kèm Checklist động, Hồ sơ bổ sung & cấu hình Báo thức ETA."""
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -887,6 +1230,23 @@ def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
     vessel["vessel_type_label"] = v_type_meta["label"]
     vessel["vessel_type_en_label"] = v_type_meta["en_label"]
 
+    v_op_code = normalize_port_operation(vessel.get("port_operation"))
+    v_op_meta = PORT_OPERATIONS[v_op_code]
+    vessel["port_operation"] = v_op_code
+    vessel["port_operation_label"] = v_op_meta["label"]
+    vessel["port_operation_en_label"] = v_op_meta["en_label"]
+    vessel["port_name"] = vessel.get("port_name") or ""
+    vessel["cargo_info"] = vessel.get("cargo_info") or ""
+    vessel["sub_agent"] = vessel.get("sub_agent") or ""
+    vessel["boarding_agent"] = vessel.get("boarding_agent") or ""
+    vessel["is_agricultural"] = bool(vessel.get("is_agricultural"))
+    vessel["alert_before_hours"] = float(
+        vessel["alert_before_hours"] if vessel.get("alert_before_hours") is not None else 24.0
+    )
+    vessel["alert_enabled"] = bool(
+        vessel["alert_enabled"] if vessel.get("alert_enabled") is not None else 1
+    )
+
     cursor.execute("SELECT * FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
     checklist = [dict(r) for r in cursor.fetchall()]
 
@@ -895,15 +1255,29 @@ def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
 
     conn.close()
 
-    unclassified_files = [f for f in files if f["doc_type"] == "UNCLASSIFIED"]
-    wrong_vessel_files = [f for f in files if f["is_wrong_vessel"] == 1 and f["doc_type"] != "UNCLASSIFIED"]
-    supplementary_files = [f for f in files if f["doc_type"] == "SUPPLEMENTARY" and f["is_wrong_vessel"] == 0]
+    active_codes = {item["doc_type"] for item in checklist}
+
+    unclassified_files = [
+        f
+        for f in files
+        if f["doc_type"] == "UNCLASSIFIED" or (f["is_wrong_vessel"] == 1 and f["doc_type"] not in active_codes)
+    ]
+    wrong_vessel_files = [
+        f for f in files if f["is_wrong_vessel"] == 1 and f["doc_type"] in active_codes
+    ]
+    supplementary_files = [
+        f
+        for f in files
+        if f["is_wrong_vessel"] == 0 and (f["doc_type"] == "SUPPLEMENTARY" or (f["doc_type"] != "UNCLASSIFIED" and f["doc_type"] not in active_codes))
+    ]
 
     for item in checklist:
         d_type = item["doc_type"]
         d_info = DOC_TYPE_INFO.get(d_type, {})
         item["doc_name"] = d_info.get("vn_name", item["doc_name"])
         item["doc_name_en"] = d_info.get("en_name", d_info.get("name", item["doc_name"]))
+        item["purpose_vi"] = d_info.get("purpose_vi", "")
+        item["purpose_en"] = d_info.get("purpose_en", "")
         item["files"] = [f for f in files if f["doc_type"] == d_type and f["is_wrong_vessel"] == 0]
         item["pending_files"] = [f for f in wrong_vessel_files if f["doc_type"] == d_type]
         m_info = _build_standardized_match_info(item, item["pending_files"])
@@ -911,7 +1285,9 @@ def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
         item["match_label"] = m_info["match_label"]
         item["match_label_en"] = m_info["match_label_en"]
 
-    completed_items = sum(1 for item in checklist if item["status"] == "COMPLETED" and len(item["files"]) > 0 and len(item["pending_files"]) == 0)
+    completed_items = sum(
+        1 for item in checklist if item["status"] == "COMPLETED" and len(item["files"]) > 0 and len(item["pending_files"]) == 0
+    )
     total_items = len(checklist)
 
     vessel["checklist"] = checklist

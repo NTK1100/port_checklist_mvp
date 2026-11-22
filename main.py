@@ -50,8 +50,13 @@ from database import (
     sanitize_sub_folder,
     SUPPLEMENTARY_SUBFOLDER,
     STANDARD_PRE_ARRIVAL_CODES,
+    ALL_STANDARD_DOC_CODES,
+    LOADING_PORT_CODES,
+    DISCHARGING_PORT_CODES,
+    PORT_OPERATIONS,
     VESSEL_TYPES,
     DOC_TYPE_INFO,
+    update_vessel_alarm,
     STORAGE_ROOT,
     DB_PATH,
 )
@@ -59,8 +64,10 @@ from parser_engine import parse_and_validate_file, build_standardized_filename, 
 from generate_samples import (
     seed_initial_vessels,
     generate_all_sample_files,
+    generate_sample_file_for_vessel,
     SAMPLE_DIR,
     SAMPLE_DESCRIPTIONS,
+    WRONG_VESSEL_TEST_FILES,
     create_pdf_file,
 )
 from gdrive_bridge_client import (
@@ -96,7 +103,7 @@ os.makedirs(FONTS_DIR, exist_ok=True)
 
 app = FastAPI(
     title="PortCall Docs",
-    version="3.0.0",
+    version="4.0.0",
 )
 
 
@@ -112,6 +119,14 @@ class VesselCreateItem(BaseModel):
     eta: str
     vessel_type: str
     voyage_no: Optional[str] = ""
+    port_operation: Optional[str] = "LOADING_PORT"
+    port_name: Optional[str] = ""
+    cargo_info: Optional[str] = ""
+    sub_agent: Optional[str] = ""
+    boarding_agent: Optional[str] = ""
+    is_agricultural: Optional[bool] = False
+    alert_before_hours: Optional[float] = 24.0
+    alert_enabled: Optional[bool] = True
 
 
 class VesselBatchCreateRequest(BaseModel):
@@ -126,6 +141,19 @@ class VesselUpdateRequest(BaseModel):
     vessel_name: str
     eta: str
     vessel_type: Optional[str] = None
+    port_operation: Optional[str] = None
+    port_name: Optional[str] = None
+    cargo_info: Optional[str] = None
+    sub_agent: Optional[str] = None
+    boarding_agent: Optional[str] = None
+    is_agricultural: Optional[bool] = None
+    alert_before_hours: Optional[float] = None
+    alert_enabled: Optional[bool] = None
+
+
+class VesselAlarmUpdateRequest(BaseModel):
+    alert_before_hours: Optional[float] = None
+    alert_enabled: Optional[bool] = None
 
 
 class ClassifyFileRequest(BaseModel):
@@ -159,7 +187,7 @@ class UserCreateRequest(BaseModel):
     username: str
     full_name: str
     password: str
-    role: str = "OPS"
+    role: str = "SGCL"
 
 
 class UserUpdateRequest(BaseModel):
@@ -350,7 +378,7 @@ def get_me(current_user: Dict[str, Any] = Depends(get_current_user)):
     return {"user": current_user}
 
 
-# ==================== USER MANAGEMENT & AUDIT LOGS (ADMIN ONLY) ====================
+# ==================== USER MANAGEMENT (ADMIN ONLY) & AUDIT LOGS (ADMIN + SGCL) ====================
 
 @app.get("/api/users")
 def api_list_users(current_user: Dict[str, Any] = Depends(require_roles("ADMIN"))):
@@ -366,8 +394,9 @@ def api_create_user(
     uname = payload.username.strip().lower()
     if not uname or len(uname) < 3:
         raise HTTPException(status_code=400, detail="Username phải có ít nhất 3 ký tự.")
-    if payload.role not in ("ADMIN", "OPS", "VIEWER"):
-        raise HTTPException(status_code=400, detail="Role không hợp lệ (ADMIN, OPS, VIEWER).")
+    role_up = (payload.role or "SGCL").strip().upper()
+    if role_up not in ("ADMIN", "SGCL"):
+        raise HTTPException(status_code=400, detail="Role không hợp lệ (Chỉ hỗ trợ ADMIN hoặc SGCL).")
     if not payload.password or len(payload.password) < 6:
         raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
     if get_user_by_username(uname):
@@ -381,7 +410,7 @@ def api_create_user(
         INSERT INTO users (username, full_name, password_hash, role, is_active, created_at)
         VALUES (?, ?, ?, ?, 1, ?)
         """,
-        (uname, payload.full_name.strip() or uname, hash_password(payload.password), payload.role, now_str),
+        (uname, payload.full_name.strip() or uname, hash_password(payload.password), role_up, now_str),
     )
     conn.commit()
     conn.close()
@@ -390,7 +419,7 @@ def api_create_user(
         username=current_user["username"],
         role=current_user["role"],
         action="USER_MGMT",
-        details=f"Tạo tài khoản mới '{uname}' với quyền {payload.role}",
+        details=f"Tạo tài khoản mới '{uname}' với quyền {role_up}",
     )
     background_tasks.add_task(sync_db_to_gdrive)
 
@@ -411,10 +440,14 @@ def api_update_user(
     if target["id"] == current_user["id"]:
         if payload.is_active is False:
             raise HTTPException(status_code=400, detail="Không thể tự khóa tài khoản đang đăng nhập.")
-        if payload.role and payload.role != "ADMIN":
+        if payload.role and payload.role.strip().upper() != "ADMIN":
             raise HTTPException(status_code=400, detail="Không thể tự hạ quyền Quản trị viên của chính mình.")
 
-    new_role = payload.role if payload.role in ("ADMIN", "OPS", "VIEWER") else target["role"]
+    req_role = payload.role.strip().upper() if payload.role else ""
+    if payload.role and req_role not in ("ADMIN", "SGCL"):
+        raise HTTPException(status_code=400, detail="Role không hợp lệ (Chỉ hỗ trợ ADMIN hoặc SGCL).")
+
+    new_role = req_role if req_role in ("ADMIN", "SGCL") else target["role"]
     new_active = (1 if payload.is_active else 0) if payload.is_active is not None else target["is_active"]
     new_fullname = payload.full_name.strip() if payload.full_name else target["full_name"]
     new_pw_hash = hash_password(payload.password) if (payload.password and len(payload.password) >= 6) else target["password_hash"]
@@ -452,14 +485,14 @@ def api_update_user(
 
 
 @app.get("/api/audit-logs")
-def api_get_audit_logs(current_user: Dict[str, Any] = Depends(require_roles("ADMIN"))):
+def api_get_audit_logs(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
     return {"logs": get_audit_logs(limit=250)}
 
 
 # ==================== GOOGLE DRIVE BRIDGE ADMIN API ====================
 
 @app.get("/api/gdrive/status")
-def api_get_gdrive_status(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER"))):
+def api_get_gdrive_status(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
     return get_bridge_status()
 
 
@@ -501,7 +534,7 @@ def api_save_gdrive_config(
 @app.post("/api/admin/gdrive-sync")
 def api_manual_gdrive_sync(
     payload: Optional[GDriveSyncDirectionRequest] = None,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
 ):
     if not is_bridge_enabled():
         raise HTTPException(status_code=400, detail="Chưa cấu hình GDRIVE_BRIDGE_URL.")
@@ -733,12 +766,12 @@ def _process_and_store_single_file(
 # ==================== VESSELS & FILES API (PROTECTED BY RBAC) ====================
 
 @app.get("/api/config")
-def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER"))):
+def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
     samples = []
     if os.path.exists(SAMPLE_DIR):
         for fname in sorted(os.listdir(SAMPLE_DIR)):
             fpath = os.path.join(SAMPLE_DIR, fname)
-            if os.path.isfile(fpath):
+            if os.path.isfile(fpath) and fname in SAMPLE_DESCRIPTIONS:
                 samples.append(
                     {
                         "filename": fname,
@@ -750,8 +783,12 @@ def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMI
 
     return {
         "vessel_types": VESSEL_TYPES,
+        "port_operations": PORT_OPERATIONS,
         "doc_types": DOC_TYPE_INFO,
-        "standard_doc_codes": STANDARD_PRE_ARRIVAL_CODES,
+        "standard_doc_codes": ALL_STANDARD_DOC_CODES,
+        "loading_doc_codes": LOADING_PORT_CODES,
+        "discharging_doc_codes": DISCHARGING_PORT_CODES,
+        "all_standard_doc_codes": ALL_STANDARD_DOC_CODES,
         "sample_files": samples,
         "gdrive": get_bridge_status(),
         "gdrive_status": get_bridge_status(),
@@ -759,7 +796,7 @@ def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMI
 
 
 @app.get("/api/vessels")
-def list_vessels(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER"))):
+def list_vessels(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
     vessels = get_all_vessels()
     stats = {
         "total": len(vessels),
@@ -777,7 +814,7 @@ def list_vessels(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "
 def create_vessels_batch(
     payload: VesselBatchCreateRequest,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     if not payload.vessels:
         raise HTTPException(status_code=400, detail="Danh sách tàu cần tạo không được để trống.")
@@ -791,6 +828,15 @@ def create_vessels_batch(
             vessel_name=item.vessel_name,
             eta=clean_eta,
             vessel_type=item.vessel_type or "BULK_CARRIER",
+            voyage_no=item.voyage_no or "",
+            port_operation=item.port_operation or "LOADING_PORT",
+            port_name=item.port_name or "",
+            cargo_info=item.cargo_info or "",
+            sub_agent=item.sub_agent or "",
+            boarding_agent=item.boarding_agent or "",
+            is_agricultural=bool(item.is_agricultural),
+            alert_before_hours=24.0 if item.alert_before_hours is None else float(item.alert_before_hours),
+            alert_enabled=True if item.alert_enabled is None else bool(item.alert_enabled),
         )
         created.append(v)
         folder_meta = get_vessel_folder_meta_internal(v["id"])
@@ -799,7 +845,9 @@ def create_vessels_batch(
     if not created:
         raise HTTPException(status_code=400, detail="Vui lòng nhập tên tàu hợp lệ.")
 
-    names_str = ", ".join([v["vessel_name"] for v in created])
+    names_str = ", ".join(
+        f"{v['vessel_name']} ({v.get('port_operation_label', '')})" for v in created
+    )
     log_audit_event(
         username=current_user["username"],
         role=current_user["role"],
@@ -817,7 +865,7 @@ def create_vessels_batch(
 def batch_delete_vessels(
     payload: VesselBatchDeleteRequest,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     """Xóa hàng loạt nhiều tàu đã tích chọn trên cả Web, ổ cứng và Google Drive."""
     if not payload.vessel_ids:
@@ -865,11 +913,22 @@ def batch_delete_vessels(
 def _report_i18n(lang: str) -> Dict[str, str]:
     is_en = (lang or "vi").lower() == "en"
     return {
-        "title": "VESSEL PRE-ARRIVAL DOCUMENT CHECKLIST" if is_en else "PHIẾU KIỂM TRA HỒ SƠ TÀU CẬP CẢNG",
-        "batch_title": "MULTI-VESSEL PRE-ARRIVAL SUMMARY REPORT" if is_en else "BÁO CÁO TỔNG HỢP HỒ SƠ NHIỀU TÀU CẬP CẢNG",
-        "subtitle": "PORT-CALL PRE-ARRIVAL VERIFICATION REPORT · PORTCALL DOCS",
+        "title": "VESSEL PORT-CALL DOCUMENT CHECKLIST" if is_en else "PHIẾU KIỂM TRA HỒ SƠ TÀU CẬP CẢNG",
+        "batch_title": "MULTI-VESSEL PORT-CALL SUMMARY REPORT" if is_en else "BÁO CÁO TỔNG HỢP HỒ SƠ NHIỀU TÀU CẬP CẢNG",
+        "subtitle": "SGCL PORT-CALL PRE-ARRIVAL VERIFICATION REPORT · PORTCALL DOCS",
         "vessel_name": "Vessel Name:" if is_en else "Tên tàu:",
         "vessel_type": "Vessel Type:" if is_en else "Loại tàu:",
+        "port_op": "Port Operation:" if is_en else "Loại cảng:",
+        "port_name": "Port Name:" if is_en else "Cảng cập:",
+        "cargo_info": "Cargo & Unit:" if is_en else "Hàng hóa & ĐVT:",
+        "sub_agent": "Sub-Agent:" if is_en else "Đại lý tiếp nhận:",
+        "sgcl_direct": "SGCL Direct" if is_en else "SGCL trực tiếp",
+        "boarding_agent": "Boarding Agent:" if is_en else "NV hiện trường:",
+        "agricultural": "Agricultural (Phito):" if is_en else "Hàng nông sản (Phito):",
+        "agri_yes": "Yes (Phytosanitary Required)" if is_en else "Có (Kiểm dịch thực vật)",
+        "agri_no": "No" if is_en else "Không",
+        "alarm_label": "ETA Alarm:" if is_en else "Báo thức ETA:",
+        "alarm_off": "Off" if is_en else "Tắt",
         "eta": "ETA:" if is_en else "Giờ dự kiến đến (ETA):",
         "overall_status": "Overall Status:" if is_en else "Trạng thái tổng thể:",
         "progress": "Progress:" if is_en else "Tiến độ:",
@@ -889,13 +948,41 @@ def _report_i18n(lang: str) -> Dict[str, str]:
         "supp_saved": "✓ Supplementary Saved" if is_en else "✓ Đã lưu bổ sung",
         "supp_none": "— Optional" if is_en else "— Tùy chọn",
         "not_submitted": "Not submitted" if is_en else "Chưa nộp",
-        "status_green": "✓ Complete (10/10 Pre-Arrival Docs)" if is_en else "✓ Đạt (Đủ hồ sơ 100%)",
+        "status_green": "✓ Complete (100% Checklist Verified)" if is_en else "✓ Đạt (Đủ hồ sơ 100%)",
         "status_orange": "— Incomplete (Missing / Pending Docs)" if is_en else "— Thiếu chứng từ (Đang bổ sung)",
-        "status_red": "✕ Action Needed (Missing / Vessel Mismatch)" if is_en else "✕ Cần xử lý (Chưa nộp / Cảnh báo sai tàu)",
+        "status_red": "✕ Action Needed (Missing / Vessel Mismatch)" if is_en else "✕ Cần xử lý (Chưa nộp / Cảnh báo tàu)",
         "warnings_hdr": "CROSS-VALIDATION & STAGED ALERTS:" if is_en else "CẢNH BÁO KIỂM TRA CHÉO & CHỜ XÁC NHẬN:",
-        "sig_agent": "SHIPPING AGENT REPRESENTATIVE" if is_en else "ĐẠI DIỆN ĐẠI LÝ HÃNG TÀU",
-        "sig_ops": "DOCUMENTATION OFFICER" if is_en else "CHUYÊN VIÊN KIỂM TRA HỒ SƠ",
+        "sig_agent": "SGCL AGENCY REPRESENTATIVE" if is_en else "ĐẠI DIỆN ĐẠI LÝ SGCL",
+        "sig_ops": "DOCUMENTATION / BOARDING OFFICER" if is_en else "CHUYÊN VIÊN / NV HIỆN TRƯỜNG",
         "sig_note": "(Signature & Full Name)" if is_en else "(Ký, ghi rõ họ tên)",
+    }
+
+
+def _vessel_report_meta(
+    vessel: Dict[str, Any],
+    tr: Dict[str, str],
+    lang: str,
+    tz_offset: float,
+) -> Dict[str, str]:
+    is_en = (lang or "vi").lower() == "en"
+    vtype_txt = vessel.get("vessel_type_en_label") if is_en else vessel.get("vessel_type_label")
+    port_op_txt = vessel.get("port_operation_en_label") if is_en else vessel.get("port_operation_label")
+    hours_val = float(vessel.get("alert_before_hours") if vessel.get("alert_before_hours") is not None else 24.0)
+    hours_str = str(int(hours_val)) if hours_val.is_integer() else str(round(hours_val, 1))
+    if vessel.get("alert_enabled", True):
+        alarm_txt = f"{hours_str}h before ETA" if is_en else f"Trước {hours_str}h"
+    else:
+        alarm_txt = tr["alarm_off"]
+    return {
+        "vtype": vtype_txt or "",
+        "port_op": port_op_txt or "",
+        "port_name": vessel.get("port_name") or "—",
+        "cargo_info": vessel.get("cargo_info") or "—",
+        "sub_agent": vessel.get("sub_agent") or tr["sgcl_direct"],
+        "boarding_agent": vessel.get("boarding_agent") or "—",
+        "agri": tr["agri_yes"] if vessel.get("is_agricultural") else tr["agri_no"],
+        "alarm": alarm_txt,
+        "eta_disp": format_timestamp_tz(vessel["eta"], tz_offset),
     }
 
 
@@ -927,6 +1014,7 @@ def _render_vessel_docx_section(
     tr = _report_i18n(lang)
     tz_str = _tz_label(tz_offset)
     now_str = _now_str_tz(tz_offset)
+    meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
 
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -937,17 +1025,29 @@ def _render_vessel_docx_section(
     r_sub.font.size = Pt(9.5)
     r_sub.font.color.rgb = RGBColor(100, 116, 139)
 
-    vtype_txt = vessel.get("vessel_type_en_label") if is_en else vessel.get("vessel_type_label")
-    eta_disp = format_timestamp_tz(vessel["eta"], tz_offset)
-
     info_p = doc.add_paragraph()
     info_p.add_run(f"{tr['vessel_name']} ").bold = True
     info_p.add_run(f"{vessel['vessel_name']}\t\t")
     info_p.add_run(f"{tr['vessel_type']} ").bold = True
-    info_p.add_run(f"{vtype_txt}\n")
+    info_p.add_run(f"{meta['vtype']}\n")
+
+    info_p.add_run(f"{tr['port_op']} ").bold = True
+    info_p.add_run(f"{meta['port_op']}\t\t")
+    info_p.add_run(f"{tr['port_name']} ").bold = True
+    info_p.add_run(f"{meta['port_name']}\n")
+
+    info_p.add_run(f"{tr['cargo_info']} ").bold = True
+    info_p.add_run(f"{meta['cargo_info']}\t\t")
+    info_p.add_run(f"{tr['agricultural']} ").bold = True
+    info_p.add_run(f"{meta['agri']}\n")
+
+    info_p.add_run(f"{tr['sub_agent']} ").bold = True
+    info_p.add_run(f"{meta['sub_agent']}\t\t")
+    info_p.add_run(f"{tr['boarding_agent']} ").bold = True
+    info_p.add_run(f"{meta['boarding_agent']}\n")
 
     info_p.add_run(f"{tr['eta']} ").bold = True
-    info_p.add_run(f"{eta_disp} ({tz_str})\t\t")
+    info_p.add_run(f"{meta['eta_disp']} ({tz_str}) · {tr['alarm_label']} {meta['alarm']}\t")
     info_p.add_run(f"{tr['progress']} ").bold = True
     info_p.add_run(f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}\n")
 
@@ -989,12 +1089,11 @@ def _render_vessel_docx_section(
             row_cells[3].text = tr["not_submitted"]
         else:
             file_lines = [
-                f"{f['stored_filename']} ({f['original_filename']} · {f.get('uploaded_by', 'ops')} · {format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                f"{f['stored_filename']} ({f['original_filename']} · {f.get('uploaded_by', 'sgcl')} · {format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
                 for f in row_files
             ]
             row_cells[3].text = "\n".join(file_lines)
 
-    # Dòng Hồ sơ bổ sung cuối bảng (#0284C7)
     supp_files = vessel.get("supplementary_files", [])
     s_cells = table.add_row().cells
     rs0 = s_cells[0].paragraphs[0].add_run(tr["supp_code"])
@@ -1007,7 +1106,7 @@ def _render_vessel_docx_section(
     rs2.font.color.rgb = RGBColor(2, 132, 199)
     if supp_files:
         s_cells[3].text = "\n".join(
-            f"{f['stored_filename']} ({f.get('uploaded_by', 'ops')} · {format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+            f"{f['stored_filename']} ({f.get('uploaded_by', 'sgcl')} · {format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
             for f in supp_files
         )
     else:
@@ -1041,7 +1140,7 @@ def batch_export_vessels_xlsx(
     ids: str = Query(..., description="Comma-separated vessel IDs"),
     lang: str = Query("vi"),
     tz_offset: float = Query(7.0),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     id_list = [int(x.strip()) for x in ids.split(",") if x.strip().isdigit()]
     vessels = [get_vessel_detail(vid) for vid in id_list]
@@ -1066,7 +1165,7 @@ def batch_export_vessels_xlsx(
     )
     header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
 
-    ws_sum.merge_cells("A1:G1")
+    ws_sum.merge_cells("A1:K1")
     ws_sum["A1"] = tr["batch_title"]
     ws_sum["A1"].font = XlFont(name="Arial", size=13, bold=True, color="0F172A")
     ws_sum["A1"].alignment = Alignment(horizontal="center", vertical="center")
@@ -1075,9 +1174,33 @@ def batch_export_vessels_xlsx(
     ws_sum["A2"].font = XlFont(name="Arial", size=9.5, color="475569")
 
     sum_headers = (
-        ["#", "Vessel Name", "Vessel Type", f"ETA ({tz_str})", "Progress", "Status", "Supplementary Docs"]
+        [
+            "#",
+            "Vessel Name",
+            "Port Op",
+            "Port Name",
+            "Vessel Type",
+            "Cargo & Unit",
+            "Sub-Agent",
+            "Boarding Agent",
+            "Phito",
+            f"ETA ({tz_str})",
+            "Status & Progress",
+        ]
         if is_en
-        else ["STT", "Tên tàu", "Loại tàu", f"ETA ({tz_str})", "Tiến độ", "Trạng thái", "Hồ sơ bổ sung"]
+        else [
+            "STT",
+            "Tên tàu",
+            "Loại cảng",
+            "Cảng cập",
+            "Loại tàu",
+            "Hàng hóa & ĐVT",
+            "Đại lý tiếp nhận",
+            "NV hiện trường",
+            "Nông sản",
+            f"ETA ({tz_str})",
+            "Trạng thái & Tiến độ",
+        ]
     )
     for c_idx, h in enumerate(sum_headers, start=1):
         cell = ws_sum.cell(row=4, column=c_idx, value=h)
@@ -1087,32 +1210,33 @@ def batch_export_vessels_xlsx(
 
     for idx, v in enumerate(vessels, start=1):
         r = 4 + idx
-        vtype_txt = v.get("vessel_type_en_label") if is_en else v.get("vessel_type_label")
-        supp_cnt = v.get("supplementary_count", 0)
+        meta = _vessel_report_meta(v, tr, lang, tz_offset)
         vals = [
             idx,
             v["vessel_name"],
-            vtype_txt,
-            format_timestamp_tz(v["eta"], tz_offset),
-            f"{v['completed_checklist_count']}/{v['total_checklist_count']}",
-            _overall_status_text(v["status_color"], tr),
-            f"{supp_cnt} file(s)" if supp_cnt > 0 else "0",
+            meta["port_op"],
+            meta["port_name"],
+            meta["vtype"],
+            meta["cargo_info"],
+            meta["sub_agent"],
+            meta["boarding_agent"],
+            meta["agri"],
+            meta["eta_disp"],
+            f"{v['completed_checklist_count']}/{v['total_checklist_count']} · {_overall_status_text(v['status_color'], tr)}",
         ]
         st_hex = "10B981" if v["status_color"] == "GREEN" else ("F59E0B" if v["status_color"] == "ORANGE" else "EF4444")
         for c_idx, val in enumerate(vals, start=1):
             cell = ws_sum.cell(row=r, column=c_idx, value=val)
             cell.border = thin_border
-            if c_idx == 6:
+            cell.alignment = Alignment(vertical="top", wrap_text=True)
+            if c_idx == 11:
                 cell.font = XlFont(name="Arial", size=10, bold=True, color=st_hex)
-            elif c_idx == 7 and supp_cnt > 0:
-                cell.font = XlFont(name="Arial", size=10, bold=True, color="0284C7")
             else:
                 cell.font = XlFont(name="Arial", size=10)
 
-    for i, w in enumerate([6, 22, 26, 20, 12, 34, 18], start=1):
+    for i, w in enumerate([6, 20, 16, 18, 18, 26, 20, 18, 16, 18, 30], start=1):
         ws_sum.column_dimensions[chr(64 + i)].width = w
 
-    # Chi tiết từng tàu trên từng Sheet
     used_titles = {ws_sum.title}
     for v in vessels:
         base_title = sanitize_token(v["vessel_name"])[:25] or f"VESSEL_{v['id']}"
@@ -1123,29 +1247,34 @@ def batch_export_vessels_xlsx(
             suffix += 1
         used_titles.add(title)
         ws = wb.create_sheet(title=title)
+        meta = _vessel_report_meta(v, tr, lang, tz_offset)
 
         ws.merge_cells("A1:E1")
         ws["A1"] = f"{tr['title']} - {v['vessel_name']}"
         ws["A1"].font = XlFont(name="Arial", size=12, bold=True, color="0F172A")
 
-        vtype_txt = v.get("vessel_type_en_label") if is_en else v.get("vessel_type_label")
-        ws["A3"] = tr["vessel_name"]
-        ws["B3"] = v["vessel_name"]
-        ws["C3"] = tr["vessel_type"]
-        ws["D3"] = vtype_txt
-        ws["A4"] = f"{tr['eta']} ({tz_str})"
-        ws["B4"] = format_timestamp_tz(v["eta"], tz_offset)
-        ws["C4"] = tr["overall_status"]
-        ws["D4"] = _overall_status_text(v["status_color"], tr)
+        ws["A3"], ws["B3"], ws["C3"], ws["D3"] = tr["vessel_name"], v["vessel_name"], tr["vessel_type"], meta["vtype"]
+        ws["A4"], ws["B4"], ws["C4"], ws["D4"] = tr["port_op"], meta["port_op"], tr["port_name"], meta["port_name"]
+        ws["A5"], ws["B5"], ws["C5"], ws["D5"] = tr["cargo_info"], meta["cargo_info"], tr["agricultural"], meta["agri"]
+        ws["A6"], ws["B6"], ws["C6"], ws["D6"] = tr["sub_agent"], meta["sub_agent"], tr["boarding_agent"], meta["boarding_agent"]
+        ws["A7"], ws["B7"], ws["C7"], ws["D7"] = (
+            f"{tr['eta']} ({tz_str})",
+            f"{meta['eta_disp']} ({meta['alarm']})",
+            tr["overall_status"],
+            f"{v['completed_checklist_count']}/{v['total_checklist_count']} · {_overall_status_text(v['status_color'], tr)}",
+        )
+        for rr in range(3, 8):
+            ws[f"A{rr}"].font = XlFont(name="Arial", size=10, bold=True)
+            ws[f"C{rr}"].font = XlFont(name="Arial", size=10, bold=True)
 
         d_headers = [tr["col_code"], tr["col_name"], tr["col_match"], tr["col_files"], f"{tr['col_uploader']} ({tz_str})"]
         for c_idx, h in enumerate(d_headers, start=1):
-            c = ws.cell(row=6, column=c_idx, value=h)
+            c = ws.cell(row=9, column=c_idx, value=h)
             c.font = XlFont(name="Arial", size=10, bold=True)
             c.fill = header_fill
             c.border = thin_border
 
-        rn = 7
+        rn = 10
         for item in v.get("checklist", []):
             files = item.get("files", [])
             pending = item.get("pending_files", [])
@@ -1165,7 +1294,7 @@ def batch_export_vessels_xlsx(
                     row=rn,
                     column=5,
                     value="\n".join(
-                        f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                        f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
                         for f in all_row_files
                     ),
                 )
@@ -1178,7 +1307,6 @@ def batch_export_vessels_xlsx(
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
             rn += 1
 
-        # Hàng Hồ sơ bổ sung cuối bảng (Sky-Blue #0284C7)
         supp_files = v.get("supplementary_files", [])
         ws.cell(row=rn, column=1, value=tr["supp_code"]).font = XlFont(name="Arial", size=9.5, bold=True, color="0284C7")
         ws.cell(row=rn, column=2, value=tr["supp_name"]).font = XlFont(name="Arial", size=9.5, color="0284C7")
@@ -1189,7 +1317,7 @@ def batch_export_vessels_xlsx(
             row=rn,
             column=5,
             value="\n".join(
-                f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
                 for f in supp_files
             )
             if supp_files
@@ -1219,7 +1347,7 @@ def batch_export_vessels_pdf(
     ids: str = Query(..., description="Comma-separated vessel IDs"),
     lang: str = Query("vi"),
     tz_offset: float = Query(7.0),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     id_list = [int(x.strip()) for x in ids.split(",") if x.strip().isdigit()]
     vessels = [get_vessel_detail(vid) for vid in id_list]
@@ -1246,7 +1374,7 @@ def batch_export_vessels_docx(
     ids: str = Query(..., description="Comma-separated vessel IDs"),
     lang: str = Query("vi"),
     tz_offset: float = Query(7.0),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     """Xuất báo cáo tổng hợp & chi tiết nhiều tàu ra định dạng Word (.docx)."""
     id_list = [int(x.strip()) for x in ids.split(",") if x.strip().isdigit()]
@@ -1272,9 +1400,9 @@ def batch_export_vessels_docx(
     rs.font.color.rgb = RGBColor(100, 116, 139)
 
     sum_headers = (
-        ["#", "Vessel Name", "Vessel Type", f"ETA ({tz_str})", "Progress", "Status", "Supplementary"]
+        ["#", "Vessel Name", "Port Op & Port", "Cargo & Phito", "Agents", f"ETA ({tz_str})", "Status"]
         if is_en
-        else ["STT", "Tên tàu", "Loại tàu", f"ETA ({tz_str})", "Tiến độ", "Trạng thái", "Hồ sơ bổ sung"]
+        else ["STT", "Tên tàu", "Loại cảng & Cảng", "Hàng hóa & Phito", "Đại lý / NV", f"ETA ({tz_str})", "Trạng thái"]
     )
     sum_table = doc.add_table(rows=1, cols=7)
     sum_table.style = "Table Grid"
@@ -1286,14 +1414,16 @@ def batch_export_vessels_docx(
 
     for idx, v in enumerate(vessels, start=1):
         rc = sum_table.add_row().cells
-        vtype_txt = v.get("vessel_type_en_label") if is_en else v.get("vessel_type_label")
-        supp_cnt = v.get("supplementary_count", 0)
+        meta = _vessel_report_meta(v, tr, lang, tz_offset)
         rc[0].text = str(idx)
-        rc[1].text = v["vessel_name"]
-        rc[2].text = vtype_txt
-        rc[3].text = format_timestamp_tz(v["eta"], tz_offset)
-        rc[4].text = f"{v['completed_checklist_count']}/{v['total_checklist_count']}"
-        r_st = rc[5].paragraphs[0].add_run(_overall_status_text(v["status_color"], tr))
+        rc[1].text = f"{v['vessel_name']}\n({meta['vtype']})"
+        rc[2].text = f"{meta['port_op']}\n{meta['port_name']}"
+        rc[3].text = f"{meta['cargo_info']}\nPhito: {meta['agri']}"
+        rc[4].text = f"{meta['sub_agent']}\n{meta['boarding_agent']}"
+        rc[5].text = meta["eta_disp"]
+        r_st = rc[6].paragraphs[0].add_run(
+            f"{v['completed_checklist_count']}/{v['total_checklist_count']} · {_overall_status_text(v['status_color'], tr)}"
+        )
         r_st.bold = True
         if v["status_color"] == "GREEN":
             r_st.font.color.rgb = RGBColor(16, 185, 129)
@@ -1301,10 +1431,6 @@ def batch_export_vessels_docx(
             r_st.font.color.rgb = RGBColor(245, 158, 11)
         else:
             r_st.font.color.rgb = RGBColor(239, 68, 68)
-        r_sup = rc[6].paragraphs[0].add_run(f"{supp_cnt} file(s)" if supp_cnt > 0 else "0")
-        if supp_cnt > 0:
-            r_sup.bold = True
-            r_sup.font.color.rgb = RGBColor(2, 132, 199)
 
     for v in vessels:
         doc.add_page_break()
@@ -1324,7 +1450,7 @@ def batch_export_vessels_docx(
 @app.get("/api/vessels/{vessel_id}")
 def get_single_vessel(
     vessel_id: int,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
@@ -1337,9 +1463,9 @@ def edit_vessel_endpoint(
     vessel_id: int,
     payload: VesselUpdateRequest,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
-    """Cập nhật Tên tàu, Loại tàu và Giờ cập cảng (ETA)."""
+    """Cập nhật đầy đủ thông tin tàu, cảng xếp/dỡ, nông sản Phito, báo thức ETA & tự đồng bộ Checklist."""
     existing = get_vessel_detail(vessel_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
@@ -1352,6 +1478,14 @@ def edit_vessel_endpoint(
         vessel_name=payload.vessel_name,
         eta=payload.eta,
         vessel_type=payload.vessel_type,
+        port_operation=payload.port_operation,
+        port_name=payload.port_name,
+        cargo_info=payload.cargo_info,
+        sub_agent=payload.sub_agent,
+        boarding_agent=payload.boarding_agent,
+        is_agricultural=payload.is_agricultural,
+        alert_before_hours=payload.alert_before_hours,
+        alert_enabled=payload.alert_enabled,
     )
     old_folder_name = updated.pop("_old_folder_name", folder_meta["folder_name"])
     new_folder_name = updated.pop("_new_folder_name", folder_meta["folder_name"])
@@ -1361,7 +1495,10 @@ def edit_vessel_endpoint(
         username=current_user["username"],
         role=current_user["role"],
         action="CREATE_VESSEL",
-        details=f"Cập nhật thông tin tàu: {updated['vessel_name']} (ETA: {eta_fmt_vn} GMT+7)",
+        details=(
+            f"Cập nhật thông tin tàu: {updated['vessel_name']} ({updated['port_operation_label']} · "
+            f"{updated.get('port_name') or '—'} · ETA: {eta_fmt_vn} GMT+7)"
+        ),
     )
     background_tasks.add_task(
         bg_rename_vessel_folder_and_sync,
@@ -1376,10 +1513,46 @@ def edit_vessel_endpoint(
     }
 
 
+@app.patch("/api/vessels/{vessel_id}/alarm")
+def update_vessel_alarm_endpoint(
+    vessel_id: int,
+    payload: VesselAlarmUpdateRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
+):
+    """Chỉnh nhanh cấu hình báo thức trước giờ tàu cập cảng (ETA Alarm)."""
+    existing = get_vessel_detail(vessel_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
+
+    if payload.alert_before_hours is not None and (payload.alert_before_hours < 0 or payload.alert_before_hours > 720):
+        raise HTTPException(status_code=400, detail="Số giờ cảnh báo phải nằm trong khoảng 0 đến 720 giờ.")
+
+    updated = update_vessel_alarm(
+        vessel_id=vessel_id,
+        alert_before_hours=payload.alert_before_hours,
+        alert_enabled=payload.alert_enabled,
+    )
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="CREATE_VESSEL",
+        details=(
+            f"Cập nhật báo thức ETA tàu {updated['vessel_name']}: "
+            f"{'Bật (' + str(updated['alert_before_hours']) + 'h trước ETA)' if updated['alert_enabled'] else 'Đã tắt'}"
+        ),
+    )
+    background_tasks.add_task(sync_db_to_gdrive)
+    return {
+        "message": f"Đã cập nhật cảnh báo ETA cho tàu {updated['vessel_name']}.",
+        "vessel": updated,
+    }
+
+
 @app.get("/api/files/{file_id}/download")
 def download_file_by_id(
     file_id: int,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     rec = get_file_record_internal(file_id)
     if not rec or not rec.get("abs_file_path"):
@@ -1416,6 +1589,7 @@ def _render_vessel_pdf_pages(
     tr = _report_i18n(lang)
     tz_str = _tz_label(tz_offset)
     now_str = _now_str_tz(tz_offset)
+    meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
 
     font_paths = _resolve_vietnamese_fonts()
     try:
@@ -1464,52 +1638,58 @@ def _render_vessel_pdf_pages(
         tw.write_text(page, color=color)
 
     def draw_table_header(curr_y: float) -> float:
-        page.draw_rect(fitz.Rect(36, curr_y, 559, curr_y + 22), color=(0.82, 0.85, 0.90), fill=(0.94, 0.96, 0.98), width=0.8)
-        draw_txt(40, curr_y + 15, tr["col_code"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
-        draw_txt(146, curr_y + 15, tr["col_name"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
-        draw_txt(304, curr_y + 15, tr["col_match"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
-        draw_txt(418, curr_y + 15, tr["col_files"], size=8.0, color=(0.15, 0.20, 0.28), bold=True)
-        return curr_y + 22
+        page.draw_rect(fitz.Rect(36, curr_y, 559, curr_y + 20), color=(0.82, 0.85, 0.90), fill=(0.94, 0.96, 0.98), width=0.8)
+        draw_txt(40, curr_y + 14, tr["col_code"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
+        draw_txt(148, curr_y + 14, tr["col_name"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
+        draw_txt(306, curr_y + 14, tr["col_match"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
+        draw_txt(418, curr_y + 14, tr["col_files"], size=7.8, color=(0.15, 0.20, 0.28), bold=True)
+        return curr_y + 20
 
-    page.draw_rect(fitz.Rect(36, 30, 559, 86), color=(0.06, 0.09, 0.16), fill=(0.97, 0.98, 0.99), width=1)
-    draw_txt(48, 53, tr["title"], size=13.0, color=(0.06, 0.09, 0.16), bold=True)
-    draw_txt(48, 72, tr["subtitle"], size=8.0, color=(0.39, 0.45, 0.55))
+    page.draw_rect(fitz.Rect(36, 26, 559, 76), color=(0.06, 0.09, 0.16), fill=(0.97, 0.98, 0.99), width=1)
+    draw_txt(48, 47, tr["title"], size=12.5, color=(0.06, 0.09, 0.16), bold=True)
+    draw_txt(48, 64, tr["subtitle"], size=7.8, color=(0.39, 0.45, 0.55))
 
-    vtype_txt = vessel.get("vessel_type_en_label") if is_en else vessel.get("vessel_type_label")
-    eta_disp = format_timestamp_tz(vessel["eta"], tz_offset)
-
-    y = 108
-    draw_txt(40, y, f"{tr['vessel_name']} {vessel['vessel_name']}", size=10.0, bold=True)
-    draw_txt(300, y, f"{tr['vessel_type']} {vtype_txt}", size=9.5)
-    y += 18
-    draw_txt(40, y, f"{tr['eta']} {eta_disp} ({tz_str})", size=9.0)
-    draw_txt(300, y, f"{tr['progress']} {vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}", size=9.0)
-    y += 18
+    y = 94
+    draw_txt(40, y, f"{tr['vessel_name']} {vessel['vessel_name']}", size=9.5, bold=True)
+    draw_txt(296, y, f"{tr['vessel_type']} {meta['vtype']}", size=8.8)
+    y += 15
+    draw_txt(40, y, f"{tr['port_op']} {meta['port_op']}", size=8.8)
+    draw_txt(296, y, f"{tr['port_name']} {meta['port_name'][:32]}", size=8.8)
+    y += 15
+    draw_txt(40, y, f"{tr['cargo_info']} {meta['cargo_info'][:34]}", size=8.5)
+    draw_txt(296, y, f"{tr['agricultural']} {meta['agri']}", size=8.5)
+    y += 15
+    draw_txt(40, y, f"{tr['sub_agent']} {meta['sub_agent'][:32]}", size=8.5)
+    draw_txt(296, y, f"{tr['boarding_agent']} {meta['boarding_agent'][:30]}", size=8.5)
+    y += 15
+    draw_txt(40, y, f"{tr['eta']} {meta['eta_disp']} ({tz_str}) · {meta['alarm']}", size=8.5)
+    draw_txt(296, y, f"{tr['progress']} {vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}", size=8.5)
+    y += 15
 
     st_color = (0.06, 0.72, 0.50) if vessel["status_color"] == "GREEN" else (
         (0.92, 0.55, 0.03) if vessel["status_color"] == "ORANGE" else (0.90, 0.22, 0.22)
     )
-    draw_txt(40, y, f"{tr['overall_status']} {_overall_status_text(vessel['status_color'], tr)}", size=9.5, color=st_color, bold=True)
-    y += 18
+    draw_txt(40, y, f"{tr['overall_status']} {_overall_status_text(vessel['status_color'], tr)}", size=9.0, color=st_color, bold=True)
+    y += 15
     draw_txt(
         40,
         y,
         f"{tr['inspector']} {current_user['full_name']} ({current_user['username']} · {current_user['role']})",
-        size=8.5,
+        size=8.0,
         color=(0.28, 0.33, 0.41),
     )
-    draw_txt(370, y, f"{tr['exported_at']} {now_str} ({tz_str})", size=8.5, color=(0.28, 0.33, 0.41))
+    draw_txt(360, y, f"{tr['exported_at']} {now_str} ({tz_str})", size=8.0, color=(0.28, 0.33, 0.41))
 
-    y = draw_table_header(y + 16)
+    y = draw_table_header(y + 12)
 
     for item in vessel.get("checklist", []):
         files = item.get("files", [])
         pending = item.get("pending_files", [])
         row_files = files + pending
-        row_h = max(26, 15 * max(1, len(row_files)) + 8)
+        row_h = max(23, 14 * max(1, len(row_files)) + 7)
         if y + row_h > 785:
             page = doc.new_page(width=595, height=842)
-            y = draw_table_header(36)
+            y = draw_table_header(34)
 
         page.draw_rect(fitz.Rect(36, y, 559, y + row_h), color=(0.88, 0.91, 0.94), fill=None, width=0.6)
 
@@ -1521,43 +1701,42 @@ def _render_vessel_pdf_pages(
         doc_label = (item.get("doc_name_en") if is_en else item.get("doc_name")) or ""
         doc_disp = (doc_label[:29] + "…") if len(doc_label) > 30 else doc_label
 
-        draw_txt(40, y + 16, item["doc_type"], size=7.6, bold=True)
-        draw_txt(146, y + 16, doc_disp, size=8.2)
-        draw_txt(304, y + 16, m_label, size=8.1, color=c_st, bold=True)
+        draw_txt(40, y + 15, item["doc_type"], size=7.4, bold=True)
+        draw_txt(148, y + 15, doc_disp, size=8.0)
+        draw_txt(306, y + 15, m_label, size=7.9, color=c_st, bold=True)
 
         if not row_files:
-            draw_txt(418, y + 16, tr["not_submitted"], size=8.0, color=(0.55, 0.6, 0.68))
+            draw_txt(418, y + 15, tr["not_submitted"], size=7.8, color=(0.55, 0.6, 0.68))
         else:
-            fy = y + 15
+            fy = y + 14
             for f in row_files:
                 prefix = "⚠ " if f.get("is_wrong_vessel") == 1 else ""
                 fname_disp = (f["stored_filename"][:23] + "…") if len(f["stored_filename"]) > 24 else f["stored_filename"]
-                draw_txt(418, fy, f"{prefix}{fname_disp}", size=7.5)
+                draw_txt(418, fy, f"{prefix}{fname_disp}", size=7.3)
                 fy += 13
 
         y += row_h
 
-    # Hàng cuối: Hồ sơ bổ sung (Màu xanh nước biển #0284C7)
     supp_files = vessel.get("supplementary_files", [])
-    supp_h = max(26, 15 * max(1, len(supp_files)) + 8)
+    supp_h = max(24, 14 * max(1, len(supp_files)) + 7)
     if y + supp_h > 785:
         page = doc.new_page(width=595, height=842)
-        y = draw_table_header(36)
+        y = draw_table_header(34)
 
-    sky_blue = (0.01, 0.52, 0.78)  # #0284C7
+    sky_blue = (0.01, 0.52, 0.78)
     page.draw_rect(fitz.Rect(36, y, 559, y + supp_h), color=(0.73, 0.90, 0.99), fill=(0.94, 0.98, 1.0), width=0.7)
     supp_name_disp = (tr["supp_name"][:29] + "…") if len(tr["supp_name"]) > 30 else tr["supp_name"]
     supp_status_txt = ("✓ Supp. Saved" if is_en else tr["supp_saved"]) if supp_files else tr["supp_none"]
-    draw_txt(40, y + 16, tr["supp_code"], size=7.6, color=sky_blue, bold=True)
-    draw_txt(146, y + 16, supp_name_disp, size=8.2, color=sky_blue, bold=True)
-    draw_txt(304, y + 16, supp_status_txt, size=8.1, color=sky_blue, bold=True)
+    draw_txt(40, y + 15, tr["supp_code"], size=7.4, color=sky_blue, bold=True)
+    draw_txt(148, y + 15, supp_name_disp, size=8.0, color=sky_blue, bold=True)
+    draw_txt(306, y + 15, supp_status_txt, size=7.9, color=sky_blue, bold=True)
     if not supp_files:
-        draw_txt(418, y + 16, "—", size=8.0, color=sky_blue)
+        draw_txt(418, y + 15, "—", size=7.8, color=sky_blue)
     else:
-        fy = y + 15
+        fy = y + 14
         for f in supp_files:
             sf_disp = (f["stored_filename"][:24] + "…") if len(f["stored_filename"]) > 25 else f["stored_filename"]
-            draw_txt(418, fy, sf_disp, size=7.5, color=(0.06, 0.09, 0.16))
+            draw_txt(418, fy, sf_disp, size=7.3, color=(0.06, 0.09, 0.16))
             fy += 13
     y += supp_h
 
@@ -1567,22 +1746,22 @@ def _render_vessel_pdf_pages(
             page = doc.new_page(width=595, height=842)
             y = 40
         y += 14
-        draw_txt(40, y, tr["warnings_hdr"], size=8.8, color=(0.92, 0.55, 0.03), bold=True)
+        draw_txt(40, y, tr["warnings_hdr"], size=8.6, color=(0.92, 0.55, 0.03), bold=True)
         y += 14
         for uf in unclass_files:
-            draw_txt(46, y, f"— {uf['original_filename']}: {uf['error_message']}", size=8.0, color=(0.92, 0.55, 0.03))
+            draw_txt(46, y, f"— {uf['original_filename']}: {uf['error_message'][:85]}", size=7.8, color=(0.92, 0.55, 0.03))
             y += 13
 
-    if y + 90 > 805:
+    if y + 86 > 805:
         page = doc.new_page(width=595, height=842)
         y = 50
-    sig_y = min(740, max(y + 30, 650))
+    sig_y = min(742, max(y + 26, 650))
     draw_txt(65, sig_y, tr["sig_agent"], size=9.0, bold=True)
     draw_txt(65, sig_y + 14, tr["sig_note"], size=8.0, color=(0.45, 0.5, 0.58))
 
     draw_txt(360, sig_y, tr["sig_ops"], size=9.0, bold=True)
     draw_txt(360, sig_y + 14, tr["sig_note"], size=8.0, color=(0.45, 0.5, 0.58))
-    draw_txt(360, sig_y + 56, current_user["full_name"], size=9.0, bold=True)
+    draw_txt(360, sig_y + 54, current_user["full_name"], size=9.0, bold=True)
 
 
 @app.get("/api/vessels/{vessel_id}/export/pdf")
@@ -1590,7 +1769,7 @@ def export_vessel_checklist_pdf(
     vessel_id: int,
     lang: str = Query("vi"),
     tz_offset: float = Query(7.0),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     """Xuất Phiếu Kiểm Tra Hồ Sơ Tàu Cập Cảng ra PDF (đa ngôn ngữ VI/EN & múi giờ)."""
     vessel = get_vessel_detail(vessel_id)
@@ -1617,7 +1796,7 @@ def export_vessel_checklist_docx(
     vessel_id: int,
     lang: str = Query("vi"),
     tz_offset: float = Query(7.0),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
@@ -1644,7 +1823,7 @@ def export_vessel_checklist_xlsx(
     vessel_id: int,
     lang: str = Query("vi"),
     tz_offset: float = Query(7.0),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     """Xuất Phiếu Kiểm Tra Hồ Sơ Tàu Cập Cảng ra bảng Excel (.xlsx)."""
     vessel = get_vessel_detail(vessel_id)
@@ -1655,6 +1834,7 @@ def export_vessel_checklist_xlsx(
     tr = _report_i18n(lang)
     tz_str = _tz_label(tz_offset)
     now_str = _now_str_tz(tz_offset)
+    meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
 
     wb = Workbook()
     ws = wb.active
@@ -1672,39 +1852,36 @@ def export_vessel_checklist_xlsx(
     ws["A1"].font = XlFont(name="Arial", size=14, bold=True, color="0F172A")
     ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
 
-    vtype_txt = vessel.get("vessel_type_en_label") if is_en else vessel.get("vessel_type_label")
-
-    ws["A3"] = tr["vessel_name"]
-    ws["A3"].font = XlFont(bold=True)
-    ws["B3"] = vessel["vessel_name"]
-    ws["C3"] = tr["vessel_type"]
-    ws["C3"].font = XlFont(bold=True)
-    ws["D3"] = vtype_txt
-
-    ws["A4"] = f"{tr['eta']} ({tz_str})"
-    ws["A4"].font = XlFont(bold=True)
-    ws["B4"] = format_timestamp_tz(vessel["eta"], tz_offset)
-    ws["C4"] = tr["progress"]
-    ws["C4"].font = XlFont(bold=True)
-    ws["D4"] = f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}"
-
-    ws["A5"] = tr["overall_status"]
-    ws["A5"].font = XlFont(bold=True)
-    ws["B5"] = _overall_status_text(vessel["status_color"], tr)
-    ws["C5"] = tr["inspector"]
-    ws["C5"].font = XlFont(bold=True)
-    ws["D5"] = f"{current_user['full_name']} ({current_user['username']}) - {now_str} ({tz_str})"
+    ws["A3"], ws["B3"], ws["C3"], ws["D3"] = tr["vessel_name"], vessel["vessel_name"], tr["vessel_type"], meta["vtype"]
+    ws["A4"], ws["B4"], ws["C4"], ws["D4"] = tr["port_op"], meta["port_op"], tr["port_name"], meta["port_name"]
+    ws["A5"], ws["B5"], ws["C5"], ws["D5"] = tr["cargo_info"], meta["cargo_info"], tr["agricultural"], meta["agri"]
+    ws["A6"], ws["B6"], ws["C6"], ws["D6"] = tr["sub_agent"], meta["sub_agent"], tr["boarding_agent"], meta["boarding_agent"]
+    ws["A7"], ws["B7"], ws["C7"], ws["D7"] = (
+        f"{tr['eta']} ({tz_str})",
+        f"{meta['eta_disp']} ({meta['alarm']})",
+        tr["progress"],
+        f"{vessel['completed_checklist_count']}/{vessel['total_checklist_count']} {tr['items_unit']}",
+    )
+    ws["A8"], ws["B8"], ws["C8"], ws["D8"] = (
+        tr["overall_status"],
+        _overall_status_text(vessel["status_color"], tr),
+        tr["inspector"],
+        f"{current_user['full_name']} ({current_user['username']}) - {now_str} ({tz_str})",
+    )
+    for rr in range(3, 9):
+        ws[f"A{rr}"].font = XlFont(bold=True)
+        ws[f"C{rr}"].font = XlFont(bold=True)
 
     headers = [tr["col_code"], tr["col_name"], tr["col_match"], tr["col_files"], f"{tr['col_uploader']} ({tz_str})"]
     header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
     for col_idx, h_text in enumerate(headers, start=1):
-        cell = ws.cell(row=7, column=col_idx, value=h_text)
+        cell = ws.cell(row=10, column=col_idx, value=h_text)
         cell.font = XlFont(name="Arial", size=10, bold=True, color="0F172A")
         cell.fill = header_fill
         cell.border = thin_border
         cell.alignment = Alignment(horizontal="left", vertical="center")
 
-    row_num = 8
+    row_num = 11
     for item in vessel.get("checklist", []):
         row_files = item.get("files", []) + item.get("pending_files", [])
         m_state = item.get("match_state", "RED")
@@ -1721,7 +1898,7 @@ def export_vessel_checklist_xlsx(
                 row=row_num,
                 column=5,
                 value="\n".join(
-                    f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                    f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
                     for f in row_files
                 ),
             )
@@ -1739,7 +1916,6 @@ def export_vessel_checklist_xlsx(
 
         row_num += 1
 
-    # Dòng cuối: Hồ sơ bổ sung (#0284C7)
     supp_files = vessel.get("supplementary_files", [])
     supp_fill = PatternFill(start_color="F0F9FF", end_color="F0F9FF", fill_type="solid")
     cs1 = ws.cell(row=row_num, column=1, value=tr["supp_code"])
@@ -1751,7 +1927,7 @@ def export_vessel_checklist_xlsx(
             row=row_num,
             column=5,
             value="\n".join(
-                f"{f.get('uploaded_by', 'ops')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
+                f"{f.get('uploaded_by', 'sgcl')} ({format_timestamp_tz(f.get('uploaded_at', ''), tz_offset)})"
                 for f in supp_files
             ),
         )
@@ -1767,7 +1943,7 @@ def export_vessel_checklist_xlsx(
         c.border = thin_border
         c.alignment = Alignment(vertical="top", wrap_text=True)
 
-    col_widths = [22, 38, 22, 38, 30]
+    col_widths = [24, 38, 22, 38, 30]
     for i, w in enumerate(col_widths, start=1):
         ws.column_dimensions[chr(64 + i)].width = w
 
@@ -1790,7 +1966,7 @@ def export_vessel_checklist_xlsx(
 def delete_vessel(
     vessel_id: int,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
@@ -1828,7 +2004,7 @@ def delete_vessel(
 def clear_vessel_files(
     vessel_id: int,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
@@ -1880,10 +2056,10 @@ def verify_checklist_item_manual(
     doc_type: str,
     payload: ChecklistVerifyRequest,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     """
-    Xác nhận Đạt cho dòng Checklist khi đang có file chờ xác nhận (sai tên tàu).
+    Xác nhận Đạt cho dòng Checklist khi đang có file chờ xác nhận (sai/thiếu tên tàu).
     Không cho phép xác nhận Đạt khi dòng chứng từ hoàn toàn chưa có file nào được nộp!
     """
     vessel = get_vessel_detail(vessel_id)
@@ -1891,7 +2067,7 @@ def verify_checklist_item_manual(
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
     target_type = doc_type.strip().upper()
-    if target_type not in STANDARD_PRE_ARRIVAL_CODES:
+    if target_type not in ALL_STANDARD_DOC_CODES:
         raise HTTPException(status_code=400, detail="Mã chứng từ checklist không hợp lệ.")
 
     folder_meta = get_vessel_folder_meta_internal(vessel_id)
@@ -1989,7 +2165,7 @@ async def upload_files_to_vessel(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
     replace_existing: bool = Form(False),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
@@ -2075,7 +2251,7 @@ def simulate_sample_upload(
     vessel_id: int,
     payload: SimulateSampleRequest,
     background_tasks: BackgroundTasks = BackgroundTasks(),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     vessel = get_vessel_detail(vessel_id)
     if not vessel:
@@ -2092,22 +2268,8 @@ def simulate_sample_upload(
     for fname in payload.filenames:
         if fname == "__UNCLASSIFIED_DEMO__":
             orig_name = "phu_luc_hop_dong_bo_sung.pdf"
-            sample_p = os.path.join(SAMPLE_DIR, orig_name)
             temp_path = os.path.join(abs_vessel_folder, f"__tmp_{datetime.now(timezone.utc).strftime('%H%M%S%f')}_{orig_name}")
-            if os.path.exists(sample_p):
-                shutil.copyfile(sample_p, temp_path)
-            else:
-                create_pdf_file(
-                    temp_path,
-                    title="DRAFT SURVEY REPORT & CONTRACT ADDENDUM",
-                    subtitle="Tài liệu ngoài danh mục 10 chứng từ Pre-Arrival",
-                    lines=[
-                        f"Vessel Name: {vessel['vessel_name']}",
-                        "Reference ID: ADDENDUM-2026-HP-88",
-                        "===",
-                        "Independent attachment outside the standard 10 Pre-Arrival checklist.",
-                    ],
-                )
+            generate_sample_file_for_vessel(orig_name, temp_path, vessel_name=vessel["vessel_name"])
             res = _process_and_store_single_file(
                 vessel=vessel,
                 temp_file_path=temp_path,
@@ -2126,17 +2288,28 @@ def simulate_sample_upload(
             continue
 
         clean_fname = sanitize_filename(fname)
-        sample_src = os.path.join(SAMPLE_DIR, clean_fname)
-        if not os.path.exists(sample_src):
-            raise HTTPException(status_code=404, detail=f"Không tìm thấy chứng từ mẫu '{clean_fname}'.")
-
-        with open(sample_src, "rb") as f_in:
-            content = f_in.read()
-        validate_file_security(clean_fname, content)
-
         temp_path = os.path.join(abs_vessel_folder, f"__tmp_{datetime.now(timezone.utc).strftime('%H%M%S%f')}_{clean_fname}")
-        with open(temp_path, "wb") as f_out:
-            f_out.write(content)
+
+        if clean_fname in WRONG_VESSEL_TEST_FILES:
+            sample_src = os.path.join(SAMPLE_DIR, clean_fname)
+            if not os.path.exists(sample_src):
+                raise HTTPException(status_code=404, detail=f"Không tìm thấy chứng từ mẫu '{clean_fname}'.")
+            with open(sample_src, "rb") as f_in:
+                content = f_in.read()
+            validate_file_security(clean_fname, content)
+            with open(temp_path, "wb") as f_out:
+                f_out.write(content)
+        elif clean_fname in SAMPLE_DESCRIPTIONS:
+            generate_sample_file_for_vessel(clean_fname, temp_path, vessel_name=vessel["vessel_name"])
+        else:
+            sample_src = os.path.join(SAMPLE_DIR, clean_fname)
+            if not os.path.exists(sample_src):
+                raise HTTPException(status_code=404, detail=f"Không tìm thấy chứng từ mẫu '{clean_fname}'.")
+            with open(sample_src, "rb") as f_in:
+                content = f_in.read()
+            validate_file_security(clean_fname, content)
+            with open(temp_path, "wb") as f_out:
+                f_out.write(content)
 
         res = _process_and_store_single_file(
             vessel=vessel,
@@ -2196,7 +2369,7 @@ def manual_classify_and_confirm_file(
     file_id: int,
     payload: ClassifyFileRequest,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     """
     Xác nhận chứng từ:
@@ -2364,7 +2537,7 @@ def manual_classify_and_confirm_file(
         ),
     )
 
-    if payload.mark_checklist_completed and new_doc_type in STANDARD_PRE_ARRIVAL_CODES:
+    if payload.mark_checklist_completed and new_doc_type in ALL_STANDARD_DOC_CODES:
         cursor.execute(
             "UPDATE checklist_items SET is_manual_verified = 1 WHERE vessel_id = ? AND doc_type = ?",
             (vessel_id, new_doc_type),
@@ -2414,7 +2587,7 @@ def manual_classify_and_confirm_file(
 def replace_existing_same_ext_file(
     file_id: int,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     rec = get_file_record_internal(file_id)
     if not rec:
@@ -2504,7 +2677,7 @@ def replace_existing_same_ext_file(
 def delete_uploaded_file(
     file_id: int,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     rec = get_file_record_internal(file_id)
     if not rec:
@@ -2563,7 +2736,7 @@ def delete_uploaded_file(
 def batch_delete_files(
     payload: BatchDeleteFilesRequest,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     if not payload.file_ids:
         raise HTTPException(status_code=400, detail="Chưa chọn file nào để gỡ.")
@@ -2622,7 +2795,7 @@ def batch_delete_files(
 def batch_confirm_files(
     payload: BatchConfirmFilesRequest,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     if not payload.file_ids:
         raise HTTPException(status_code=400, detail="Chưa chọn file nào để xác nhận.")
@@ -2642,16 +2815,16 @@ def batch_confirm_files(
 
         if explicit_type == "SUPPLEMENTARY":
             target_doc_type = "SUPPLEMENTARY"
-        elif explicit_type in STANDARD_PRE_ARRIVAL_CODES:
+        elif explicit_type in ALL_STANDARD_DOC_CODES:
             target_doc_type = explicit_type
         else:
             mapped_type = (doc_types_map.get(str(fid)) or doc_types_map.get(fid) or "").strip().upper()
             if old_doc_type == "UNCLASSIFIED":
-                if mapped_type in STANDARD_PRE_ARRIVAL_CODES:
+                if mapped_type in ALL_STANDARD_DOC_CODES:
                     target_doc_type = mapped_type
                 else:
                     target_doc_type = "SUPPLEMENTARY"
-            elif old_doc_type in STANDARD_PRE_ARRIVAL_CODES:
+            elif old_doc_type in ALL_STANDARD_DOC_CODES:
                 target_doc_type = old_doc_type
             else:
                 target_doc_type = "SUPPLEMENTARY"
@@ -2732,12 +2905,12 @@ def batch_confirm_files(
                 fid,
             ),
         )
-        if target_doc_type in STANDARD_PRE_ARRIVAL_CODES:
+        if target_doc_type in ALL_STANDARD_DOC_CODES:
             cursor.execute(
                 "UPDATE checklist_items SET is_manual_verified = 1 WHERE vessel_id = ? AND doc_type = ?",
                 (vid, target_doc_type),
             )
-        if old_doc_type in STANDARD_PRE_ARRIVAL_CODES and old_doc_type != target_doc_type:
+        if old_doc_type in ALL_STANDARD_DOC_CODES and old_doc_type != target_doc_type:
             cursor.execute(
                 "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0",
                 (vid, old_doc_type),
@@ -2796,7 +2969,7 @@ def batch_confirm_files(
 def sync_vessel_with_gdrive_two_way(
     vessel_id: int,
     background_tasks: BackgroundTasks,
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS", "VIEWER")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     """
     Đồng bộ 2 chiều thư mục tàu trên Google Drive (bao gồm Thêm mới, Sửa/Đổi tên/Di chuyển và Xóa trực tiếp trên Drive).
@@ -2876,7 +3049,7 @@ def sync_vessel_with_gdrive_two_way(
             conn = get_connection()
             conn.execute("DELETE FROM uploaded_files WHERE id = ?", (lr["id"],))
             old_dt = lr.get("doc_type") or ""
-            if old_dt in STANDARD_PRE_ARRIVAL_CODES:
+            if old_dt in ALL_STANDARD_DOC_CODES:
                 rem = conn.execute(
                     "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0",
                     (vessel_id, old_dt),
@@ -3090,7 +3263,7 @@ def sync_vessel_with_gdrive_two_way(
 @app.post("/api/demo/reset")
 def reset_demo_environment(
     background_tasks: BackgroundTasks = BackgroundTasks(),
-    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "OPS")),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     seed_initial_vessels(reset_existing=True)
     generate_all_sample_files()
@@ -3099,7 +3272,7 @@ def reset_demo_environment(
         username=current_user["username"],
         role=current_user["role"],
         action="CREATE_VESSEL",
-        details="Khôi phục dữ liệu mẫu mặc định (3 loại tàu & 10 chứng từ Pre-Arrival)",
+        details="Khôi phục dữ liệu mẫu mặc định SGCL (Loading/Discharging/Phito)",
     )
     background_tasks.add_task(sync_db_to_gdrive)
     return {

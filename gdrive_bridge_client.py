@@ -17,6 +17,7 @@ _last_sync_info: Dict[str, Any] = {
     "last_sync_status": "IDLE",
     "last_error": "",
     "root_folder_url": "",
+    "drive_owner_email": "",
 }
 _db_sync_blocked: bool = False
 
@@ -58,8 +59,12 @@ def is_bridge_enabled() -> bool:
 
 def set_bridge_config(bridge_url: str, secret_key: Optional[str] = None) -> None:
     """Cho phép Admin cập nhật GDRIVE_BRIDGE_URL trên giao diện và lưu vào .env (BRIDGE_SECRET_KEY xử lý ngầm)."""
+    prev_url = get_bridge_url()
     clean_url = (bridge_url or "").strip()
     clean_secret = (secret_key or get_bridge_secret() or "PORTCALL_SECRET_2026").strip()
+    if clean_url != prev_url or not clean_url:
+        _last_sync_info["drive_owner_email"] = ""
+        _last_sync_info["root_folder_url"] = ""
     os.environ["GDRIVE_BRIDGE_URL"] = clean_url
     os.environ["BRIDGE_SECRET_KEY"] = clean_secret
 
@@ -111,6 +116,7 @@ def get_bridge_status() -> Dict[str, Any]:
         "last_error": _last_sync_info["last_error"],
         "last_sync_error": _last_sync_info["last_error"],
         "root_folder_url": _last_sync_info["root_folder_url"],
+        "drive_owner_email": _last_sync_info["drive_owner_email"],
     }
 
 
@@ -144,6 +150,9 @@ def _call_bridge(payload: Dict[str, Any], timeout: int = 45) -> Dict[str, Any]:
             _last_sync_info["last_error"] = ""
             if data.get("rootFolderUrl"):
                 _last_sync_info["root_folder_url"] = data["rootFolderUrl"]
+            owner_email = str(data.get("drive_owner_email") or data.get("driveOwnerEmail") or "").strip()
+            if owner_email:
+                _last_sync_info["drive_owner_email"] = owner_email
         else:
             _last_sync_info["last_sync_status"] = "ERROR"
             _last_sync_info["last_error"] = data.get("error", "Unknown error")

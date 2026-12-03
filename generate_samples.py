@@ -26,18 +26,21 @@ SAMPLE_DESCRIPTIONS = {
     "04_general_declaration.docx": "General Declaration + LOA 189.99m (Word .docx)",
     "05_ships_certificates.pdf": "Ship's Certificates (PDF)",
     "06_list_of_certificates.xlsx": "List of Certificates (Excel .xlsx)",
-    "07_crew_licenses_coe_coc.docx": "Crew Licenses - COE/COC (Word .docx)",
+    "07_crew_licenses_coe_coc.docx": "Crew Documents - Passport & Certificates COC/GOC/GMDSS/SSO (.docx)",
     "08_estimated_arrival_draft.pdf": "Estimated Arrival Draft (PDF)",
     "09_rob_bunker_freshwater.pdf": "ROB FO/DO/FW (PDF)",
     "10_last_port_clearance.pdf": "Last Port Clearance (PDF)",
     "11_vietnam_declaration_form.pdf": "Vietnam - Declaration Form (PDF)",
     "12_voyage_memo.pdf": "Voyage Memo (PDF)",
-    "13_pilotage_order_inward.pdf": "Pilotage Order - Inward (PDF)",
+    "13_pilotage_order_inward.pdf": "Yêu cầu cầu bến, hoa tiêu & tàu lai (PDF)",
     "14_cargo_manifest.pdf": "Cargo Manifest (PDF)",
     "15_bill_of_lading.pdf": "B/L - Bill of Lading (PDF)",
     "16_stowage_plan.xlsx": "SP - Stowage Plan (Excel .xlsx)",
-    "17_phytosanitary_certificate.pdf": "Phytosanitary Certificate - Phito (PDF)",
+    "17_phytosanitary_certificate.pdf": "Phytosanitary Certificate - Kiểm dịch thực vật (PDF)",
     "18_mates_receipt.pdf": "Mate's Receipt (PDF)",
+    "19_loa_bl_authorization.pdf": "LOA - Letter of Authorization / Thư ủy quyền đóng dấu B/L (PDF)",
+    "20_veterinary_health_certificate.pdf": "Veterinary Health Certificate - Kiểm dịch động vật (PDF)",
+    "21_anchorage_request.pdf": "Công văn xin neo đậu tàu - Anchorage Application (PDF)",
     "phu_luc_hop_dong_bo_sung.pdf": "ℹ Ngoài checklist (Test Hồ sơ bổ sung)",
     "test_noa_wrong_vessel_prefix.pdf": "⚠ Test NOA sai tàu dạng M/V EVER GIVEN",
     "test_noa_wrong_vessel_table.docx": "⚠ Test NOA sai tàu bảng Word 2 cột",
@@ -222,18 +225,18 @@ def _create_docx_general_decl(filepath: str, vessel_name: str) -> None:
 
 def _create_docx_crew_licenses(filepath: str, vessel_name: str) -> None:
     doc = docx.Document()
-    doc.add_heading("CREW LICENSES - COE / COC REGISTER", level=1)
+    doc.add_heading("CREW DOCUMENTS - PASSPORT & CERTIFICATES (COC, GOC/GMDSS, SSO)", level=1)
     doc.add_paragraph(f"Vessel Name: {vessel_name}")
     table = doc.add_table(rows=1, cols=4)
     hdr = table.rows[0].cells
     hdr[0].text = "No."
-    hdr[1].text = "Full Name"
+    hdr[1].text = "Full Name / Passport"
     hdr[2].text = "Rank"
-    hdr[3].text = "Certificate of Competency / Endorsement (COC/COE)"
+    hdr[3].text = "Certificate (COC, GOC/GMDSS, SSO, Watchkeeping)"
     rows = [
-        ("1", "CAPT. NGUYEN VAN MINH", "Master", "COC-VN-1001 / COE-2026"),
-        ("2", "TRAN DUC THANG", "Chief Officer", "COC-VN-1002 / COE-2026"),
-        ("3", "LE HOANG NAM", "Chief Engineer", "COC-VN-1003 / COE-2026"),
+        ("1", "CAPT. NGUYEN VAN MINH (P-881201)", "Master", "COC-VN-1001 / SSO-2026"),
+        ("2", "TRAN DUC THANG (P-881202)", "Chief Officer", "COC-VN-1002 / GOC/GMDSS-2026"),
+        ("3", "LE HOANG NAM (P-881203)", "Chief Engineer", "COC-VN-1003 / Watchkeeping"),
     ]
     for r in rows:
         rc = table.add_row().cells
@@ -379,13 +382,13 @@ def generate_sample_file_for_vessel(filename: str, dest_path: str, vessel_name: 
     elif fname == "13_pilotage_order_inward.pdf":
         create_pdf_file(
             dest_path,
-            title="PILOTAGE ORDER - INWARD",
-            subtitle="Phiếu đặt Hoa tiêu đưa tàu vào cảng",
+            title="YÊU CẦU CẦU BẾN, HOA TIÊU VÀ TÀU LAI",
+            subtitle="Berth, Inward Pilotage & Tugboat Request (Pilotage Order)",
             lines=[
                 f"Vessel Name: {vname}",
                 "===",
-                "Inward Pilotage Order confirmed with Pilot Station.",
-                "Pilot boarding position: Buoy No. 0 | Tugboat: 2 x 4000HP.",
+                "Đăng ký bố trí cầu bến, hoa tiêu và tàu lai điều động cập cảng.",
+                "Pilot boarding position: Buoy No. 0 | Tugboat Order: 2 x 4000HP.",
             ],
         )
     elif fname == "14_cargo_manifest.pdf":
@@ -437,6 +440,43 @@ def generate_sample_file_for_vessel(filename: str, dest_path: str, vessel_name: 
                 "Mate's Receipt confirming cargo tally and apparent good order & condition.",
             ],
         )
+    elif fname == "19_loa_bl_authorization.pdf":
+        create_pdf_file(
+            dest_path,
+            title="LOA - LETTER OF AUTHORIZATION (B/L STAMPING)",
+            subtitle="Thư ủy quyền đóng dấu vận đơn (Authorization to Sign Bill of Lading)",
+            lines=[
+                f"Vessel Name: {vname}",
+                "Date of Issue: 2026-11-20",
+                "===",
+                "Master / Owners hereby grant Letter of Authorization to SGCL Agent",
+                "to sign and stamp original Bills of Lading on behalf of the Master.",
+            ],
+        )
+    elif fname == "20_veterinary_health_certificate.pdf":
+        create_pdf_file(
+            dest_path,
+            title="VETERINARY HEALTH CERTIFICATE",
+            subtitle="Giấy chứng nhận kiểm dịch động vật & sản phẩm động vật",
+            lines=[
+                f"Vessel Name: {vname}",
+                "===",
+                "Animal Quarantine Clearance issued by Department of Animal Health.",
+                "Commodity: Animal Products / Meat & Bone Meal - Inspected & Approved.",
+            ],
+        )
+    elif fname == "21_anchorage_request.pdf":
+        create_pdf_file(
+            dest_path,
+            title="CÔNG VĂN XIN NEO ĐẬU TÀU (ANCHORAGE APPLICATION)",
+            subtitle="Đề nghị chấp thuận vị trí và kế hoạch neo đậu tàu",
+            lines=[
+                f"Vessel Name: {vname}",
+                "===",
+                "Kính gửi Cảng vụ Hàng hải: Công văn xin neo đậu tàu chờ cầu bến làm hàng.",
+                "Permission to Anchor requested at designated outer anchorage.",
+            ],
+        )
     elif fname == "phu_luc_hop_dong_bo_sung.pdf":
         create_pdf_file(
             dest_path,
@@ -480,7 +520,7 @@ def generate_sample_file_for_vessel(filename: str, dest_path: str, vessel_name: 
 
 
 def generate_all_sample_files() -> list[str]:
-    """Sinh đầy đủ 18 chứng từ chuẩn + 3 file test NOA sai/thiếu tàu + 1 file Hồ sơ bổ sung."""
+    """Sinh đầy đủ 21 chứng từ chuẩn + 3 file test NOA sai/thiếu tàu + 1 file Hồ sơ bổ sung."""
     os.makedirs(SAMPLE_DIR, exist_ok=True)
     for legacy_name in LEGACY_SAMPLE_FILENAMES + list(SAMPLE_DESCRIPTIONS.keys()):
         old_p = os.path.join(SAMPLE_DIR, legacy_name)
@@ -572,7 +612,7 @@ def seed_initial_vessels(reset_existing: bool = True) -> None:
 
 
 if __name__ == "__main__":
-    print("=== KHỞI TẠO DỮ LIỆU MẪU SGCL (18 MÃ CHỨNG TỪ + 3 FILE TEST NOA FAIL-CLOSED) ===")
+    print("=== KHỞI TẠO DỮ LIỆU MẪU SGCL (21 MÃ CHỨNG TỪ + 3 FILE TEST NOA FAIL-CLOSED) ===")
     files = generate_all_sample_files()
     print(f"Đã tạo {len(files)} file mẫu tại ./sample_files_for_demo/:")
     for f in files:

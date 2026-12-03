@@ -10,7 +10,7 @@ import openpyxl
 import docx  # python-docx
 
 
-# ==================== BỘ 18 CHỨNG TỪ CHUẨN (LOADING / DISCHARGING + PHITO) ====================
+# ==================== BỘ 21 CHỨNG TỪ CHUẨN (LOADING / DISCHARGING + KIỂM DỊCH) ====================
 # Phân loại theo Vùng Trọng Số (Zone-Weighted Scoring):
 # - Vùng 1 (Tiêu đề Trang 1: 15 dòng đầu hoặc 35% ký tự đầu Trang 1): +100 điểm
 # - Vùng 2 (Tên file gốc): +40 điểm
@@ -18,12 +18,28 @@ import docx  # python-docx
 # Ngưỡng tối thiểu: >= 30 điểm; ngược lại trả về UNCLASSIFIED.
 ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
     (
+        "LOA_BL_AUTH",
+        [
+            "LETTER OF AUTHORIZATION",
+            "LETTER OF AUTHORITY",
+            "AUTHORIZATION TO SIGN",
+            "AUTHORIZATION TO STAMP",
+            "SIGN BILL OF LADING",
+            "SIGN B/L",
+            "THƯ ỦY QUYỀN ĐÓNG DẤU",
+            "ỦY QUYỀN ĐÓNG DẤU",
+            "ỦY QUYỀN KÝ VẬN ĐƠN",
+            "ỦY QUYỀN KÝ B/L",
+        ],
+    ),
+    (
         "LOA",
         [
             "LETTER OF APPOINTMENT",
             "LETTER APPOINTMENT",
             "AGENCY APPOINTMENT",
             "APPOINTMENT OF AGENT",
+            "CHỈ ĐỊNH ĐẠI LÝ",
             "GIẤY ỦY QUYỀN ĐẠI LÝ",
             "ỦY QUYỀN ĐẠI LÝ",
         ],
@@ -72,6 +88,17 @@ ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
         ],
     ),
     (
+        "VETERINARY_CERT",
+        [
+            "VETERINARY HEALTH CERTIFICATE",
+            "VETERINARY CERTIFICATE",
+            "ANIMAL HEALTH CERTIFICATE",
+            "KIỂM DỊCH ĐỘNG VẬT",
+            "SẢN PHẨM ĐỘNG VẬT",
+            "ANIMAL QUARANTINE",
+        ],
+    ),
+    (
         "STOWAGE_PLAN",
         [
             "STOWAGE PLAN",
@@ -90,14 +117,32 @@ ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
         ],
     ),
     (
-        "PILOTAGE_INWARD",
+        "ANCHORAGE_REQ",
         [
+            "CÔNG VĂN XIN NEO",
+            "XIN NEO ĐẬU",
+            "ANCHORAGE APPLICATION",
+            "PERMISSION TO ANCHOR",
+            "ĐỀ NGHỊ NEO TÀU",
+            "XIN PHÉP NEO ĐẬU",
+            "ANCHORAGE REQUEST",
+        ],
+    ),
+    (
+        "BERTH_PILOT_TUG_REQ",
+        [
+            "YÊU CẦU CẦU BẾN",
+            "YÊU CẦU TÀU BẾN",
             "PILOTAGE ORDER",
             "INWARD PILOTAGE",
             "PILOTAGE REQUEST",
-            "PHIẾU ĐẶT HOA TIÊU",
             "ORDER HOA TIÊU",
+            "PHIẾU ĐẶT HOA TIÊU",
             "YÊU CẦU HOA TIÊU",
+            "TUGBOAT ORDER",
+            "BERTH APPLICATION",
+            "BERTH REQUEST",
+            "ĐĂNG KÝ CẦU BẾN",
         ],
     ),
     (
@@ -138,16 +183,28 @@ ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
         ],
     ),
     (
-        "CREW_LICENSES",
+        "CREW_DOCS",
         [
+            "CREW DOCUMENTS",
+            "CREW CERTIFICATES",
             "CREW LICENSES",
             "CREW LICENSE",
             "CERTIFICATE OF COMPETENCY",
             "CERTIFICATE OF ENDORSEMENT",
             "COE/COC",
             "COC/COE",
+            "GOC/GMDSS",
+            "GMDSS",
+            "WATCHKEEPING",
+            "SECURITY AWARENESS",
             "CHỨNG CHỈ THUYỀN VIÊN",
+            "HỘ CHIẾU THUYỀN VIÊN",
             "CHỨNG CHỈ CHUYÊN MÔN THUYỀN VIÊN",
+            "PASSPORT",
+            "COC",
+            "COE",
+            "GOC",
+            "SSO",
         ],
     ),
     (
@@ -200,20 +257,23 @@ ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
 
 # Từ khóa Vùng 2 (Tên file gốc) — dùng regex an toàn theo ranh giới từ
 FILENAME_FALLBACK_PATTERNS: List[Tuple[str, str]] = [
-    ("LOA", r"(?:LETTER[\s_\-]*(?:OF[\s_\-]*)?APPOINTMENT|AGENCY[\s_\-]*APPOINTMENT|UY[\s_\-]*QUYEN|(?:^|[^A-Z0-9])LOA(?:$|[^A-Z0-9]))"),
+    ("LOA_BL_AUTH", r"(?:LOA[\s_\-]*BL[\s_\-]*AUTH|LETTER[\s_\-]*(?:OF[\s_\-]*)?AUTHORIZ\w*|AUTHORIZATION[\s_\-]*TO[\s_\-]*(?:SIGN|STAMP)|UY[\s_\-]*QUYEN[\s_\-]*(?:DONG[\s_\-]*DAU|KY[\s_\-]*B[_\-]?L|KY[\s_\-]*VAN[\s_\-]*DON)|BL[\s_\-]*AUTH)"),
+    ("LOA", r"(?:LETTER[\s_\-]*(?:OF[\s_\-]*)?APPOINTMENT|AGENCY[\s_\-]*APPOINTMENT|CHI[\s_\-]*DINH[\s_\-]*DAI[\s_\-]*LY|UY[\s_\-]*QUYEN[\s_\-]*DAI[\s_\-]*LY|(?:^|[^A-Z0-9])LOA(?:$|[^A-Z0-9]))"),
     ("NOA", r"(?:NOTICE[\s_\-]*OF[\s_\-]*ARRIVAL|THONG[\s_\-]*BAO[\s_\-]*TAU[\s_\-]*DEN|(?:^|[^A-Z0-9])NOA(?:$|[^A-Z0-9]))"),
     ("SI", r"(?:SHIPPING[\s_\-]*INSTRUCTIONS?|(?:^|[^A-Z0-9])SI(?:$|[^A-Z0-9]))"),
     ("CARGO_MANIFEST", r"(?:CARGO[\s_\-]*MANIFEST|LUOC[\s_\-]*KHAI|(?:^|[^A-Z0-9])MANIFEST(?:$|[^A-Z0-9]))"),
     ("BILL_OF_LADING", r"(?:BILL[\s_\-]*OF[\s_\-]*LADING|OCEAN[\s_\-]*BILL|VAN[\s_\-]*DON|(?:^|[^A-Z0-9])B[_\-]?L(?:$|[^A-Z0-9]))"),
     ("PHYTOSANITARY", r"(?:PHYTOSANITARY|KIEM[\s_\-]*DICH[\s_\-]*THUC[\s_\-]*VAT|(?:^|[^A-Z0-9])PHI?TO(?:$|[^A-Z0-9]))"),
+    ("VETERINARY_CERT", r"(?:VETERINARY|ANIMAL[\s_\-]*(?:HEALTH|QUARANTINE)|KIEM[\s_\-]*DICH[\s_\-]*DONG[\s_\-]*VAT|DONG[\s_\-]*VAT)"),
     ("STOWAGE_PLAN", r"(?:STOWAGE[\s_\-]*PLAN|HOLD[\s_\-]*PLAN|HATCH[\s_\-]*COVER|SO[\s_\-]*DO[\s_\-]*(?:XEP|HAM)[\s_\-]*HANG|(?:^|[^A-Z0-9])STOWAGE(?:$|[^A-Z0-9]))"),
     ("MATES_RECEIPT", r"(?:MATE'?S?[\s_\-]*RECEIPT|BIEN[\s_\-]*LAI[\s_\-]*THUYEN[\s_\-]*PHO)"),
-    ("PILOTAGE_INWARD", r"(?:PILOTAGE[\s_\-]*(?:ORDER|REQUEST)|INWARD[\s_\-]*PILOTAGE|ORDER[\s_\-]*HOA[\s_\-]*TIEU|PHIEU[\s_\-]*DAT[\s_\-]*HOA[\s_\-]*TIEU)"),
+    ("ANCHORAGE_REQ", r"(?:ANCHORAGE[\s_\-]*(?:REQ|REQUEST|APP|APPLICATION)|XIN[\s_\-]*NEO|CONG[\s_\-]*VAN[\s_\-]*NEO|DE[\s_\-]*NGHI[\s_\-]*NEO)"),
+    ("BERTH_PILOT_TUG_REQ", r"(?:YEU[\s_\-]*CAU[\s_\-]*(?:CAU|TAU)[\s_\-]*BEN|BERTH[\s_\-]*(?:PILOT|TUG|APP|REQ)\w*|PILOTAGE[\s_\-]*(?:ORDER|REQUEST)|INWARD[\s_\-]*PILOTAGE|ORDER[\s_\-]*HOA[\s_\-]*TIEU|PHIEU[\s_\-]*DAT[\s_\-]*HOA[\s_\-]*TIEU|TUGBOAT[\s_\-]*ORDER)"),
     ("VOYAGE_MEMO", r"(?:VOYAGE[\s_\-]*MEMO|HANH[\s_\-]*TRINH)"),
     ("LAST_PORT_CLEARANCE", r"(?:(?:LAST[\s_\-]*)?PORT[\s_\-]*CLEARANCE|ROI[\s_\-]*CANG)"),
     ("GENERAL_DECL", r"(?:GENERAL[\s_\-]*DECL(?:ARATION)?|IMO[\s_\-]*FAL[\s_\-]*FORM[\s_\-]*1|BAN[\s_\-]*KHAI[\s_\-]*CHUNG)"),
     ("VN_DECLARATION", r"(?:VIETNAM[\s_\-]*DECLARATION|DECLARATION[\s_\-]*FORM|TO[\s_\-]*KHAI)"),
-    ("CREW_LICENSES", r"(?:CREW[\s_\-]*LICENSES?|COC[\s_\-]*COE|COE[\s_\-]*COC|(?:^|[^A-Z0-9])(?:COE|COC)(?:$|[^A-Z0-9]))"),
+    ("CREW_DOCS", r"(?:CREW[\s_\-]*(?:DOCS|DOCUMENTS?|CERT(?:IFICATE)?S?|LICENSES?)|PASSPORT|GMDSS|WATCHKEEPING|SECURITY[\s_\-]*AWARENESS|COC[\s_\-]*COE|COE[\s_\-]*COC|(?:^|[^A-Z0-9])(?:COE|COC|GOC|SSO)(?:$|[^A-Z0-9]))"),
     ("LIST_OF_CERTS", r"(?:LIST[\s_\-]*(?:OF[\s_\-]*)?CERT(?:IFICATE)?S?|CERT(?:IFICATE)?[\s_\-]*LIST|PRE[\s_\-]*ARRIVAL[\s_\-]*DOCS)"),
     ("SHIPS_CERTS", r"(?:SHIP'?S?[\s_\-]*CERT(?:IFICATE)?S?|REGISTRY[\s_\-]*CERT|SAFETY[\s_\-]*MANAGEMENT|TONNAGE|LOAD[\s_\-]*LINE)"),
     ("ARRIVAL_DRAFT", r"(?:(?:ESTIMATED[\s_\-]*)?ARRIVAL[\s_\-]*DRAFT|MON[\s_\-]*NUOC)"),
@@ -280,6 +340,7 @@ _VESSEL_BLACKLIST = {
     "QUOC TICH",
     "NATIONALITY",
     "LOAI TAU",
+    "LOAI HANG",
     "VOYAGE",
     "VOYAGE NO",
     "PORT",
@@ -888,7 +949,7 @@ def extract_document_text(file_path: str, ext: str = "") -> Tuple[str, str]:
     return parts["first_page_text"], parts["full_text"]
 
 
-# ==================== PHÂN LOẠI 18 MÃ CHỨNG TỪ THEO VÙNG TRỌNG SỐ ====================
+# ==================== PHÂN LOẠI 21 MÃ CHỨNG TỪ THEO VÙNG TRỌNG SỐ ====================
 
 def _split_page1_zones(page1_clean: str) -> Tuple[List[str], List[str]]:
     """
@@ -933,13 +994,25 @@ def _split_page1_zones(page1_clean: str) -> Tuple[List[str], List[str]]:
 
 def _is_field_or_spec_line(doc_type: str, line_unacc: str) -> bool:
     """
-    Chặn trùng chéo khi các từ khóa như Pilotage, Arrival Draft, ROB chỉ xuất hiện
-    như 1 dòng thông số kỹ thuật / bảng kê bên trong file khác (VD: trong file NOA).
+    Chặn trùng chéo khi các từ khóa như Hoa tiêu, Xin neo, Vận đơn, Arrival Draft, ROB
+    xuất hiện như 1 dòng thông số/ủy quyền/hướng dẫn bên trong file loại khác.
     """
-    if doc_type == "PILOTAGE_INWARD":
+    if doc_type == "BERTH_PILOT_TUG_REQ":
         if "PILOT STATION" in line_unacc or "VUNG TAU PILOT" in line_unacc:
             return True
         if re.match(r"^[\-•\*]?\s*(?:HOA TIEU(?:\s*\([^\)]*\))?|PILOTAGE|DIEM DON HOA TIEU)\s*[:\|=]", line_unacc):
+            return True
+        return False
+
+    if doc_type == "ANCHORAGE_REQ":
+        if re.search(r"(?:XIN\s+NEO|DE\s+NGHI\s+NEO|XIN\s+PHEP\s+NEO|ANCHORAGE\s+(?:APPLICATION|REQUEST)|PERMISSION\s+TO\s+ANCHOR)", line_unacc):
+            return False
+        if re.match(r"^[\-•\*]?\s*(?:ANCHORAGE|VI\s+TRI\s+NEO|NEO\s+DAU)\s*[:\|=]", line_unacc):
+            return True
+        return False
+
+    if doc_type == "BILL_OF_LADING":
+        if any(tok in line_unacc for tok in ("AUTHORIZATION", "AUTHORITY", "UY QUYEN", "DONG DAU", "SHIPPING INSTRUCTION", "LAP VAN DON")):
             return True
         return False
 
@@ -961,6 +1034,22 @@ def _is_field_or_spec_line(doc_type: str, line_unacc: str) -> bool:
         return False
 
     return False
+
+
+def _find_keyword_pos(ln_upper: str, ln_unacc: str, kw: str) -> int:
+    """Tìm vị trí từ khóa trong dòng, bắt buộc ranh giới từ cho mã viết tắt ngắn (COC, COE, GOC, SSO, PASSPORT...)."""
+    kw_upper = kw.upper()
+    kw_unacc = strip_accents(kw_upper)
+    if len(kw_unacc) <= 4 or kw_unacc in ("PASSPORT", "GMDSS", "WATCHKEEPING"):
+        m = re.search(rf"(?:^|[^A-Z0-9]){re.escape(kw_upper)}(?:$|[^A-Z0-9])", ln_upper)
+        if m:
+            return m.start()
+        m2 = re.search(rf"(?:^|[^A-Z0-9]){re.escape(kw_unacc)}(?:$|[^A-Z0-9])", ln_unacc)
+        return m2.start() if m2 else -1
+    pos = ln_upper.find(kw_upper)
+    if pos >= 0:
+        return pos
+    return ln_unacc.find(kw_unacc)
 
 
 def classify_document(
@@ -1020,11 +1109,7 @@ def classify_document(
                 if _is_field_or_spec_line(doc_type, ln_unacc):
                     continue
                 for kw in keywords:
-                    kw_upper = kw.upper()
-                    kw_unacc = strip_accents(kw_upper)
-                    pos = ln_upper.find(kw_upper)
-                    if pos < 0:
-                        pos = ln_unacc.find(kw_unacc)
+                    pos = _find_keyword_pos(ln_upper, ln_unacc, kw)
                     if pos >= 0:
                         cand_pair = (idx, pos, kw)
                         if best_match is None or cand_pair[:2] < best_match[:2]:
@@ -1066,7 +1151,11 @@ def classify_document(
     for doc_type, keywords in ANCHOR_KEYWORDS_PRIMARY:
         if doc_type in matched_z2:
             continue
+        if "LOA_BL_AUTH" in matched_z2 and doc_type in ("LOA", "BILL_OF_LADING"):
+            continue
         for kw in keywords:
+            if doc_type == "CREW_DOCS" and strip_accents(kw) in ("COC", "COE", "GOC", "SSO"):
+                continue
             kw_norm = re.escape(kw.upper()).replace(r"\ ", r"[\s_\-\.]*")
             kw_unacc_norm = re.escape(strip_accents(kw)).replace(r"\ ", r"[\s_\-\.]*")
             if re.search(kw_norm, upper_name, re.IGNORECASE) or re.search(kw_unacc_norm, unaccented_name, re.IGNORECASE):
@@ -1077,6 +1166,8 @@ def classify_document(
     for doc_type, pattern in FILENAME_FALLBACK_PATTERNS:
         if doc_type in matched_z2:
             continue
+        if "LOA_BL_AUTH" in matched_z2 and doc_type in ("LOA", "BILL_OF_LADING"):
+            continue
         m = re.search(pattern, upper_name, re.IGNORECASE) or re.search(pattern, unaccented_name, re.IGNORECASE)
         if m:
             _add_score(doc_type, 40, f"Filename: {m.group(0)}", is_content=False)
@@ -1086,20 +1177,20 @@ def classify_document(
     if zone3_lines:
         z3_pairs = [(idx, ln.upper(), strip_accents(ln)) for idx, ln in enumerate(zone3_lines)]
         for doc_type, keywords in ANCHOR_KEYWORDS_PRIMARY:
-            # Hoa tiêu chỉ phân loại khi nằm ở Vùng 1 (Tiêu đề) hoặc Vùng 2 (Tên file)
-            if doc_type == "PILOTAGE_INWARD":
+            # Cầu bến/Hoa tiêu & Xin neo chỉ phân loại khi nằm ở Vùng 1 (Tiêu đề) hoặc Vùng 2 (Tên file)
+            if doc_type in ("BERTH_PILOT_TUG_REQ", "ANCHORAGE_REQ"):
                 continue
             matched_kw_z3: Optional[str] = None
             for _, ln_upper, ln_unacc in z3_pairs:
                 if _is_field_or_spec_line(doc_type, ln_unacc):
                     continue
                 for kw in keywords:
-                    # Tránh chữ "vận đơn" chung chung trong thân SI/NOA kích hoạt B/L
+                    # Tránh chữ "vận đơn" hoặc mã đơn ngắn (PASSPORT/COC/COE/GOC/SSO) kích hoạt nhầm trong thân file khác
                     if doc_type == "BILL_OF_LADING" and strip_accents(kw) == "VAN DON":
                         continue
-                    kw_upper = kw.upper()
-                    kw_unacc = strip_accents(kw_upper)
-                    if kw_upper in ln_upper or kw_unacc in ln_unacc:
+                    if doc_type == "CREW_DOCS" and strip_accents(kw) in ("PASSPORT", "COC", "COE", "GOC", "SSO"):
+                        continue
+                    if _find_keyword_pos(ln_upper, ln_unacc, kw) >= 0:
                         matched_kw_z3 = kw
                         break
                 if matched_kw_z3:
@@ -1172,7 +1263,7 @@ _CONTEXT_VESSEL_RE = re.compile(
 
 _TRAILING_FIELD_SPLIT_RE = re.compile(
     r"\s+(?:\d+\.\s*)?(?:VOYAGE\s*NO|VOYAGE|VOY|ETA|ETD|PORT\s+OF|PORT|CALL\s+SIGN|"
-    r"IMO\s*(?:NO|NUMBER)?|MMSI|FLAG|NATIONALITY|QUOC\s+TICH|SO\s+IMO|HO\s+HIEU|LOAI\s+TAU|"
+    r"IMO\s*(?:NO|NUMBER)?|MMSI|FLAG|NATIONALITY|QUOC\s+TICH|SO\s+IMO|HO\s+HIEU|LOAI\s+TAU|LOAI\s+HANG|"
     r"CANG\s+DEN|CANG\s+ROI|HANG\s+HOA|CHU\s+TAU|DAI\s+LY|THUYEN\s+TRUONG|"
     r"DATE|GRT|NRT|GT|NT|DWT|LOA|BEAM|BREADTH|TONNAGE|MASTER|AGENT|TYPE|BUILT|DRAFT|BERTH|NEXT\s+PORT|LAST\s+PORT)\b",
     re.IGNORECASE,

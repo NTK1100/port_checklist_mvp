@@ -30,6 +30,7 @@ function doGet(e) {
     rootFolderId: root.getId(),
     rootFolderUrl: root.getUrl(),
     systemDbFolderName: sysFolder.getName(),
+    drive_owner_email: getDriveOwnerEmail_(root),
     message: "Bridge v2 (2-Way Sync & Hidden System DB) đang hoạt động."
   });
 }
@@ -65,7 +66,8 @@ function doPost(e) {
         rootFolderId: rootFolder.getId(),
         rootFolderUrl: rootFolder.getUrl(),
         rootFolderName: rootFolder.getName(),
-        systemDbFolderId: sysDbFolder.getId()
+        systemDbFolderId: sysDbFolder.getId(),
+        drive_owner_email: getDriveOwnerEmail_(rootFolder)
       });
     }
 
@@ -94,12 +96,14 @@ function doPost(e) {
         action: "SYNC_DB",
         dbFileId: dbFile.getId(),
         systemDbFolderName: SYSTEM_DB_FOLDER_NAME,
+        drive_owner_email: getDriveOwnerEmail_(rootFolder),
         updatedAt: new Date().toISOString()
       });
     }
 
     // 4. Action: LOAD_DB (Tải port_checklist_backup.db từ .PortCall_System_DB_DoNotDelete, có fallback)
     if (action === "LOAD_DB") {
+      var ownerEmailLoad = getDriveOwnerEmail_(rootFolder);
       var sysFolderLoad = getOrCreateSystemDbFolder_();
       var files = sysFolderLoad.getFilesByName(DB_BACKUP_FILENAME);
       while (files.hasNext()) {
@@ -112,6 +116,7 @@ function doPost(e) {
             exists: true,
             dbFileId: f.getId(),
             dbBase64: b64,
+            drive_owner_email: ownerEmailLoad,
             updatedAt: f.getLastUpdated().toISOString()
           });
         }
@@ -132,12 +137,13 @@ function doPost(e) {
             exists: true,
             dbFileId: migratedFile.getId(),
             dbBase64: lB64,
+            drive_owner_email: ownerEmailLoad,
             updatedAt: migratedFile.getLastUpdated().toISOString()
           });
         }
       }
 
-      return jsonResponse_({ ok: true, exists: false });
+      return jsonResponse_({ ok: true, exists: false, drive_owner_email: ownerEmailLoad });
     }
 
     // 5. Action: CREATE_VESSEL_FOLDER
@@ -490,6 +496,25 @@ function getOrCreateSubFolder_(parentFolder, subName) {
   var existing = findSubFolder_(parentFolder, subName);
   if (existing) return existing;
   return parentFolder.createFolder(subName);
+}
+
+/**
+ * Lấy email chủ sở hữu Google Drive đang kết nối (Session user hoặc chủ sở hữu rootFolder)
+ */
+function getDriveOwnerEmail_(rootFolder) {
+  var email = "";
+  try {
+    email = String(Session.getEffectiveUser().getEmail() || "").trim();
+  } catch (e1) {}
+  if (!email && rootFolder) {
+    try {
+      var owner = rootFolder.getOwner();
+      if (owner && typeof owner.getEmail === "function") {
+        email = String(owner.getEmail() || "").trim();
+      }
+    } catch (e2) {}
+  }
+  return email;
 }
 
 /**

@@ -301,7 +301,7 @@
             :class="alarmVessels().length > 0 ? 'bg-red-50 border-red-200 text-red-700 hover:bg-red-100' : 'bg-white text-slate-600 hover:bg-slate-50'"
             :title="t('alarmCenterTitle')"
           >
-            <span class="text-sm xl:text-xs" :class="alarmVessels().length > 0 && !alarmMuted ? 'alarm-pulse' : ''">🔔</span>
+            <span class="text-sm xl:text-xs" :class="unacknowledgedAlarmVessels().length > 0 && alarmSoundEnabled ? 'alarm-pulse' : ''">🔔</span>
             <span
               x-show="alarmVessels().length > 0"
               class="min-w-[16px] h-4 px-1 rounded-full bg-[#EF4444] text-white font-mono-code text-[10px] font-bold flex items-center justify-center"
@@ -313,54 +313,91 @@
             x-cloak
             x-show="showAlarmDropdown"
             x-transition.opacity.duration.100ms
-            class="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-1.5 w-auto sm:w-96 max-w-[calc(100vw-1rem)] bg-white rounded-xl enterprise-border shadow-xl z-40 text-xs overflow-hidden"
+            class="fixed sm:absolute left-2 right-2 sm:left-auto sm:right-0 top-14 sm:top-auto sm:mt-1.5 w-auto sm:w-[420px] max-w-[calc(100vw-1rem)] bg-white rounded-xl enterprise-border shadow-xl z-40 text-xs overflow-hidden"
           >
-            <div class="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between gap-2">
-              <div class="min-w-0">
-                <div class="font-bold text-slate-900 truncate" x-text="t('alarmCenterTitle')"></div>
-                <div class="text-[10px] text-slate-500 font-mono-code" x-text="alarmVessels().length + ' ' + t('alarmActiveSuffix')"></div>
+            <div class="px-3.5 py-2.5 bg-[#F8FAFC] border-b border-[#E2E8F0] space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-bold text-slate-900 truncate" x-text="t('alarmCenterTitle')"></div>
+                  <div class="text-[10px] text-slate-500 font-mono-code" x-text="alarmVessels().length + ' ' + t('alarmActiveSuffix')"></div>
+                </div>
+                <div class="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    x-show="supportsNotification && notificationPermission !== 'granted'"
+                    @click="requestBrowserNotificationPermission()"
+                    class="px-2 py-1 rounded bg-slate-900 text-white text-[10px] font-medium hover:bg-slate-800 transition"
+                    x-text="t('enableNotifBtn')"
+                  ></button>
+                  <button
+                    type="button"
+                    x-show="alarmVessels().length > 0"
+                    @click="acknowledgeAllAlarms()"
+                    class="px-2 py-1 rounded enterprise-border bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100 text-[10px] font-semibold transition"
+                    x-text="t('ackAllAlarmsBtn')"
+                  ></button>
+                </div>
               </div>
-              <div class="flex items-center gap-1.5 shrink-0">
+
+              <div class="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  x-show="supportsNotification && notificationPermission !== 'granted'"
-                  @click="requestBrowserNotificationPermission()"
-                  class="px-2 py-1 rounded bg-slate-900 text-white text-[10px] font-medium hover:bg-slate-800 transition"
-                  x-text="t('enableNotifBtn')"
+                  @click="toggleAlarmSound()"
+                  class="px-2.5 py-1 rounded-md enterprise-border text-[11px] font-semibold transition flex items-center gap-1"
+                  :class="alarmSoundEnabled ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100' : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'"
+                  x-text="alarmSoundEnabled ? t('alarmSoundOnBtn') : t('alarmSoundOffBtn')"
                 ></button>
                 <button
                   type="button"
-                  @click="acknowledgeAllAlarms()"
-                  class="px-2 py-1 rounded enterprise-border bg-white text-slate-700 hover:bg-slate-100 text-[10px] font-medium transition"
-                  x-text="alarmMuted ? t('unmuteAlarmBtn') : t('muteSeenAlarmBtn')"
+                  @click="testAlarmSound()"
+                  class="px-2.5 py-1 rounded-md enterprise-border bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100 text-[11px] font-semibold transition flex items-center gap-1"
+                  x-text="t('alarmTestSoundBtn')"
                 ></button>
               </div>
             </div>
 
+            <div class="px-3.5 py-1.5 bg-amber-50/70 border-b border-amber-200/70 text-[11px] text-amber-900 leading-snug break-words" x-text="t('alarmAutoplayHint')"></div>
+
             <div class="max-h-80 overflow-y-auto divide-y divide-[#E2E8F0]">
               <template x-for="av in alarmVessels()" :key="av.id">
-                <button
-                  type="button"
-                  @click="jumpToAlarmVessel(av.id)"
-                  class="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition space-y-1"
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="font-bold text-slate-900 truncate" x-text="av.vessel_name"></span>
+                <div class="px-3.5 py-2.5 hover:bg-slate-50 transition space-y-1.5">
+                  <button
+                    type="button"
+                    @click="jumpToAlarmVessel(av.id)"
+                    class="w-full text-left space-y-1"
+                  >
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-bold text-slate-900 truncate" x-text="av.vessel_name"></span>
+                      <span
+                        class="px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold shrink-0"
+                        :class="av.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border border-red-200' : 'bg-amber-50 text-[#F59E0B] border border-amber-200'"
+                        x-text="getVesselAlarmState(av).countdownText"
+                      ></span>
+                    </div>
+                    <div class="flex items-center justify-between text-[11px] text-slate-500 gap-2">
+                      <span class="truncate" x-text="(av.port_name || '—') + ' · ETA: ' + formatDisplayTime(av.eta, false)"></span>
+                      <span
+                        class="font-semibold shrink-0"
+                        :class="av.completed_checklist_count < av.total_checklist_count ? 'text-[#EF4444]' : 'text-[#10B981]'"
+                        x-text="av.completed_checklist_count < av.total_checklist_count ? (t('missingDocsPrefix') + ' ' + (av.total_checklist_count - av.completed_checklist_count) + ' ' + t('docUnit')) : t('statusGreen')"
+                      ></span>
+                    </div>
+                  </button>
+                  <div class="flex items-center justify-end">
+                    <button
+                      type="button"
+                      x-show="!isVesselAlarmAcknowledged(av)"
+                      @click.stop="acknowledgeVesselAlarm(av)"
+                      class="px-2 py-0.5 rounded enterprise-border bg-white hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 text-[10px] font-semibold text-slate-700 transition"
+                      x-text="t('ackVesselAlarmBtn')"
+                    ></button>
                     <span
-                      class="px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold shrink-0"
-                      :class="av.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border border-red-200' : 'bg-amber-50 text-[#F59E0B] border border-amber-200'"
-                      x-text="getVesselAlarmState(av).countdownText"
+                      x-show="isVesselAlarmAcknowledged(av)"
+                      class="text-[10px] font-medium text-emerald-700"
+                      x-text="t('alarmAckedShort')"
                     ></span>
                   </div>
-                  <div class="flex items-center justify-between text-[11px] text-slate-500 gap-2">
-                    <span class="truncate" x-text="(av.port_name || '—') + ' · ETA: ' + formatDisplayTime(av.eta, false)"></span>
-                    <span
-                      class="font-semibold shrink-0"
-                      :class="av.completed_checklist_count < av.total_checklist_count ? 'text-[#EF4444]' : 'text-[#10B981]'"
-                      x-text="av.completed_checklist_count < av.total_checklist_count ? (t('missingDocsPrefix') + ' ' + (av.total_checklist_count - av.completed_checklist_count) + ' ' + t('docUnit')) : t('statusGreen')"
-                    ></span>
-                  </div>
-                </button>
+                </div>
               </template>
               <div x-show="alarmVessels().length === 0" class="px-4 py-6 text-center text-slate-400" x-text="t('noActiveAlarms')"></div>
             </div>
@@ -437,6 +474,54 @@
         </button>
       </div>
     </header>
+
+    <!-- ACTIVE ETA ALARM PULSING BANNER (NHẮC NHỞ TRỰC QUAN KHI CÓ TÀU VÀO NGƯỠNG BÁO ĐỘNG) -->
+    <div
+      x-cloak
+      x-show="currentUser && unacknowledgedAlarmVessels().length > 0"
+      class="bg-red-50/90 border-b border-red-200 px-3 xl:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+    >
+      <div class="flex flex-wrap items-center gap-2 min-w-0">
+        <span class="inline-flex items-center gap-1 font-bold text-[#EF4444] alarm-pulse shrink-0">
+          <span>🔔</span>
+          <span x-text="unacknowledgedAlarmVessels().length + ' ' + t('alarmBannerPrefix')"></span>
+        </span>
+        <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+          <template x-for="bv in unacknowledgedAlarmVessels().slice(0, 3)" :key="'banner-av-' + bv.id">
+            <button
+              type="button"
+              @click="jumpToAlarmVessel(bv.id)"
+              class="px-2 py-0.5 rounded bg-white hover:bg-red-100/60 border border-red-200 text-[11px] font-semibold text-slate-900 transition inline-flex items-center gap-1"
+            >
+              <span x-text="bv.vessel_name"></span>
+              <span class="font-mono-code text-[10px] text-[#EF4444]" x-text="getVesselAlarmState(bv).countdownText"></span>
+            </button>
+          </template>
+          <span x-show="unacknowledgedAlarmVessels().length > 3" class="text-[11px] text-red-700 font-medium" x-text="'+' + (unacknowledgedAlarmVessels().length - 3)"></span>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          @click="toggleAlarmSound()"
+          class="h-7 px-2 rounded-md enterprise-border text-[11px] font-semibold transition"
+          :class="alarmSoundEnabled ? 'bg-white text-emerald-800 border-emerald-200 hover:bg-emerald-50' : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'"
+          x-text="alarmSoundEnabled ? t('alarmSoundOnBtn') : t('alarmSoundOffBtn')"
+        ></button>
+        <button
+          type="button"
+          @click="testAlarmSound()"
+          class="h-7 px-2 rounded-md bg-white hover:bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-semibold transition"
+          x-text="t('alarmTestSoundBtn')"
+        ></button>
+        <button
+          type="button"
+          @click="acknowledgeAllAlarms()"
+          class="h-7 px-2.5 rounded-md bg-[#10B981] hover:bg-emerald-600 text-white text-[11px] font-semibold transition"
+          x-text="t('ackVesselAlarmBtn')"
+        ></button>
+      </div>
+    </div>
 
     <!-- MOBILE / TABLET / ZOOM SLIDE-OVER DRAWER (< 1280px) -->
     <div
@@ -926,6 +1011,11 @@
                     title="Phytosanitary (Phito)"
                   >Phito</span>
                   <span
+                    x-show="vessel.is_animal_product"
+                    class="px-1 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-mono-code text-[9px] font-semibold"
+                    title="Veterinary Quarantine"
+                  >ĐV</span>
+                  <span
                     x-show="(vessel.supplementary_count || 0) > 0"
                     class="px-1 py-0.5 rounded bg-sky-50 text-[#0284C7] border border-sky-200 font-mono-code text-[9px] font-semibold"
                     :title="t('supplementaryDocs')"
@@ -1120,6 +1210,11 @@
                   class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold"
                   x-text="t('phitoBadge')"
                 ></span>
+                <span
+                  x-show="selectedVessel?.is_animal_product"
+                  class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[11px] font-semibold"
+                  x-text="t('animalBadge')"
+                ></span>
 
                 <button
                   type="button"
@@ -1151,13 +1246,20 @@
                   ></span>
                 </div>
 
-                <!-- Live Countdown Badge on Header (Mục 1) -->
+                <!-- Live Countdown Badge + Quick Acknowledge on Header -->
                 <span
                   x-show="selectedVessel && getVesselAlarmState(selectedVessel).isAlarming"
                   class="px-2 py-0.5 rounded text-[11px] font-mono-code font-semibold border alarm-pulse"
                   :class="selectedVessel?.progress_percent < 100 ? 'bg-red-50 text-[#EF4444] border-red-200' : 'bg-amber-50 text-[#F59E0B] border-amber-200'"
                   x-text="selectedVessel ? getVesselAlarmState(selectedVessel).countdownText : ''"
                 ></span>
+                <button
+                  type="button"
+                  x-show="selectedVessel && getVesselAlarmState(selectedVessel).isAlarming && !isVesselAlarmAcknowledged(selectedVessel)"
+                  @click="acknowledgeVesselAlarm(selectedVessel)"
+                  class="px-2 py-0.5 rounded bg-emerald-50 hover:bg-[#10B981] text-emerald-800 hover:text-white border border-emerald-200 text-[11px] font-semibold transition"
+                  x-text="t('ackVesselAlarmBtn')"
+                ></button>
               </div>
 
               <!-- Header Action Buttons -->
@@ -1177,6 +1279,22 @@
                     x-text="selectedVessel?.alert_enabled ? (t('beforePrefix') + formatHours(selectedVessel?.alert_before_hours) + 'h') : t('alarmOffLabel')"
                   ></span>
                 </button>
+                <button
+                  type="button"
+                  @click="toggleAlarmSound()"
+                  class="h-8 xl:h-7 px-2 rounded-md enterprise-border text-xs font-medium transition flex items-center gap-1 whitespace-nowrap"
+                  :class="alarmSoundEnabled ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800 hover:bg-emerald-100' : 'bg-white text-slate-500 hover:bg-slate-50'"
+                  :title="alarmSoundEnabled ? t('alarmSoundOnBtn') : t('alarmSoundOffBtn')"
+                >
+                  <span x-text="alarmSoundEnabled ? '🔊' : '🔇'"></span>
+                </button>
+                <button
+                  type="button"
+                  @click="testAlarmSound()"
+                  class="h-8 xl:h-7 px-2 rounded-md enterprise-border bg-white hover:bg-amber-50 border-slate-200 hover:border-amber-300 text-xs text-slate-700 font-medium transition flex items-center gap-1 whitespace-nowrap"
+                  :title="t('alarmTestSoundBtn')"
+                  x-text="t('alarmTestSoundBtn')"
+                ></button>
 
                 <button
                   type="button"
@@ -2227,9 +2345,23 @@
                 Folder: <span class="font-mono-code">PortCall_Checklist_Storage</span> ·
                 DB System Folder: <span class="font-mono-code">.PortCall_System_DB_DoNotDelete</span>
               </p>
+              <p class="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-1.5">
+                <span x-text="t('driveOwnerEmailLabel')"></span>
+                <strong
+                  class="font-mono-code px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200"
+                  x-text="gdriveStatus.drive_owner_email || t('driveOwnerUnknown')"
+                ></strong>
+              </p>
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                @click="loadGdriveStatus(true)"
+                :disabled="isLoading || !gdriveStatus.enabled"
+                class="h-8 px-3 rounded-lg enterprise-border bg-white hover:bg-slate-50 disabled:opacity-50 text-xs font-medium text-slate-700 transition"
+                x-text="t('refreshDriveStatusBtn')"
+              ></button>
               <a
                 x-show="gdriveStatus.root_folder_url"
                 :href="gdriveStatus.root_folder_url"
@@ -2562,15 +2694,26 @@
                 />
               </div>
 
-              <div class="sm:col-span-4 flex items-end pb-1">
-                <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-white px-2.5 py-1.5 rounded-md enterprise-border w-full">
-                  <input
-                    type="checkbox"
-                    x-model="row.is_agricultural"
-                    class="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer"
-                  />
-                  <span class="text-[11px] font-medium text-slate-700" x-text="t('agriCheckboxLabel')"></span>
-                </label>
+              <div class="sm:col-span-12 pt-1">
+                <div class="text-[11px] font-medium text-slate-600 mb-1.5" x-text="t('quarantineGroupLabel')"></div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-white px-2.5 py-2 rounded-md enterprise-border">
+                    <input
+                      type="checkbox"
+                      x-model="row.is_agricultural"
+                      class="w-3.5 h-3.5 rounded accent-emerald-600 cursor-pointer shrink-0"
+                    />
+                    <span class="text-[11px] font-medium text-slate-700" x-text="t('agriCheckboxLabel')"></span>
+                  </label>
+                  <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-white px-2.5 py-2 rounded-md enterprise-border">
+                    <input
+                      type="checkbox"
+                      x-model="row.is_animal_product"
+                      class="w-3.5 h-3.5 rounded accent-purple-600 cursor-pointer shrink-0"
+                    />
+                    <span class="text-[11px] font-medium text-slate-700" x-text="t('animalCheckboxLabel')"></span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -2726,15 +2869,26 @@
           </div>
         </div>
 
-        <div>
-          <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-[#F8FAFC] px-3 py-2 rounded-md enterprise-border w-full">
-            <input
-              type="checkbox"
-              x-model="editVesselForm.is_agricultural"
-              class="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
-            />
-            <span class="font-medium text-slate-700" x-text="t('agriCheckboxLabel')"></span>
-          </label>
+        <div class="pt-1 space-y-1.5">
+          <div class="text-[11px] font-medium text-slate-700" x-text="t('quarantineGroupLabel')"></div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-[#F8FAFC] px-3 py-2 rounded-md enterprise-border">
+              <input
+                type="checkbox"
+                x-model="editVesselForm.is_agricultural"
+                class="w-4 h-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+              />
+              <span class="font-medium text-slate-700" x-text="t('agriCheckboxLabel')"></span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none bg-[#F8FAFC] px-3 py-2 rounded-md enterprise-border">
+              <input
+                type="checkbox"
+                x-model="editVesselForm.is_animal_product"
+                class="w-4 h-4 rounded accent-purple-600 cursor-pointer shrink-0"
+              />
+              <span class="font-medium text-slate-700" x-text="t('animalCheckboxLabel')"></span>
+            </label>
+          </div>
         </div>
 
         <div class="pt-2 flex items-center justify-end gap-2">
@@ -2802,6 +2956,25 @@
             x-model.number="quickAlarmForm.alert_before_hours"
             class="w-full h-9 px-3 rounded-md enterprise-border font-mono-code focus:outline-none focus:border-slate-900"
           />
+        </div>
+
+        <div class="bg-amber-50/70 border border-amber-200 rounded-lg p-2.5 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <button
+              type="button"
+              @click="toggleAlarmSound()"
+              class="h-7 px-2.5 rounded-md enterprise-border text-[11px] font-semibold transition"
+              :class="alarmSoundEnabled ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-white border-slate-300 text-slate-600'"
+              x-text="alarmSoundEnabled ? t('alarmSoundOnBtn') : t('alarmSoundOffBtn')"
+            ></button>
+            <button
+              type="button"
+              @click="testAlarmSound()"
+              class="h-7 px-2.5 rounded-md bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-semibold transition"
+              x-text="t('alarmTestSoundBtn')"
+            ></button>
+          </div>
+          <p class="text-[10px] text-amber-900 leading-snug" x-text="t('alarmAutoplayHint')"></p>
         </div>
 
         <div class="pt-1 flex items-center justify-end gap-2">
@@ -3014,6 +3187,9 @@
         pullDbDrive: 'Khôi phục DB từ Drive',
         saveConnect: 'Lưu & Kết nối',
         lastSyncLabel: 'Lần đồng bộ gần nhất',
+        driveOwnerEmailLabel: 'Chủ sở hữu Google Drive đang kết nối:',
+        driveOwnerUnknown: 'Chưa xác định (bấm Kiểm tra kết nối)',
+        refreshDriveStatusBtn: '↻ Kiểm tra kết nối',
         auditTitle: 'Nhật ký Bảo mật (Audit Logs)',
         auditSubtitle: 'Ghi nhận mọi sự kiện đăng nhập, tạo/sửa tàu, tải lên và xóa chứng từ',
         refresh: 'Làm mới',
@@ -3022,16 +3198,16 @@
         detailsHeader: 'Chi tiết',
         noAuditLogs: 'Chưa có bản ghi nhật ký nào.',
         modalCreateTitle: 'Tạo lịch tàu cập cảng SGCL',
-        modalCreateHint: 'Nhập đầy đủ thông tin tàu, tác nghiệp cảng, hàng hóa, nhân sự & báo thức trước ETA',
+        modalCreateHint: 'Nhập đầy đủ thông tin tàu, tác nghiệp cảng, loại hàng, nhân sự & báo thức trước ETA',
         newVesselLabel: 'Tàu mới',
         btnFillSample: 'Điền mẫu',
         btnAddRow: '+ Thêm dòng',
         vesselNamePlaceholder: 'Tên tàu (VD: MV HAI AN)',
         btnCancel: 'Hủy',
         btnSubmitCreate: 'Tạo lịch tàu',
-        modalEditTitle: 'Sửa thông tin tàu, tác nghiệp & Báo thức ETA',
+        modalEditTitle: 'Sửa thông tin tàu, loại hàng & Báo thức ETA',
         vesselNameLabel: 'Tên tàu',
-        vesselTypeLabel: 'Loại tàu',
+        vesselTypeLabel: 'Loại hàng',
         portOpLabel: 'Loại cảng (Xếp / Dỡ)',
         portNameLabel: 'Cảng tàu cập',
         portNamePlaceholder: 'VD: Cảng Phú Mỹ, Cảng Cát Lái',
@@ -3041,7 +3217,9 @@
         subAgentPlaceholder: 'Để trống nếu SGCL trực tiếp',
         boardingAgentLabel: 'NV hiện trường chính',
         boardingAgentPlaceholder: 'VD: Nguyễn Văn Hùng',
-        agriCheckboxLabel: 'Hàng nông sản (Thêm kiểm dịch thực vật - Phito)',
+        quarantineGroupLabel: 'Hàng hóa đặc thù (Kiểm dịch)',
+        agriCheckboxLabel: 'Hàng nông sản / thực vật (Thêm kiểm dịch thực vật)',
+        animalCheckboxLabel: 'Hàng động vật / sản phẩm từ động vật (Thêm kiểm dịch động vật)',
         alarmBeforeHoursLabel: 'Cảnh báo trước ETA (giờ)',
         alarmEnableToggleLabel: 'Trạng thái báo thức ETA',
         alarmOnText: 'Bật báo thức',
@@ -3051,11 +3229,21 @@
         alarmCenterTitle: 'Cảnh báo tàu sắp cập cảng',
         alarmActiveSuffix: 'tàu đang tới hạn cảnh báo',
         enableNotifBtn: 'Bật thông báo',
-        muteSeenAlarmBtn: 'Tắt tiếng / Đã xem',
-        unmuteAlarmBtn: 'Bật lại âm thanh',
+        muteSeenAlarmBtn: '✓ Đã xem / Tắt chuông',
+        unmuteAlarmBtn: '🔊 Bật lại âm thanh',
+        ackAllAlarmsBtn: '✓ Đã xem tất cả',
+        ackVesselAlarmBtn: '✓ Đã xem / Tắt chuông',
+        alarmAckedShort: '✓ Đã xác nhận',
+        alarmSoundOnBtn: '🔊 Bật âm thanh cảnh báo',
+        alarmSoundOffBtn: '🔇 Đang tắt tiếng',
+        alarmTestSoundBtn: '🔔 Thử chuông báo',
+        alarmAutoplayHint: "Bấm 'Thử chuông báo' 1 lần sau khi mở trang để trình duyệt cho phép phát âm thanh khi treo máy.",
+        alarmBannerPrefix: 'tàu sắp cập cảng (đang phát cảnh báo):',
+        alarmBannerSuffix: '',
         missingDocsPrefix: 'Thiếu',
         noActiveAlarms: 'Hiện chưa có tàu nào lọt ngưỡng cảnh báo ETA.',
-        phitoBadge: 'Nông sản / Phito',
+        phitoBadge: 'Nông sản (Phito)',
+        animalBadge: 'Động vật (Kiểm dịch ĐV)',
         metaPortLabel: 'Cảng tàu cập',
         metaCargoLabel: 'Tên hàng & ĐVT',
         metaAgentLabel: 'Đại lý tiếp nhận & NV hiện trường',
@@ -3189,6 +3377,9 @@
         pullDbDrive: 'Restore DB from Drive',
         saveConnect: 'Save & Connect',
         lastSyncLabel: 'Last Sync',
+        driveOwnerEmailLabel: 'Connected Google Drive Owner:',
+        driveOwnerUnknown: 'Not detected yet (click Check Connection)',
+        refreshDriveStatusBtn: '↻ Check Connection',
         auditTitle: 'Security Audit Logs',
         auditSubtitle: 'Real-time log of logins, vessel changes, uploads, and deletions',
         refresh: 'Refresh',
@@ -3197,16 +3388,16 @@
         detailsHeader: 'Details',
         noAuditLogs: 'No audit logs recorded.',
         modalCreateTitle: 'Create Port-Call Schedule',
-        modalCreateHint: 'Enter vessel details, port operation, cargo, agents & ETA alarm',
+        modalCreateHint: 'Enter vessel details, port operation, cargo type, agents & ETA alarm',
         newVesselLabel: 'New Vessel',
         btnFillSample: 'Fill Sample',
         btnAddRow: '+ Add Row',
         vesselNamePlaceholder: 'Vessel Name (e.g. MV HAI AN)',
         btnCancel: 'Cancel',
         btnSubmitCreate: 'Create Vessels',
-        modalEditTitle: 'Edit Vessel Info, Port & ETA Alarm',
+        modalEditTitle: 'Edit Vessel Info, Cargo Type & ETA Alarm',
         vesselNameLabel: 'Vessel Name',
-        vesselTypeLabel: 'Vessel Type',
+        vesselTypeLabel: 'Cargo Type',
         portOpLabel: 'Port Operation',
         portNameLabel: 'Port Name',
         portNamePlaceholder: 'e.g. Phu My Port, Cat Lai Port',
@@ -3216,7 +3407,9 @@
         subAgentPlaceholder: 'Leave empty if SGCL Direct',
         boardingAgentLabel: 'Boarding Agent',
         boardingAgentPlaceholder: 'e.g. Nguyen Van Hung',
-        agriCheckboxLabel: 'Agricultural Cargo (Add Phytosanitary - Phito)',
+        quarantineGroupLabel: 'Special Cargo (Quarantine)',
+        agriCheckboxLabel: 'Agricultural / Plant Cargo (Add Phytosanitary)',
+        animalCheckboxLabel: 'Animal / Animal-Origin Cargo (Add Veterinary Cert)',
         alarmBeforeHoursLabel: 'ETA Alarm (hours before)',
         alarmEnableToggleLabel: 'ETA Alarm Active',
         alarmOnText: 'Enabled',
@@ -3226,11 +3419,21 @@
         alarmCenterTitle: 'Approaching ETA Alarms',
         alarmActiveSuffix: 'vessels approaching ETA alert',
         enableNotifBtn: 'Enable Alerts',
-        muteSeenAlarmBtn: 'Mute / Mark Seen',
-        unmuteAlarmBtn: 'Unmute',
+        muteSeenAlarmBtn: '✓ Mark Seen / Silence',
+        unmuteAlarmBtn: '🔊 Enable Sound',
+        ackAllAlarmsBtn: '✓ Mark All Seen',
+        ackVesselAlarmBtn: '✓ Mark Seen / Mute',
+        alarmAckedShort: '✓ Acknowledged',
+        alarmSoundOnBtn: '🔊 Alarm Sound On',
+        alarmSoundOffBtn: '🔇 Alarm Muted',
+        alarmTestSoundBtn: '🔔 Test Sound',
+        alarmAutoplayHint: "Click 'Test Sound' once after opening the page so the browser allows alert audio while idle.",
+        alarmBannerPrefix: 'vessel(s) approaching ETA:',
+        alarmBannerSuffix: '',
         missingDocsPrefix: 'Missing',
         noActiveAlarms: 'No vessels currently inside ETA alert threshold.',
-        phitoBadge: 'Agri / Phito',
+        phitoBadge: 'Agricultural (Phito)',
+        animalBadge: 'Animal (Vet Cert)',
         metaPortLabel: 'Port Name',
         metaCargoLabel: 'Cargo & Unit',
         metaAgentLabel: 'Sub-Agent & Boarding Agent',
@@ -3255,9 +3458,9 @@
     };
 
     const VESSEL_TYPE_LABELS = {
-      BULK_CARRIER: { vi: 'Tàu hàng rời', en: 'Bulk Carrier' },
-      EQUIPMENT_CARGO: { vi: 'Tàu hàng thiết bị', en: 'Equipment Cargo Vessel' },
-      BAGGED_CARGO: { vi: 'Tàu hàng đóng bao', en: 'Bagged Cargo Vessel' },
+      BULK_CARRIER: { vi: 'Hàng rời', en: 'Bulk Cargo' },
+      EQUIPMENT_CARGO: { vi: 'Hàng thiết bị', en: 'Equipment / Project Cargo' },
+      BAGGED_CARGO: { vi: 'Hàng đóng bao', en: 'Bagged Cargo' },
     };
 
     const PORT_OPERATION_LABELS = {
@@ -3268,21 +3471,24 @@
     const DOC_TYPE_LABELS = {
       LOA: { vi: 'LOA - Letter of Appointment', en: 'LOA - Letter of Appointment', short: 'Letter Appointment', purpose_vi: 'Xác nhận chỉ định đại lý tại cảng', purpose_en: 'Confirm agency appointment at port' },
       NOA: { vi: 'NOA - Notice of Arrival', en: 'NOA - Notice of Arrival', short: 'Notice of Arrival', purpose_vi: 'Thông báo thời gian tàu dự kiến đến', purpose_en: 'Pre-arrival time & vessel notification' },
-      SI: { vi: 'SI - Shipping Instruction', en: 'SI - Shipping Instruction', short: 'Shipping Instruction', purpose_vi: 'Cung cấp thông tin phục vụ lập vận đơn, hướng dẫn lô hàng', purpose_en: 'B/L preparation & shipment instructions' },
+      SI: { vi: 'SI - Shipping Instruction', en: 'SI - Shipping Instruction', short: 'Shipping Instruction', purpose_vi: 'Thông tin phục vụ lập vận đơn, hướng dẫn lô hàng', purpose_en: 'B/L preparation & shipment instructions' },
       CARGO_MANIFEST: { vi: 'Cargo Manifest', en: 'Cargo Manifest', short: 'Cargo Manifest', purpose_vi: 'Bản lược khai chi tiết hàng hóa trên tàu', purpose_en: 'Detailed declaration of cargo on board' },
+      LOA_BL_AUTH: { vi: 'LOA – Letter of Authorization (Thư ủy quyền đóng dấu B/L)', en: 'LOA – Letter of Authorization (B/L Stamping)', short: 'LOA Auth B/L', purpose_vi: 'Xác nhận đại lý được ủy quyền đóng dấu trên vận đơn', purpose_en: 'Authorization to sign & stamp B/L' },
       BILL_OF_LADING: { vi: 'B/L - Bill of Lading', en: 'B/L - Bill of Lading', short: 'Bill of Lading', purpose_vi: 'Vận đơn đường biển chứng nhận quyền sở hữu hàng', purpose_en: 'Ocean Bill of Lading cargo title' },
-      PHYTOSANITARY: { vi: 'Giấy chứng nhận kiểm dịch thực vật (Phytosanitary Certificate)', en: 'Phytosanitary Certificate (Phito)', short: 'Phytosanitary (Phito)', purpose_vi: 'Kiểm dịch thực vật đối với hàng nông sản', purpose_en: 'Plant quarantine for agricultural cargo' },
-      STOWAGE_PLAN: { vi: 'SP - Stowage Plan', en: 'SP - Stowage Plan', short: 'Stowage Plan', purpose_vi: 'Sơ đồ xếp hàng chi tiết theo từng hầm hàng', purpose_en: 'Cargo stowage & hold distribution plan' },
+      PHYTOSANITARY: { vi: 'Phytosanitary Certificate – Giấy chứng nhận kiểm dịch thực vật', en: 'Phytosanitary Certificate (Plant Quarantine)', short: 'Phytosanitary (Phito)', purpose_vi: 'Kiểm dịch thực vật đối với hàng nông sản / thực vật', purpose_en: 'Plant quarantine for agricultural cargo' },
+      VETERINARY_CERT: { vi: 'Veterinary Health Certificate – Giấy chứng nhận kiểm dịch động vật', en: 'Veterinary Health Certificate (Animal Quarantine)', short: 'Veterinary Cert', purpose_vi: 'Kiểm dịch động vật đối với hàng động vật / sản phẩm từ động vật', purpose_en: 'Animal quarantine clearance certificate' },
+      STOWAGE_PLAN: { vi: 'SP - Stowage Plan', en: 'SP - Stowage Plan', short: 'Stowage Plan', purpose_vi: 'Sơ đồ xếp hàng, chuẩn bị kế hoạch làm hàng', purpose_en: 'Cargo stowage & hold distribution plan' },
       GENERAL_DECL: { vi: 'General Declaration', en: 'General Declaration', short: 'General Decl', purpose_vi: 'Khai báo thông tin chung của tàu', purpose_en: 'IMO general vessel declaration' },
-      SHIPS_CERTS: { vi: 'Ship’s Certificates', en: 'Ship’s Certificates', short: 'Ship’s Certs', purpose_vi: 'Kiểm tra giấy chứng nhận của tàu', purpose_en: 'Statutory vessel certificates' },
+      SHIPS_CERTS: { vi: "Ship's Certificates (Đầy đủ 24 chứng nhận)", en: "Ship's Certificates (Full 24 Certificates)", short: 'Ship’s Certs (24)', purpose_vi: 'Bản scan các giấy chứng nhận của tàu', purpose_en: 'Statutory vessel certificates' },
       LIST_OF_CERTS: { vi: 'List of Certificates – Excel', en: 'List of Certificates – Excel', short: 'Cert List (Excel)', purpose_vi: 'Tổng hợp danh sách giấy chứng nhận', purpose_en: 'Consolidated certificate register' },
-      CREW_LICENSES: { vi: 'Crew Licenses – COE/COC', en: 'Crew Licenses – COE/COC', short: 'Crew COE/COC', purpose_vi: 'Kiểm tra chứng chỉ chuyên môn thuyền viên', purpose_en: 'Crew competency certificates' },
-      ARRIVAL_DRAFT: { vi: 'Estimated Arrival Draft', en: 'Estimated Arrival Draft', short: 'Arrival Draft', purpose_vi: 'Cung cấp mớn nước dự kiến khi tàu đến', purpose_en: 'Expected arrival draft fwd & aft' },
-      ROB: { vi: 'ROB (FO/DO/FW)', en: 'ROB (FO/DO/FW)', short: 'ROB Bunkers', purpose_vi: 'Cung cấp lượng nhiên liệu, dầu và nước ngọt còn lại', purpose_en: 'Remaining On Board FO/DO/FW' },
-      LAST_PORT_CLEARANCE: { vi: 'Last Port Clearance', en: 'Last Port Clearance', short: 'Port Clearance', purpose_vi: 'Thông tin về cảng tàu vừa rời', purpose_en: 'Clearance from previous port' },
+      CREW_DOCS: { vi: 'Crew Documents – Passport & Certificates (COC, GOC/GMDSS, SSO...)', en: 'Crew Documents – Passport & Certificates (COC, GOC/GMDSS, SSO...)', short: 'Crew Docs', purpose_vi: 'Hộ chiếu và chứng chỉ chuyên môn, an toàn, an ninh thuyền viên', purpose_en: 'Crew passports & competency/safety certificates' },
+      ARRIVAL_DRAFT: { vi: 'Estimated Arrival Draft', en: 'Estimated Arrival Draft', short: 'Arrival Draft', purpose_vi: 'Mớn nước dự kiến khi tàu đến', purpose_en: 'Expected arrival draft fwd & aft' },
+      ROB: { vi: 'ROB (FO/DO/FW)', en: 'ROB (FO/DO/FW)', short: 'ROB Bunkers', purpose_vi: 'Lượng nhiên liệu FO, dầu DO và nước ngọt còn lại', purpose_en: 'Remaining On Board FO/DO/FW' },
+      LAST_PORT_CLEARANCE: { vi: 'Last Port Clearance', en: 'Last Port Clearance', short: 'Port Clearance', purpose_vi: 'Giấy phép rời cảng trước đó', purpose_en: 'Clearance from previous port' },
       VN_DECLARATION: { vi: 'Vietnam – Declaration Form', en: 'Vietnam – Declaration Form', short: 'VN Declaration', purpose_vi: 'Khai báo theo quy định cảng Việt Nam', purpose_en: 'Vietnamese port authority forms' },
       VOYAGE_MEMO: { vi: 'Voyage Memo', en: 'Voyage Memo', short: 'Voyage Memo', purpose_vi: 'Thông tin hành trình phục vụ phối hợp nghiệp vụ', purpose_en: 'Voyage itinerary memo' },
-      PILOTAGE_INWARD: { vi: 'Pilotage Order – Inward', en: 'Pilotage Order – Inward', short: 'Pilotage Order', purpose_vi: 'Chuẩn bị yêu cầu hoa tiêu đưa tàu vào cảng', purpose_en: 'Inward pilotage order' },
+      ANCHORAGE_REQ: { vi: 'Công văn xin neo', en: 'Anchorage Application', short: 'Anchorage Req', purpose_vi: 'Đề nghị chấp thuận vị trí/kế hoạch neo đậu tàu', purpose_en: 'Anchorage approval request' },
+      BERTH_PILOT_TUG_REQ: { vi: 'Yêu cầu cầu bến, hoa tiêu và tàu lai', en: 'Berth, Pilotage & Tugboat Request', short: 'Berth/Pilot/Tug', purpose_vi: 'Đăng ký bố trí cầu bến, hoa tiêu/tàu lai điều động cập cảng', purpose_en: 'Berth, inward pilotage & tugboat request' },
       MATES_RECEIPT: { vi: 'Mate’s Receipt', en: 'Mate’s Receipt', short: 'Mate’s Receipt', purpose_vi: 'Biên lai thuyền phó xác nhận hàng hóa thực tế', purpose_en: 'Mate’s receipt confirming cargo' },
     };
 
@@ -3293,23 +3499,27 @@
       GENERAL_DECL: '04_general_declaration.docx',
       SHIPS_CERTS: '05_ships_certificates.pdf',
       LIST_OF_CERTS: '06_list_of_certificates.xlsx',
-      CREW_LICENSES: '07_crew_licenses_coe_coc.docx',
+      CREW_DOCS: '07_crew_licenses_coe_coc.docx',
       ARRIVAL_DRAFT: '08_estimated_arrival_draft.pdf',
       ROB: '09_rob_bunker_freshwater.pdf',
       LAST_PORT_CLEARANCE: '10_last_port_clearance.pdf',
       VN_DECLARATION: '11_vietnam_declaration_form.pdf',
       VOYAGE_MEMO: '12_voyage_memo.pdf',
-      PILOTAGE_INWARD: '13_pilotage_order_inward.pdf',
+      BERTH_PILOT_TUG_REQ: '13_pilotage_order_inward.pdf',
       CARGO_MANIFEST: '14_cargo_manifest.pdf',
       BILL_OF_LADING: '15_bill_of_lading.pdf',
       STOWAGE_PLAN: '16_stowage_plan.xlsx',
       PHYTOSANITARY: '17_phytosanitary_certificate.pdf',
       MATES_RECEIPT: '18_mates_receipt.pdf',
+      LOA_BL_AUTH: '19_loa_bl_authorization.pdf',
+      VETERINARY_CERT: '20_veterinary_health_certificate.pdf',
+      ANCHORAGE_REQ: '21_anchorage_request.pdf',
     };
 
     function portCallApp() {
       const savedLang = localStorage.getItem('portcall_lang');
       const savedTz = localStorage.getItem('portcall_tz');
+      const savedAlarmSound = localStorage.getItem('portcall_alarm_sound');
       const supportsNotif = typeof window !== 'undefined' && 'Notification' in window;
 
       return {
@@ -3356,8 +3566,12 @@
         // ETA Alarm Runtime State (Mục 1)
         nowMs: Date.now(),
         alarmTimer: null,
-        alarmMuted: false,
+        alarmMuted: savedAlarmSound === 'false',
+        alarmSoundEnabled: savedAlarmSound !== 'false',
         triggeredAlarmKeys: {},
+        acknowledgedAlarmKeys: {},
+        lastAlarmChimeMs: 0,
+        alarmAudioCtx: null,
         supportsNotification: supportsNotif,
         notificationPermission: supportsNotif ? Notification.permission : 'denied',
 
@@ -3376,6 +3590,7 @@
           sub_agent: '',
           boarding_agent: '',
           is_agricultural: false,
+          is_animal_product: false,
           alert_before_hours: 24,
           alert_enabled: true,
           eta: '',
@@ -3393,6 +3608,7 @@
           mode: 'LOCAL_HYBRID',
           root_folder_name: 'PortCall_Checklist_Storage',
           root_folder_url: '',
+          drive_owner_email: '',
           last_sync_at: null,
           last_sync_error: null
         },
@@ -3635,8 +3851,51 @@
             .sort((a, b) => (this.parseToUtcMs(a.eta) || 0) - (this.parseToUtcMs(b.eta) || 0));
         },
 
+        alarmKeyFor(v) {
+          if (!v) return '';
+          return `${v.id}_${v.eta}_${v.alert_before_hours}`;
+        },
+
+        isVesselAlarmAcknowledged(v) {
+          const k = this.alarmKeyFor(v);
+          return Boolean(k && this.acknowledgedAlarmKeys[k]);
+        },
+
+        unacknowledgedAlarmVessels() {
+          return this.alarmVessels().filter(v => !this.isVesselAlarmAcknowledged(v));
+        },
+
+        getOrUnlockAudioContext() {
+          try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!this.alarmAudioCtx) {
+              this.alarmAudioCtx = new AudioCtx();
+            }
+            if (this.alarmAudioCtx.state === 'suspended') {
+              this.alarmAudioCtx.resume().catch(() => {});
+            }
+            return this.alarmAudioCtx;
+          } catch (e) {
+            return null;
+          }
+        },
+
+        bindAutoplayUnlockOnce() {
+          if (this._autoplayBound || typeof window === 'undefined') return;
+          this._autoplayBound = true;
+          const unlock = () => {
+            this.getOrUnlockAudioContext();
+            window.removeEventListener('pointerdown', unlock);
+            window.removeEventListener('keydown', unlock);
+          };
+          window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+          window.addEventListener('keydown', unlock, { once: true, passive: true });
+        },
+
         startAlarmTimer() {
           this.stopAlarmTimer();
+          this.bindAutoplayUnlockOnce();
           this.checkAndDispatchAlarms();
           this.alarmTimer = setInterval(() => {
             this.nowMs = Date.now();
@@ -3653,15 +3912,16 @@
 
         checkAndDispatchAlarms() {
           this.nowMs = Date.now();
-          if (!this.currentUser || this.alarmMuted) return;
-          const active = this.alarmVessels();
-          let hasNewAlert = false;
+          if (!this.currentUser) return;
+          const pending = this.unacknowledgedAlarmVessels();
+          if (pending.length === 0) return;
 
-          for (const v of active) {
-            const key = `${v.id}_${v.eta}_${v.alert_before_hours}`;
+          let hasNewVessel = false;
+          for (const v of pending) {
+            const key = this.alarmKeyFor(v);
             if (!this.triggeredAlarmKeys[key]) {
               this.triggeredAlarmKeys[key] = true;
-              hasNewAlert = true;
+              hasNewVessel = true;
               if (this.supportsNotification && Notification.permission === 'granted') {
                 try {
                   const st = this.getVesselAlarmState(v);
@@ -3673,32 +3933,90 @@
               }
             }
           }
-          if (hasNewAlert) {
-            this.playAlarmChime();
+
+          if (!this.alarmSoundEnabled || this.alarmMuted) return;
+          const nowTs = Date.now();
+          if (hasNewVessel || (nowTs - (this.lastAlarmChimeMs || 0)) >= 58000) {
+            this.playAlarmChime(false);
           }
         },
 
-        playAlarmChime() {
-          if (this.alarmMuted) return;
+        playAlarmChime(forceTest = false) {
+          if (!forceTest && (!this.alarmSoundEnabled || this.alarmMuted)) return false;
           try {
-            const AudioCtx = window.AudioContext || window.webkitAudioContext;
-            if (!AudioCtx) return;
-            const ctx = new AudioCtx();
-            const now = ctx.currentTime;
-            [880, 1174.66].forEach((freq, idx) => {
+            const ctx = this.getOrUnlockAudioContext();
+            if (!ctx) return false;
+            this.lastAlarmChimeMs = Date.now();
+            const base = ctx.currentTime + 0.02;
+            // Chuông 3 nhịp rõ ràng (784Hz -> 988Hz -> 1175Hz), âm lượng rõ nhưng êm tai
+            [783.99, 987.77, 1174.66].forEach((freq, idx) => {
+              const t0 = base + idx * 0.20;
               const osc = ctx.createOscillator();
               const gain = ctx.createGain();
-              osc.type = 'sine';
-              osc.frequency.setValueAtTime(freq, now + idx * 0.16);
-              gain.gain.setValueAtTime(0.001, now + idx * 0.16);
-              gain.gain.exponentialRampToValueAtTime(0.05, now + idx * 0.16 + 0.03);
-              gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.16 + 0.35);
+              osc.type = 'triangle';
+              osc.frequency.setValueAtTime(freq, t0);
+              gain.gain.setValueAtTime(0.001, t0);
+              gain.gain.exponentialRampToValueAtTime(0.18, t0 + 0.025);
+              gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.34);
               osc.connect(gain);
               gain.connect(ctx.destination);
-              osc.start(now + idx * 0.16);
-              osc.stop(now + idx * 0.16 + 0.36);
+              osc.start(t0);
+              osc.stop(t0 + 0.36);
             });
-          } catch (e) {}
+            return true;
+          } catch (e) {
+            return false;
+          }
+        },
+
+        testAlarmSound() {
+          const played = this.playAlarmChime(true);
+          if (played) {
+            this.showToast(
+              this.lang === 'en'
+                ? '3-tone ETA alarm chime played. Browser audio is unlocked.'
+                : 'Đã phát chuông thử 3 nhịp & mở khóa âm thanh trình duyệt.',
+              'success'
+            );
+          } else {
+            this.showToast(
+              this.lang === 'en'
+                ? 'Browser audio device is unavailable.'
+                : 'Trình duyệt không hỗ trợ phát âm thanh Web Audio.',
+              'warning'
+            );
+          }
+        },
+
+        toggleAlarmSound() {
+          this.alarmSoundEnabled = !this.alarmSoundEnabled;
+          this.alarmMuted = !this.alarmSoundEnabled;
+          localStorage.setItem('portcall_alarm_sound', this.alarmSoundEnabled ? 'true' : 'false');
+          if (this.alarmSoundEnabled) {
+            this.getOrUnlockAudioContext();
+            if (this.unacknowledgedAlarmVessels().length > 0) {
+              this.playAlarmChime(false);
+            }
+          }
+          this.showToast(
+            this.alarmSoundEnabled
+              ? (this.lang === 'en' ? 'ETA alarm sound enabled.' : 'Đã bật âm thanh cảnh báo ETA.')
+              : (this.lang === 'en' ? 'ETA alarm sound muted.' : 'Đã tắt âm thanh cảnh báo ETA.'),
+            'info'
+          );
+        },
+
+        acknowledgeVesselAlarm(vessel) {
+          const key = this.alarmKeyFor(vessel);
+          if (!key) return;
+          this.acknowledgedAlarmKeys[key] = true;
+          this.triggeredAlarmKeys[key] = true;
+          this.showToast(
+            this.lang === 'en'
+              ? `Acknowledged ETA alarm for ${vessel.vessel_name}.`
+              : `Đã tắt chuông & xác nhận cảnh báo cho tàu ${vessel.vessel_name}.`,
+            'info'
+          );
         },
 
         async requestBrowserNotificationPermission() {
@@ -3714,20 +4032,22 @@
 
         toggleAlarmDropdown() {
           this.showAlarmDropdown = !this.showAlarmDropdown;
+          this.getOrUnlockAudioContext();
           if (this.showAlarmDropdown && this.supportsNotification && Notification.permission === 'default') {
             this.requestBrowserNotificationPermission();
           }
         },
 
         acknowledgeAllAlarms() {
-          this.alarmMuted = !this.alarmMuted;
           for (const v of this.alarmVessels()) {
-            this.triggeredAlarmKeys[`${v.id}_${v.eta}_${v.alert_before_hours}`] = true;
+            const k = this.alarmKeyFor(v);
+            this.acknowledgedAlarmKeys[k] = true;
+            this.triggeredAlarmKeys[k] = true;
           }
           this.showToast(
-            this.alarmMuted
-              ? (this.lang === 'en' ? 'ETA alarm sound muted.' : 'Đã tắt tiếng & xác nhận đã xem cảnh báo ETA.')
-              : (this.lang === 'en' ? 'ETA alarm sound enabled.' : 'Đã bật lại âm thanh cảnh báo ETA.'),
+            this.lang === 'en'
+              ? 'Marked all active ETA alerts as seen.'
+              : 'Đã xác nhận đã xem & tắt chuông các tàu đang cảnh báo.',
             'info'
           );
         },
@@ -3879,6 +4199,9 @@
           this.selectedVesselId = null;
           this.selectedFileIds = [];
           this.selectedVesselIds = [];
+          this.triggeredAlarmKeys = {};
+          this.acknowledgedAlarmKeys = {};
+          this.lastAlarmChimeMs = 0;
         },
 
         async switchTab(tab) {
@@ -3943,12 +4266,21 @@
           }
         },
 
-        async loadGdriveStatus() {
+        async loadGdriveStatus(forceRefresh = false) {
           try {
-            const res = await fetch('/api/gdrive/status', { credentials: 'same-origin' });
+            const url = forceRefresh ? '/api/gdrive/status?refresh=true' : '/api/gdrive/status';
+            const res = await fetch(url, { credentials: 'same-origin' });
             if (res.ok) {
               this.gdriveStatus = await res.json();
               this.gdriveForm.bridge_url = this.gdriveStatus.bridge_url || '';
+              if (forceRefresh) {
+                this.showToast(
+                  this.gdriveStatus.drive_owner_email
+                    ? ((this.lang === 'en' ? 'Connected Drive owner: ' : 'Đã xác nhận chủ sở hữu Drive: ') + this.gdriveStatus.drive_owner_email)
+                    : (this.lang === 'en' ? 'Google Drive status refreshed.' : 'Đã làm mới trạng thái Google Drive.'),
+                  'info'
+                );
+              }
             }
           } catch (e) {}
         },
@@ -4163,6 +4495,7 @@
             sub_agent: this.selectedVessel.sub_agent || '',
             boarding_agent: this.selectedVessel.boarding_agent || '',
             is_agricultural: Boolean(this.selectedVessel.is_agricultural),
+            is_animal_product: Boolean(this.selectedVessel.is_animal_product),
             alert_before_hours: this.selectedVessel.alert_before_hours ?? 24,
             alert_enabled: this.selectedVessel.alert_enabled !== undefined ? Boolean(this.selectedVessel.alert_enabled) : true,
             eta: this.toDatetimeLocalValue(this.selectedVessel.eta),
@@ -4188,6 +4521,7 @@
                 sub_agent: (this.editVesselForm.sub_agent || '').trim(),
                 boarding_agent: (this.editVesselForm.boarding_agent || '').trim(),
                 is_agricultural: Boolean(this.editVesselForm.is_agricultural),
+                is_animal_product: Boolean(this.editVesselForm.is_animal_product),
                 alert_before_hours: Number(this.editVesselForm.alert_before_hours ?? 24),
                 alert_enabled: Boolean(this.editVesselForm.alert_enabled),
                 eta: this.localInputToUtcIso(this.editVesselForm.eta),
@@ -4217,6 +4551,7 @@
             sub_agent: '',
             boarding_agent: '',
             is_agricultural: false,
+            is_animal_product: false,
             alert_before_hours: 24,
             alert_enabled: true,
             eta: this.toDatetimeLocalValue(base),
@@ -4249,6 +4584,7 @@
               sub_agent: '',
               boarding_agent: 'Nguyễn Văn Hùng',
               is_agricultural: false,
+              is_animal_product: false,
               alert_before_hours: 24,
               alert_enabled: true,
               eta: this.toDatetimeLocalValue(etaSoon),
@@ -4262,6 +4598,7 @@
               sub_agent: 'Đại lý Phương Nam',
               boarding_agent: 'Trần Minh Tuấn',
               is_agricultural: true,
+              is_animal_product: false,
               alert_before_hours: 24,
               alert_enabled: true,
               eta: this.toDatetimeLocalValue(etaLater),
@@ -4281,6 +4618,7 @@
               sub_agent: (r.sub_agent || '').trim(),
               boarding_agent: (r.boarding_agent || '').trim(),
               is_agricultural: Boolean(r.is_agricultural),
+              is_animal_product: Boolean(r.is_animal_product),
               alert_before_hours: Number(r.alert_before_hours ?? 24),
               alert_enabled: Boolean(r.alert_enabled),
               eta: this.localInputToUtcIso(r.eta),
@@ -4681,6 +5019,8 @@
             this.selectedFileIds = [];
             this.selectedVesselIds = [];
             this.triggeredAlarmKeys = {};
+            this.acknowledgedAlarmKeys = {};
+            this.lastAlarmChimeMs = 0;
             this.mobileMenuOpen = false;
             this.mobileView = 'list';
             await this.fetchVessels(false);

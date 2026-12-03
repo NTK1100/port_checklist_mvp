@@ -146,6 +146,7 @@ class VesselCreateItem(BaseModel):
     sub_agent: Optional[str] = ""
     boarding_agent: Optional[str] = ""
     is_agricultural: Optional[bool] = False
+    is_animal_product: Optional[bool] = False
     alert_before_hours: Optional[float] = 24.0
     alert_enabled: Optional[bool] = True
 
@@ -168,6 +169,7 @@ class VesselUpdateRequest(BaseModel):
     sub_agent: Optional[str] = None
     boarding_agent: Optional[str] = None
     is_agricultural: Optional[bool] = None
+    is_animal_product: Optional[bool] = None
     alert_before_hours: Optional[float] = None
     alert_enabled: Optional[bool] = None
 
@@ -549,8 +551,15 @@ def api_get_audit_logs(current_user: Dict[str, Any] = Depends(require_roles("ADM
 # ==================== GOOGLE DRIVE BRIDGE ADMIN API ====================
 
 @app.get("/api/gdrive/status")
-def api_get_gdrive_status(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
-    return get_bridge_status()
+def api_get_gdrive_status(
+    refresh: bool = Query(False),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
+):
+    st = get_bridge_status()
+    if is_bridge_enabled() and (refresh or not st.get("drive_owner_email")):
+        ping_bridge()
+        st = get_bridge_status()
+    return st
 
 
 @app.post("/api/admin/gdrive-config")
@@ -892,6 +901,7 @@ def create_vessels_batch(
             sub_agent=item.sub_agent or "",
             boarding_agent=item.boarding_agent or "",
             is_agricultural=bool(item.is_agricultural),
+            is_animal_product=bool(item.is_animal_product),
             alert_before_hours=24.0 if item.alert_before_hours is None else float(item.alert_before_hours),
             alert_enabled=True if item.alert_enabled is None else bool(item.alert_enabled),
         )
@@ -974,14 +984,17 @@ def _report_i18n(lang: str) -> Dict[str, str]:
         "batch_title": "MULTI-VESSEL PORT-CALL SUMMARY REPORT" if is_en else "BÁO CÁO TỔNG HỢP HỒ SƠ NHIỀU TÀU CẬP CẢNG",
         "subtitle": "SGCL PORT-CALL PRE-ARRIVAL VERIFICATION REPORT · PORTCALL DOCS",
         "vessel_name": "Vessel Name:" if is_en else "Tên tàu:",
-        "vessel_type": "Vessel Type:" if is_en else "Loại tàu:",
+        "vessel_type": "Cargo Type:" if is_en else "Loại hàng:",
         "port_op": "Port Operation:" if is_en else "Loại cảng:",
         "port_name": "Port Name:" if is_en else "Cảng cập:",
         "cargo_info": "Cargo & Unit:" if is_en else "Hàng hóa & ĐVT:",
         "sub_agent": "Sub-Agent:" if is_en else "Đại lý tiếp nhận:",
         "sgcl_direct": "SGCL Direct" if is_en else "SGCL trực tiếp",
         "boarding_agent": "Boarding Agent:" if is_en else "NV hiện trường:",
-        "agricultural": "Agricultural (Phito):" if is_en else "Hàng nông sản (Phito):",
+        "agricultural": "Quarantine Cargo:" if is_en else "Hàng đặc thù (Kiểm dịch):",
+        "agri_phyto": "Phytosanitary (Agricultural)" if is_en else "Kiểm dịch thực vật (Nông sản)",
+        "agri_animal": "Veterinary (Animal Products)" if is_en else "Kiểm dịch động vật (Động vật)",
+        "agri_none": "None" if is_en else "Không",
         "agri_yes": "Yes (Phytosanitary Required)" if is_en else "Có (Kiểm dịch thực vật)",
         "agri_no": "No" if is_en else "Không",
         "alarm_label": "ETA Alarm:" if is_en else "Báo thức ETA:",
@@ -1030,6 +1043,12 @@ def _vessel_report_meta(
         alarm_txt = f"{hours_str}h before ETA" if is_en else f"Trước {hours_str}h"
     else:
         alarm_txt = tr["alarm_off"]
+    q_parts: List[str] = []
+    if vessel.get("is_agricultural"):
+        q_parts.append(tr["agri_phyto"])
+    if vessel.get("is_animal_product"):
+        q_parts.append(tr["agri_animal"])
+    quarantine_txt = " · ".join(q_parts) if q_parts else tr["agri_none"]
     return {
         "vtype": vtype_txt or "",
         "port_op": port_op_txt or "",
@@ -1037,7 +1056,8 @@ def _vessel_report_meta(
         "cargo_info": vessel.get("cargo_info") or "—",
         "sub_agent": vessel.get("sub_agent") or tr["sgcl_direct"],
         "boarding_agent": vessel.get("boarding_agent") or "—",
-        "agri": tr["agri_yes"] if vessel.get("is_agricultural") else tr["agri_no"],
+        "agri": quarantine_txt,
+        "quarantine": quarantine_txt,
         "alarm": alarm_txt,
         "eta_disp": format_timestamp_tz(vessel["eta"], tz_offset),
     }
@@ -1135,7 +1155,7 @@ def _populate_excel_vessel_sheet(
     now_str = _now_str_tz(tz_offset)
     meta = _vessel_report_meta(vessel, tr, lang, tz_offset)
 
-    col_widths = [24, 42, 24, 42, 32]
+    col_widths = [24, 42, 26, 42, 32]
     for i, w in enumerate(col_widths, start=1):
         ws.column_dimensions[chr(64 + i)].width = w
 
@@ -1497,7 +1517,7 @@ def batch_export_vessels_xlsx(
     )
     header_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
 
-    sum_col_widths = [6, 22, 18, 22, 20, 30, 24, 22, 20, 22, 34]
+    sum_col_widths = [6, 22, 18, 22, 20, 30, 24, 22, 26, 22, 34]
     for i, w in enumerate(sum_col_widths, start=1):
         ws_sum.column_dimensions[chr(64 + i)].width = w
 
@@ -1516,11 +1536,11 @@ def batch_export_vessels_xlsx(
             "Vessel Name",
             "Port Op",
             "Port Name",
-            "Vessel Type",
+            "Cargo Type",
             "Cargo & Unit",
             "Sub-Agent",
             "Boarding Agent",
-            "Phito",
+            "Quarantine",
             f"ETA ({tz_str})",
             "Status & Progress",
         ]
@@ -1530,11 +1550,11 @@ def batch_export_vessels_xlsx(
             "Tên tàu",
             "Loại cảng",
             "Cảng cập",
-            "Loại tàu",
+            "Loại hàng",
             "Hàng hóa & ĐVT",
             "Đại lý tiếp nhận",
             "NV hiện trường",
-            "Nông sản",
+            "Kiểm dịch",
             f"ETA ({tz_str})",
             "Trạng thái & Tiến độ",
         ]
@@ -1747,6 +1767,7 @@ def edit_vessel_endpoint(
         sub_agent=payload.sub_agent,
         boarding_agent=payload.boarding_agent,
         is_agricultural=payload.is_agricultural,
+        is_animal_product=payload.is_animal_product,
         alert_before_hours=payload.alert_before_hours,
         alert_enabled=payload.alert_enabled,
     )

@@ -13,7 +13,7 @@ DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
 STORAGE_ROOT = os.path.join(BASE_DIR, "storage")
 SUPPLEMENTARY_SUBFOLDER = "Hồ sơ bổ sung"
 
-# ==================== BỘ CHECKLIST ĐỘNG LOADING / DISCHARGING + PHITO (18 MÃ) ====================
+# ==================== BỘ CHECKLIST ĐỘNG LOADING / DISCHARGING + KIỂM DỊCH (21 MÃ) ====================
 
 LOADING_PORT_CODES: List[str] = [
     "LOA",
@@ -22,33 +22,39 @@ LOADING_PORT_CODES: List[str] = [
     "GENERAL_DECL",
     "SHIPS_CERTS",
     "LIST_OF_CERTS",
-    "CREW_LICENSES",
+    "CREW_DOCS",
     "ARRIVAL_DRAFT",
     "ROB",
     "LAST_PORT_CLEARANCE",
     "VN_DECLARATION",
     "VOYAGE_MEMO",
-    "PILOTAGE_INWARD",
+    "STOWAGE_PLAN",
+    "ANCHORAGE_REQ",
+    "BERTH_PILOT_TUG_REQ",
+    # PHYTOSANITARY & VETERINARY_CERT tự động thêm ở cuối nếu tích kiểm dịch
 ]
 
 DISCHARGING_PORT_CODES: List[str] = [
     "LOA",
     "NOA",
     "CARGO_MANIFEST",
+    "LOA_BL_AUTH",
     "BILL_OF_LADING",
-    # PHYTOSANITARY chèn ngay vị trí thứ 5 nếu is_agricultural == True
+    # PHYTOSANITARY & VETERINARY_CERT chèn ngay sau BILL_OF_LADING nếu tích kiểm dịch
     "STOWAGE_PLAN",
     "GENERAL_DECL",
     "SHIPS_CERTS",
     "LIST_OF_CERTS",
-    "CREW_LICENSES",
+    "CREW_DOCS",
     "ARRIVAL_DRAFT",
     "ROB",
     "LAST_PORT_CLEARANCE",
     "VN_DECLARATION",
     "VOYAGE_MEMO",
-    "PILOTAGE_INWARD",
     "MATES_RECEIPT",
+    "SI",
+    "ANCHORAGE_REQ",
+    "BERTH_PILOT_TUG_REQ",
 ]
 
 ALL_STANDARD_DOC_CODES: List[str] = [
@@ -56,19 +62,22 @@ ALL_STANDARD_DOC_CODES: List[str] = [
     "NOA",
     "SI",
     "CARGO_MANIFEST",
+    "LOA_BL_AUTH",
     "BILL_OF_LADING",
     "PHYTOSANITARY",
+    "VETERINARY_CERT",
     "STOWAGE_PLAN",
     "GENERAL_DECL",
     "SHIPS_CERTS",
     "LIST_OF_CERTS",
-    "CREW_LICENSES",
+    "CREW_DOCS",
     "ARRIVAL_DRAFT",
     "ROB",
     "LAST_PORT_CLEARANCE",
     "VN_DECLARATION",
     "VOYAGE_MEMO",
-    "PILOTAGE_INWARD",
+    "ANCHORAGE_REQ",
+    "BERTH_PILOT_TUG_REQ",
     "MATES_RECEIPT",
 ]
 
@@ -97,7 +106,7 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
         "name": "SI - Shipping Instruction",
         "en_name": "SI - Shipping Instruction",
         "vn_name": "SI - Shipping Instruction",
-        "purpose_vi": "Cung cấp thông tin phục vụ lập vận đơn, hướng dẫn lô hàng",
+        "purpose_vi": "Thông tin phục vụ lập vận đơn, hướng dẫn lô hàng",
         "purpose_en": "B/L preparation & shipment instructions",
     },
     "CARGO_MANIFEST": {
@@ -107,6 +116,14 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
         "vn_name": "Cargo Manifest",
         "purpose_vi": "Bản lược khai chi tiết hàng hóa trên tàu",
         "purpose_en": "Detailed declaration of cargo on board",
+    },
+    "LOA_BL_AUTH": {
+        "code": "LOA_BL_AUTH",
+        "name": "LOA – Letter of Authorization (Thư ủy quyền đóng dấu B/L)",
+        "en_name": "LOA – Letter of Authorization (B/L Stamping)",
+        "vn_name": "LOA – Letter of Authorization (Thư ủy quyền đóng dấu B/L)",
+        "purpose_vi": "Xác nhận đại lý được ủy quyền đóng dấu trên vận đơn",
+        "purpose_en": "Authorization for agent to sign/stamp Bills of Lading",
     },
     "BILL_OF_LADING": {
         "code": "BILL_OF_LADING",
@@ -118,18 +135,26 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
     },
     "PHYTOSANITARY": {
         "code": "PHYTOSANITARY",
-        "name": "Phytosanitary Certificate (Phito)",
-        "en_name": "Phytosanitary Certificate",
-        "vn_name": "Giấy chứng nhận kiểm dịch thực vật (Phytosanitary Certificate)",
-        "purpose_vi": "Kiểm dịch thực vật đối với hàng nông sản",
+        "name": "Phytosanitary Certificate – Giấy chứng nhận kiểm dịch thực vật",
+        "en_name": "Phytosanitary Certificate (Plant Quarantine)",
+        "vn_name": "Phytosanitary Certificate – Giấy chứng nhận kiểm dịch thực vật",
+        "purpose_vi": "Kiểm dịch thực vật đối với hàng nông sản / thực vật",
         "purpose_en": "Plant quarantine clearance for agricultural cargo",
+    },
+    "VETERINARY_CERT": {
+        "code": "VETERINARY_CERT",
+        "name": "Veterinary Health Certificate – Giấy chứng nhận kiểm dịch động vật",
+        "en_name": "Veterinary Health Certificate (Animal Quarantine)",
+        "vn_name": "Veterinary Health Certificate – Giấy chứng nhận kiểm dịch động vật",
+        "purpose_vi": "Kiểm dịch động vật đối với hàng động vật / sản phẩm từ động vật",
+        "purpose_en": "Veterinary quarantine clearance for animal / animal-origin cargo",
     },
     "STOWAGE_PLAN": {
         "code": "STOWAGE_PLAN",
         "name": "SP - Stowage Plan",
         "en_name": "SP - Stowage Plan",
         "vn_name": "SP - Stowage Plan",
-        "purpose_vi": "Sơ đồ xếp hàng chi tiết theo từng hầm hàng",
+        "purpose_vi": "Sơ đồ xếp hàng, chuẩn bị kế hoạch làm hàng",
         "purpose_en": "Cargo stowage & hold distribution plan",
     },
     "GENERAL_DECL": {
@@ -142,11 +167,11 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
     },
     "SHIPS_CERTS": {
         "code": "SHIPS_CERTS",
-        "name": "Ship’s Certificates",
-        "en_name": "Ship’s Certificates",
-        "vn_name": "Ship’s Certificates",
-        "purpose_vi": "Kiểm tra giấy chứng nhận của tàu",
-        "purpose_en": "Statutory vessel registry, class & safety certificates",
+        "name": "Ship's Certificates (Đầy đủ 24 chứng nhận)",
+        "en_name": "Ship's Certificates (Full 24 Certificates)",
+        "vn_name": "Ship's Certificates (Đầy đủ 24 chứng nhận)",
+        "purpose_vi": "Bản scan các giấy chứng nhận của tàu",
+        "purpose_en": "Scanned statutory vessel registry, class & safety certificates",
     },
     "LIST_OF_CERTS": {
         "code": "LIST_OF_CERTS",
@@ -156,20 +181,20 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
         "purpose_vi": "Tổng hợp danh sách giấy chứng nhận",
         "purpose_en": "Consolidated certificate validity register",
     },
-    "CREW_LICENSES": {
-        "code": "CREW_LICENSES",
-        "name": "Crew Licenses – COE/COC",
-        "en_name": "Crew Licenses – COE/COC",
-        "vn_name": "Crew Licenses – COE/COC",
-        "purpose_vi": "Kiểm tra chứng chỉ chuyên môn thuyền viên",
-        "purpose_en": "Crew Certificates of Competency / Endorsement",
+    "CREW_DOCS": {
+        "code": "CREW_DOCS",
+        "name": "Crew Documents – Passport & Certificates (COC, GOC/GMDSS, SSO...)",
+        "en_name": "Crew Documents – Passport & Certificates (COC, GOC/GMDSS, SSO...)",
+        "vn_name": "Crew Documents – Passport & Certificates (COC, GOC/GMDSS, SSO...)",
+        "purpose_vi": "Hộ chiếu và chứng chỉ chuyên môn, an toàn, an ninh thuyền viên",
+        "purpose_en": "Crew passports and competency, safety & security certificates",
     },
     "ARRIVAL_DRAFT": {
         "code": "ARRIVAL_DRAFT",
         "name": "Estimated Arrival Draft",
         "en_name": "Estimated Arrival Draft",
         "vn_name": "Estimated Arrival Draft",
-        "purpose_vi": "Cung cấp mớn nước dự kiến khi tàu đến",
+        "purpose_vi": "Mớn nước dự kiến khi tàu đến",
         "purpose_en": "Expected arrival draft forward & aft",
     },
     "ROB": {
@@ -177,7 +202,7 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
         "name": "ROB (FO/DO/FW)",
         "en_name": "ROB (FO/DO/FW)",
         "vn_name": "ROB (FO/DO/FW)",
-        "purpose_vi": "Cung cấp lượng nhiên liệu, dầu và nước ngọt còn lại",
+        "purpose_vi": "Lượng nhiên liệu FO, dầu DO và nước ngọt còn lại",
         "purpose_en": "Remaining On Board fuel oil, diesel oil & fresh water",
     },
     "LAST_PORT_CLEARANCE": {
@@ -185,7 +210,7 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
         "name": "Last Port Clearance",
         "en_name": "Last Port Clearance",
         "vn_name": "Last Port Clearance",
-        "purpose_vi": "Thông tin về cảng tàu vừa rời",
+        "purpose_vi": "Giấy phép rời cảng trước đó",
         "purpose_en": "Port clearance certificate from previous port",
     },
     "VN_DECLARATION": {
@@ -204,13 +229,21 @@ DOC_TYPE_INFO: Dict[str, Dict[str, str]] = {
         "purpose_vi": "Thông tin hành trình phục vụ phối hợp nghiệp vụ",
         "purpose_en": "Voyage itinerary & port-call rotation memo",
     },
-    "PILOTAGE_INWARD": {
-        "code": "PILOTAGE_INWARD",
-        "name": "Pilotage Order – Inward",
-        "en_name": "Pilotage Order – Inward",
-        "vn_name": "Pilotage Order – Inward",
-        "purpose_vi": "Chuẩn bị yêu cầu hoa tiêu đưa tàu vào cảng",
-        "purpose_en": "Inward pilotage request & berthing coordination",
+    "ANCHORAGE_REQ": {
+        "code": "ANCHORAGE_REQ",
+        "name": "Công văn xin neo",
+        "en_name": "Anchorage Application",
+        "vn_name": "Công văn xin neo",
+        "purpose_vi": "Đề nghị chấp thuận vị trí/kế hoạch neo đậu tàu",
+        "purpose_en": "Request for vessel anchorage position and approval",
+    },
+    "BERTH_PILOT_TUG_REQ": {
+        "code": "BERTH_PILOT_TUG_REQ",
+        "name": "Yêu cầu cầu bến, hoa tiêu và tàu lai",
+        "en_name": "Berth, Pilotage & Tugboat Request",
+        "vn_name": "Yêu cầu cầu bến, hoa tiêu và tàu lai",
+        "purpose_vi": "Đăng ký bố trí cầu bến, hoa tiêu/tàu lai điều động cập cảng",
+        "purpose_en": "Berthing, inward pilotage and tugboat coordination request",
     },
     "MATES_RECEIPT": {
         "code": "MATES_RECEIPT",
@@ -263,26 +296,40 @@ def normalize_port_operation(op_input: Optional[str]) -> str:
     return "LOADING_PORT"
 
 
-def get_checklist_codes_for_vessel(port_operation: str, is_agricultural: bool = False) -> List[str]:
+def get_checklist_codes_for_vessel(
+    port_operation: str,
+    is_agricultural: bool = False,
+    is_animal_product: bool = False,
+) -> List[str]:
     """
-    Sinh danh sách mã chứng từ chuẩn theo loại cảng & hàng nông sản (Mục 5):
-    - LOADING_PORT: 13 mục mặc định; +1 mục PHYTOSANITARY ở cuối nếu is_agricultural=True (14 mục).
-    - DISCHARGING_PORT: 16 mục mặc định; +1 mục PHYTOSANITARY tại vị trí #5 nếu is_agricultural=True (17 mục).
+    Sinh danh sách mã chứng từ chuẩn theo loại cảng & hàng kiểm dịch:
+    - LOADING_PORT: 15 mục mặc định; thêm PHYTOSANITARY / VETERINARY_CERT ở cuối (tối đa 17 mục).
+    - DISCHARGING_PORT: 19 mục mặc định; chèn PHYTOSANITARY / VETERINARY_CERT ngay sau BILL_OF_LADING (tối đa 21 mục).
     """
     op = normalize_port_operation(port_operation)
     if op == "DISCHARGING_PORT":
-        codes = list(DISCHARGING_PORT_CODES)
+        head = list(DISCHARGING_PORT_CODES[:5])
+        tail = list(DISCHARGING_PORT_CODES[5:])
+        cond: List[str] = []
         if is_agricultural:
-            codes.insert(4, "PHYTOSANITARY")
-        return codes
+            cond.append("PHYTOSANITARY")
+        if is_animal_product:
+            cond.append("VETERINARY_CERT")
+        return head + cond + tail
     codes = list(LOADING_PORT_CODES)
     if is_agricultural:
         codes.append("PHYTOSANITARY")
+    if is_animal_product:
+        codes.append("VETERINARY_CERT")
     return codes
 
 
-def _build_checklist_meta(port_operation: str, is_agricultural: bool = False) -> List[Dict[str, Any]]:
-    codes = get_checklist_codes_for_vessel(port_operation, is_agricultural)
+def _build_checklist_meta(
+    port_operation: str,
+    is_agricultural: bool = False,
+    is_animal_product: bool = False,
+) -> List[Dict[str, Any]]:
+    codes = get_checklist_codes_for_vessel(port_operation, is_agricultural, is_animal_product)
     return [
         {
             "doc_type": code,
@@ -299,20 +346,22 @@ def _build_checklist_meta(port_operation: str, is_agricultural: bool = False) ->
 VESSEL_TYPES: Dict[str, Dict[str, Any]] = {
     "BULK_CARRIER": {
         "code": "BULK_CARRIER",
-        "label": "Tàu hàng rời",
-        "en_label": "Bulk Carrier",
+        "label": "Hàng rời",
+        "en_label": "Bulk Cargo",
     },
     "EQUIPMENT_CARGO": {
         "code": "EQUIPMENT_CARGO",
-        "label": "Tàu hàng thiết bị",
-        "en_label": "Equipment Cargo Vessel",
+        "label": "Hàng thiết bị",
+        "en_label": "Equipment / Project Cargo",
     },
     "BAGGED_CARGO": {
         "code": "BAGGED_CARGO",
-        "label": "Tàu hàng đóng bao",
-        "en_label": "Bagged Cargo Vessel",
+        "label": "Hàng đóng bao",
+        "en_label": "Bagged Cargo",
     },
 }
+
+CARGO_TYPES = VESSEL_TYPES
 
 DEFAULT_USERS = [
     {
@@ -413,8 +462,9 @@ def _sync_vessel_checklist_rows(
     vessel_id: int,
     port_operation: str,
     is_agricultural: bool,
+    is_animal_product: bool = False,
 ) -> None:
-    """Đồng bộ bảng checklist_items theo (port_operation, is_agricultural), bảo toàn is_manual_verified."""
+    """Đồng bộ bảng checklist_items theo (port_operation, is_agricultural, is_animal_product), bảo toàn is_manual_verified."""
     cursor.execute("SELECT doc_type, is_manual_verified FROM checklist_items WHERE vessel_id = ?", (vessel_id,))
     old_rows = [dict(r) for r in cursor.fetchall()]
     verified_map: Dict[str, int] = {}
@@ -426,9 +476,13 @@ def _sync_vessel_checklist_rows(
             dt = "BILL_OF_LADING"
         elif dt == "PORT_CLEARANCE":
             dt = "LAST_PORT_CLEARANCE"
+        elif dt == "CREW_LICENSES":
+            dt = "CREW_DOCS"
+        elif dt == "PILOTAGE_INWARD":
+            dt = "BERTH_PILOT_TUG_REQ"
         verified_map[dt] = max(verified_map.get(dt, 0), int(r.get("is_manual_verified") or 0))
 
-    target_items = _build_checklist_meta(port_operation, is_agricultural)
+    target_items = _build_checklist_meta(port_operation, is_agricultural, is_animal_product)
     target_codes = [it["doc_type"] for it in target_items]
     existing_codes = [r["doc_type"] for r in old_rows]
 
@@ -454,22 +508,24 @@ def _migrate_legacy_data_if_needed() -> None:
     """
     Nâng cấp mượt dữ liệu DB cũ (khi chạy lại hoặc khôi phục từ Drive):
     1. Chuyển toàn bộ user role cũ (OPS, VIEWER, khác) sang 'SGCL' (giữ nguyên ADMIN).
-    2. Chuẩn hóa tên doc_type cũ trong uploaded_files nếu tương ứng mã mới.
-    3. Đồng bộ checklist_items cho từng tàu theo port_operation & is_agricultural hiện tại.
+    2. Chuẩn hóa tên doc_type cũ trong uploaded_files nếu tương ứng mã mới (bao gồm CREW_LICENSES -> CREW_DOCS, PILOTAGE_INWARD -> BERTH_PILOT_TUG_REQ).
+    3. Đồng bộ checklist_items cho từng tàu theo port_operation, is_agricultural & is_animal_product hiện tại.
     """
     conn = get_connection()
     cursor = conn.cursor()
 
-    # 1. Migrate phân quyền về đúng 2 vai trò ADMIN & SGCL (Mục 4)
+    # 1. Migrate phân quyền về đúng 2 vai trò ADMIN & SGCL
     cursor.execute("UPDATE users SET role = 'SGCL' WHERE UPPER(role) NOT IN ('ADMIN', 'SGCL')")
 
     # 2. Chuẩn hóa doc_type cũ -> mã mới tương ứng
     cursor.execute("UPDATE uploaded_files SET doc_type = 'CARGO_MANIFEST' WHERE doc_type = 'MANIFEST'")
     cursor.execute("UPDATE uploaded_files SET doc_type = 'BILL_OF_LADING' WHERE doc_type = 'BL'")
     cursor.execute("UPDATE uploaded_files SET doc_type = 'LAST_PORT_CLEARANCE' WHERE doc_type = 'PORT_CLEARANCE'")
+    cursor.execute("UPDATE uploaded_files SET doc_type = 'CREW_DOCS' WHERE doc_type = 'CREW_LICENSES'")
+    cursor.execute("UPDATE uploaded_files SET doc_type = 'BERTH_PILOT_TUG_REQ' WHERE doc_type = 'PILOTAGE_INWARD'")
 
-    # 3. Đồng bộ checklist từng tàu & chuẩn hóa vessel_type, port_operation
-    cursor.execute("SELECT id, vessel_type, vessel_type_label, port_operation, is_agricultural FROM vessels")
+    # 3. Đồng bộ checklist từng tàu & chuẩn hóa vessel_type (Loại hàng), port_operation
+    cursor.execute("SELECT id, vessel_type, vessel_type_label, port_operation, is_agricultural, is_animal_product FROM vessels")
     vessel_rows = [dict(r) for r in cursor.fetchall()]
     vessels_to_recalc: List[int] = []
 
@@ -479,6 +535,7 @@ def _migrate_legacy_data_if_needed() -> None:
         v_info = VESSEL_TYPES[norm_type]
         norm_op = normalize_port_operation(v.get("port_operation"))
         is_agri = bool(v.get("is_agricultural"))
+        is_animal = bool(v.get("is_animal_product"))
 
         if v["vessel_type"] != norm_type or v["vessel_type_label"] != v_info["label"] or v.get("port_operation") != norm_op:
             cursor.execute(
@@ -488,9 +545,9 @@ def _migrate_legacy_data_if_needed() -> None:
 
         cursor.execute("SELECT doc_type FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vid,))
         existing_codes = [r["doc_type"] for r in cursor.fetchall()]
-        expected_codes = get_checklist_codes_for_vessel(norm_op, is_agri)
+        expected_codes = get_checklist_codes_for_vessel(norm_op, is_agri, is_animal)
         if existing_codes != expected_codes:
-            _sync_vessel_checklist_rows(cursor, vid, norm_op, is_agri)
+            _sync_vessel_checklist_rows(cursor, vid, norm_op, is_agri, is_animal)
             vessels_to_recalc.append(vid)
 
     conn.commit()
@@ -551,6 +608,7 @@ def init_db() -> None:
             sub_agent TEXT DEFAULT '',
             boarding_agent TEXT DEFAULT '',
             is_agricultural INTEGER DEFAULT 0,
+            is_animal_product INTEGER DEFAULT 0,
             alert_before_hours REAL DEFAULT 24.0,
             alert_enabled INTEGER DEFAULT 1
         )
@@ -615,6 +673,7 @@ def init_db() -> None:
         ("sub_agent", "TEXT DEFAULT ''"),
         ("boarding_agent", "TEXT DEFAULT ''"),
         ("is_agricultural", "INTEGER DEFAULT 0"),
+        ("is_animal_product", "INTEGER DEFAULT 0"),
         ("alert_before_hours", "REAL DEFAULT 24.0"),
         ("alert_enabled", "INTEGER DEFAULT 1"),
     ]
@@ -833,14 +892,16 @@ def create_vessel(
     sub_agent: str = "",
     boarding_agent: str = "",
     is_agricultural: bool = False,
+    is_animal_product: bool = False,
     alert_before_hours: float = 24.0,
     alert_enabled: bool = True,
 ) -> Dict[str, Any]:
-    """Tạo tàu mới với đầy đủ metadata SGCL, ETA Alarm & tự sinh Checklist động theo Cảng xếp/dỡ + Phito."""
+    """Tạo tàu mới với đầy đủ metadata SGCL, ETA Alarm & tự sinh Checklist động theo Cảng xếp/dỡ + Kiểm dịch."""
     v_type_code = normalize_vessel_type(vessel_type)
     v_type_info = VESSEL_TYPES[v_type_code]
     v_op_code = normalize_port_operation(port_operation)
     is_agri_int = 1 if is_agricultural else 0
+    is_animal_int = 1 if is_animal_product else 0
     try:
         alarm_hours = max(0.0, float(alert_before_hours if alert_before_hours is not None else 24.0))
     except Exception:
@@ -869,8 +930,8 @@ def create_vessel(
             vessel_type, vessel_type_label, storage_folder,
             expected_bl_count, status_color, status_summary, created_at,
             port_operation, port_name, cargo_info, sub_agent, boarding_agent,
-            is_agricultural, alert_before_hours, alert_enabled
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'RED', 'Chưa có chứng từ', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            is_agricultural, is_animal_product, alert_before_hours, alert_enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'RED', 'Chưa có chứng từ', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             v_name_clean,
@@ -887,13 +948,14 @@ def create_vessel(
             (sub_agent or "").strip(),
             (boarding_agent or "").strip(),
             is_agri_int,
+            is_animal_int,
             alarm_hours,
             alarm_en_int,
         ),
     )
     vessel_id = cursor.lastrowid
 
-    for item in _build_checklist_meta(v_op_code, bool(is_agri_int)):
+    for item in _build_checklist_meta(v_op_code, bool(is_agri_int), bool(is_animal_int)):
         cursor.execute(
             """
             INSERT INTO checklist_items (
@@ -921,12 +983,13 @@ def update_vessel_info(
     sub_agent: Optional[str] = None,
     boarding_agent: Optional[str] = None,
     is_agricultural: Optional[bool] = None,
+    is_animal_product: Optional[bool] = None,
     alert_before_hours: Optional[float] = None,
     alert_enabled: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
-    Cập nhật thông tin tàu, ETA, metadata SGCL & báo thức.
-    Nếu port_operation hoặc is_agricultural thay đổi -> đồng bộ lại Checklist mà vẫn giữ nguyên các file hợp lệ đã nộp.
+    Cập nhật thông tin tàu, loại hàng, ETA, metadata SGCL & báo thức.
+    Nếu port_operation, is_agricultural hoặc is_animal_product thay đổi -> đồng bộ lại Checklist mà vẫn giữ nguyên các file hợp lệ đã nộp.
     """
     conn = get_connection()
     cursor = conn.cursor()
@@ -951,6 +1014,7 @@ def update_vessel_info(
     v_sub_agent = old_vessel.get("sub_agent", "") if sub_agent is None else sub_agent.strip()
     v_boarding_agent = old_vessel.get("boarding_agent", "") if boarding_agent is None else boarding_agent.strip()
     v_is_agri = int(bool(is_agricultural)) if is_agricultural is not None else int(bool(old_vessel.get("is_agricultural")))
+    v_is_animal = int(bool(is_animal_product)) if is_animal_product is not None else int(bool(old_vessel.get("is_animal_product")))
 
     if alert_before_hours is not None:
         try:
@@ -987,7 +1051,7 @@ def update_vessel_info(
         UPDATE vessels
         SET vessel_name = ?, eta = ?, eta_date = ?, vessel_type = ?, vessel_type_label = ?, storage_folder = ?,
             port_operation = ?, port_name = ?, cargo_info = ?, sub_agent = ?, boarding_agent = ?,
-            is_agricultural = ?, alert_before_hours = ?, alert_enabled = ?
+            is_agricultural = ?, is_animal_product = ?, alert_before_hours = ?, alert_enabled = ?
         WHERE id = ?
         """,
         (
@@ -1003,13 +1067,14 @@ def update_vessel_info(
             v_sub_agent,
             v_boarding_agent,
             v_is_agri,
+            v_is_animal,
             v_alarm_hours,
             v_alarm_enabled,
             vessel_id,
         ),
     )
 
-    _sync_vessel_checklist_rows(cursor, vessel_id, v_op_code, bool(v_is_agri))
+    _sync_vessel_checklist_rows(cursor, vessel_id, v_op_code, bool(v_is_agri), bool(v_is_animal))
 
     conn.commit()
     conn.close()
@@ -1261,6 +1326,7 @@ def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
     vessel["sub_agent"] = vessel.get("sub_agent") or ""
     vessel["boarding_agent"] = vessel.get("boarding_agent") or ""
     vessel["is_agricultural"] = bool(vessel.get("is_agricultural"))
+    vessel["is_animal_product"] = bool(vessel.get("is_animal_product"))
     vessel["alert_before_hours"] = float(
         vessel["alert_before_hours"] if vessel.get("alert_before_hours") is not None else 24.0
     )

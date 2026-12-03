@@ -20,7 +20,7 @@ import auth
 import database
 import main
 import gdrive_bridge_client
-from generate_samples import SAMPLE_DIR, generate_all_sample_files
+from generate_samples import SAMPLE_DIR, generate_all_sample_files, create_pdf_file
 from parser_engine import extract_vessel_candidates, normalize_vessel_name, parse_and_validate_file
 
 
@@ -363,17 +363,19 @@ class TestSGCLUpgrade(unittest.TestCase):
         created = batch_res.json()["created_vessels"]
         v_load, v_disch = created[0], created[1]
 
-        # Kiểm tra đúng số lượng & thứ tự Checklist Loading (13) và Discharging+Phito (17, Phito #5)
+        # Kiểm tra đúng số lượng & thứ tự Checklist Loading (15) và Discharging+Phito (20, Phito ngay sau B/L tại #6)
         load_codes = [c["doc_type"] for c in v_load["checklist"]]
         disch_codes = [c["doc_type"] for c in v_disch["checklist"]]
-        self.assertEqual(len(load_codes), 13)
+        self.assertEqual(len(load_codes), 15)
         self.assertEqual(load_codes, database.LOADING_PORT_CODES)
         self.assertNotIn("PHYTOSANITARY", load_codes)
+        self.assertNotIn("VETERINARY_CERT", load_codes)
 
-        self.assertEqual(len(disch_codes), 17)
-        self.assertEqual(disch_codes[4], "PHYTOSANITARY")
-        self.assertEqual(disch_codes[3], "BILL_OF_LADING")
-        self.assertEqual(disch_codes[5], "STOWAGE_PLAN")
+        self.assertEqual(len(disch_codes), 20)
+        self.assertEqual(disch_codes[3], "LOA_BL_AUTH")
+        self.assertEqual(disch_codes[4], "BILL_OF_LADING")
+        self.assertEqual(disch_codes[5], "PHYTOSANITARY")
+        self.assertEqual(disch_codes[6], "STOWAGE_PLAN")
 
         # Test PATCH /api/vessels/{id}/alarm (Mục 1)
         alarm_res = client.patch(
@@ -388,7 +390,7 @@ class TestSGCLUpgrade(unittest.TestCase):
             400,
         )
 
-        # Test nạp đủ 13/13 file cho tàu LOADING_PORT -> GREEN 100%
+        # Test nạp đủ 15/15 file cho tàu LOADING_PORT -> GREEN 100%
         loading_samples = [
             "01_loa_appointment.pdf",
             "02_noa_notice_of_arrival.pdf",
@@ -402,6 +404,8 @@ class TestSGCLUpgrade(unittest.TestCase):
             "10_last_port_clearance.pdf",
             "11_vietnam_declaration_form.pdf",
             "12_voyage_memo.pdf",
+            "16_stowage_plan.xlsx",
+            "21_anchorage_request.pdf",
             "13_pilotage_order_inward.pdf",
         ]
         sim_load = client.post(
@@ -410,12 +414,11 @@ class TestSGCLUpgrade(unittest.TestCase):
         )
         self.assertEqual(sim_load.status_code, 200)
         v_load_after = sim_load.json()["vessel"]
-        self.assertEqual(v_load_after["completed_checklist_count"], 13)
-        self.assertEqual(v_load_after["total_checklist_count"], 13)
+        self.assertEqual(v_load_after["completed_checklist_count"], 15)
+        self.assertEqual(v_load_after["total_checklist_count"], 15)
         self.assertEqual(v_load_after["status_color"], "GREEN")
 
-        # Chuyển tàu LOADING sang DISCHARGING + is_agricultural=True -> SI giữ nguyên trong Hồ sơ bổ sung,
-        # LOA/NOA/GENERAL_DECL... được giữ nguyên đã nộp, thêm PHYTOSANITARY, CARGO_MANIFEST...
+        # Chuyển tàu LOADING sang DISCHARGING + bật cả 2 checkbox kiểm dịch -> 21 mục, bảo toàn đủ 15 file đã nộp
         edit_res = client.put(
             f"/api/vessels/{v_load['id']}",
             json={
@@ -428,22 +431,22 @@ class TestSGCLUpgrade(unittest.TestCase):
                 "sub_agent": "",
                 "boarding_agent": "Nguyễn Văn Hùng",
                 "is_agricultural": True,
+                "is_animal_product": True,
                 "alert_before_hours": 36.0,
                 "alert_enabled": True,
             },
         )
         self.assertEqual(edit_res.status_code, 200)
         v_switched = edit_res.json()["vessel"]
-        self.assertEqual(v_switched["total_checklist_count"], 17)
-        self.assertEqual(v_switched["completed_checklist_count"], 12)  # 13 cũ trừ SI chuyển sang Supplementary
-        self.assertEqual(len(v_switched["supplementary_files"]), 1)
-        self.assertEqual(v_switched["supplementary_files"][0]["doc_type"], "SI")
+        self.assertEqual(v_switched["total_checklist_count"], 21)
+        self.assertEqual(v_switched["completed_checklist_count"], 15)
 
-        # Nạp đủ 17/17 chứng từ cho tàu MV SGCL DISCHARGING -> GREEN
+        # Nạp đủ 20/20 chứng từ cho tàu MV SGCL DISCHARGING (is_agricultural=True) -> GREEN
         disch_samples = [
             "01_loa_appointment.pdf",
             "02_noa_notice_of_arrival.pdf",
             "14_cargo_manifest.pdf",
+            "19_loa_bl_authorization.pdf",
             "15_bill_of_lading.pdf",
             "17_phytosanitary_certificate.pdf",
             "16_stowage_plan.xlsx",
@@ -456,8 +459,10 @@ class TestSGCLUpgrade(unittest.TestCase):
             "10_last_port_clearance.pdf",
             "11_vietnam_declaration_form.pdf",
             "12_voyage_memo.pdf",
-            "13_pilotage_order_inward.pdf",
             "18_mates_receipt.pdf",
+            "03_shipping_instruction.docx",
+            "21_anchorage_request.pdf",
+            "13_pilotage_order_inward.pdf",
         ]
         sim_disch = client.post(
             f"/api/vessels/{v_disch['id']}/simulate-sample",
@@ -465,8 +470,8 @@ class TestSGCLUpgrade(unittest.TestCase):
         )
         self.assertEqual(sim_disch.status_code, 200)
         v_disch_after = sim_disch.json()["vessel"]
-        self.assertEqual(v_disch_after["completed_checklist_count"], 17)
-        self.assertEqual(v_disch_after["total_checklist_count"], 17)
+        self.assertEqual(v_disch_after["completed_checklist_count"], 20)
+        self.assertEqual(v_disch_after["total_checklist_count"], 20)
         self.assertEqual(v_disch_after["status_color"], "GREEN")
 
         # Upload 3 file test NOA sai/thiếu tên tàu vào tàu DISCHARGING -> đều bị giữ lại (RED + pending_files)
@@ -509,18 +514,24 @@ class TestSGCLUpgrade(unittest.TestCase):
                     docx_parts.append(cell.text)
         docx_text = "\n".join(docx_parts)
         self.assertIn("Cảng Cát Lái", docx_text)
+        self.assertIn("Loại hàng:", docx_text)
+        self.assertIn("Hàng đóng bao", docx_text)
         self.assertIn("Hàng đóng bao - Gạo - 100.000 MTS", docx_text)
         self.assertIn("Đại lý Phương Nam", docx_text)
         self.assertIn("Trần Minh Tuấn", docx_text)
         self.assertIn("Kiểm dịch thực vật", docx_text)
+        self.assertNotIn("Loại tàu:", docx_text)
 
         xlsx_bytes = client.get(f"/api/vessels/{v_load['id']}/export/xlsx?lang=vi&tz_offset=7").content
         wb = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=True)
         ws = wb.active
         xlsx_dump = " ".join(str(v) for row in ws.iter_rows(values_only=True) for v in row if v is not None)
+        self.assertIn("Loại hàng:", xlsx_dump)
+        self.assertIn("Hàng rời", xlsx_dump)
         self.assertIn("SGCL trực tiếp", xlsx_dump)
         self.assertIn("Cảng Phú Mỹ", xlsx_dump)
         self.assertIn("Nguyễn Văn Hùng", xlsx_dump)
+        self.assertNotIn("Loại tàu:", xlsx_dump)
 
         pdf_bytes = client.get(f"/api/vessels/{v_disch['id']}/export/pdf?lang=vi&tz_offset=7").content
         p_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -528,6 +539,8 @@ class TestSGCLUpgrade(unittest.TestCase):
         p_doc.close()
         self.assertIn("Cảng Cát Lái", pdf_text)
         self.assertIn("Trần Minh Tuấn", pdf_text)
+        self.assertIn("Loại hàng:", pdf_text)
+        self.assertNotIn("Loại tàu:", pdf_text)
 
     def test_04_real_multipart_upload_verify_and_legacy_schema_migration(self) -> None:
         client = TestClient(main.app)
@@ -672,6 +685,15 @@ class TestSGCLUpgrade(unittest.TestCase):
             "INSERT INTO vessels (vessel_name, voyage_no, eta, eta_date, vessel_type, vessel_type_label, storage_folder, created_at) VALUES (?, '', ?, '2026-11-22', 'BULK_CARRIER', 'Tàu hàng rời', './storage/2026-11-22_MV_LEGACY_SAFE/', ?)",
             ("MV LEGACY SAFE", eta_str, now_s),
         )
+        legacy_vid = l_conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        l_conn.execute(
+            "INSERT INTO uploaded_files (vessel_id, original_filename, stored_filename, file_path, file_ext, doc_type, uploaded_at) VALUES (?, 'crew.docx', '[CREW_LICENSES]_MV_LEGACY_SAFE.docx', '[CREW_LICENSES]_MV_LEGACY_SAFE.docx', '.docx', 'CREW_LICENSES', ?)",
+            (legacy_vid, now_s),
+        )
+        l_conn.execute(
+            "INSERT INTO uploaded_files (vessel_id, original_filename, stored_filename, file_path, file_ext, doc_type, uploaded_at) VALUES (?, 'pilot.pdf', '[PILOTAGE_INWARD]_MV_LEGACY_SAFE.pdf', '[PILOTAGE_INWARD]_MV_LEGACY_SAFE.pdf', '.pdf', 'PILOTAGE_INWARD', ?)",
+            (legacy_vid, now_s),
+        )
         l_conn.commit()
         l_conn.close()
 
@@ -684,10 +706,18 @@ class TestSGCLUpgrade(unittest.TestCase):
             self.assertEqual(len(v_list), 1)
             v_mig = v_list[0]
             self.assertEqual(v_mig["vessel_name"], "MV LEGACY SAFE")
+            self.assertEqual(v_mig["vessel_type_label"], "Hàng rời")
             self.assertEqual(v_mig["port_operation"], "LOADING_PORT")
+            self.assertEqual(v_mig["is_animal_product"], False)
             self.assertEqual(v_mig["alert_before_hours"], 24.0)
             self.assertTrue(v_mig["alert_enabled"])
-            self.assertEqual(len(v_mig["checklist"]), 13)
+            self.assertEqual(len(v_mig["checklist"]), 15)
+            mig_codes = [c["doc_type"] for c in v_mig["checklist"]]
+            self.assertIn("CREW_DOCS", mig_codes)
+            self.assertIn("BERTH_PILOT_TUG_REQ", mig_codes)
+            self.assertNotIn("CREW_LICENSES", mig_codes)
+            self.assertNotIn("PILOTAGE_INWARD", mig_codes)
+            self.assertEqual(v_mig["completed_checklist_count"], 2)
         finally:
             database.DB_PATH = saved_db
 
@@ -697,21 +727,43 @@ class TestSGCLUpgrade(unittest.TestCase):
         with open(html_path, "r", encoding="utf-8") as f:
             html = f.read()
 
-        # Mục 1: Alarm UI
+        # Mục 1: Alarm UI + Test Sound + Repeat Every 60s + Acknowledge
         self.assertIn("navbarAlarmBtn", html)
         self.assertIn("getVesselAlarmState", html)
         self.assertIn("playAlarmChime", html)
+        self.assertIn("testAlarmSound", html)
+        self.assertIn("toggleAlarmSound", html)
+        self.assertIn("acknowledgeVesselAlarm", html)
+        self.assertIn("portcall_alarm_sound", html)
         self.assertIn("Notification.requestPermission", html)
         self.assertIn("30000", html)
         self.assertIn("openQuickAlarmModal", html)
 
-        # Mục 2: Search input & bỏ dấu tiếng Việt
+        # Mục 2: Search input & Loại hàng (không còn Loại tàu / Vessel Type)
         self.assertIn("vesselSearchInput", html)
         self.assertIn("normalizeSearchText", html)
         self.assertIn("searchQuery", html)
+        self.assertIn("Loại hàng", html)
+        self.assertIn("Cargo Type", html)
+        self.assertIn("Hàng rời", html)
+        self.assertIn("Bulk Cargo", html)
+        self.assertNotIn("Loại tàu", html)
+        self.assertNotIn("Vessel Type", html)
 
-        # Mục 3: Extended metadata inputs & header display
-        for field in ["port_operation", "port_name", "cargo_info", "sub_agent", "boarding_agent", "is_agricultural", "alert_before_hours", "alert_enabled"]:
+        # Mục 3 & 5: Extended metadata inputs, Kiểm dịch động vật & Chủ sở hữu Drive
+        for field in [
+            "port_operation",
+            "port_name",
+            "cargo_info",
+            "sub_agent",
+            "boarding_agent",
+            "is_agricultural",
+            "is_animal_product",
+            "alert_before_hours",
+            "alert_enabled",
+            "drive_owner_email",
+            "driveOwnerEmailLabel",
+        ]:
             self.assertIn(field, html)
 
         # Mục 4: Strictly 2 roles ADMIN & SGCL on login / modals (no ops_kien / viewer demo buttons)
@@ -879,7 +931,7 @@ class TestSGCLUpgrade(unittest.TestCase):
         res_spec = parse_and_validate_file(spec_only_path, "technical_sheet.pdf", "MV BINH HOA")
         self.assertEqual(res_spec["doc_type"], "UNCLASSIFIED", res_spec)
 
-        # Kiểm tra toàn bộ 18 file mẫu chuẩn + 1 file bổ sung phân loại chính xác 100%
+        # Kiểm tra toàn bộ 21 file mẫu chuẩn + 1 file bổ sung phân loại chính xác 100%
         expected_samples = {
             "01_loa_appointment.pdf": "LOA",
             "02_noa_notice_of_arrival.pdf": "NOA",
@@ -887,18 +939,21 @@ class TestSGCLUpgrade(unittest.TestCase):
             "04_general_declaration.docx": "GENERAL_DECL",
             "05_ships_certificates.pdf": "SHIPS_CERTS",
             "06_list_of_certificates.xlsx": "LIST_OF_CERTS",
-            "07_crew_licenses_coe_coc.docx": "CREW_LICENSES",
+            "07_crew_licenses_coe_coc.docx": "CREW_DOCS",
             "08_estimated_arrival_draft.pdf": "ARRIVAL_DRAFT",
             "09_rob_bunker_freshwater.pdf": "ROB",
             "10_last_port_clearance.pdf": "LAST_PORT_CLEARANCE",
             "11_vietnam_declaration_form.pdf": "VN_DECLARATION",
             "12_voyage_memo.pdf": "VOYAGE_MEMO",
-            "13_pilotage_order_inward.pdf": "PILOTAGE_INWARD",
+            "13_pilotage_order_inward.pdf": "BERTH_PILOT_TUG_REQ",
             "14_cargo_manifest.pdf": "CARGO_MANIFEST",
             "15_bill_of_lading.pdf": "BILL_OF_LADING",
             "16_stowage_plan.xlsx": "STOWAGE_PLAN",
             "17_phytosanitary_certificate.pdf": "PHYTOSANITARY",
             "18_mates_receipt.pdf": "MATES_RECEIPT",
+            "19_loa_bl_authorization.pdf": "LOA_BL_AUTH",
+            "20_veterinary_health_certificate.pdf": "VETERINARY_CERT",
+            "21_anchorage_request.pdf": "ANCHORAGE_REQ",
             "phu_luc_hop_dong_bo_sung.pdf": "UNCLASSIFIED",
         }
         for fname, exp_code in expected_samples.items():
@@ -927,6 +982,7 @@ class TestSGCLUpgrade(unittest.TestCase):
                         "sub_agent": "Công ty Cổ phần Đại lý Hàng hải Phương Nam Chi nhánh Vũng Tàu",
                         "boarding_agent": "Nguyễn Hoàng Long (SĐT: 0909-123-456 · Ca trực đêm)",
                         "is_agricultural": True,
+                        "is_animal_product": True,
                         "alert_before_hours": 24.0,
                         "alert_enabled": True,
                     },
@@ -984,8 +1040,13 @@ class TestSGCLUpgrade(unittest.TestCase):
             raw_text = "\n".join(page.get_text("text") for page in p_doc)
             flat_text = " ".join(raw_text.split())
 
-            # Tuyệt đối không còn lỗi dính chuỗi ETA + Tiến độ
+            # Tuyệt đối không còn lỗi dính chuỗi ETA + Tiến độ & đã đổi sang Loại hàng
             self.assertNotIn("24hTiến độ", flat_text)
+            self.assertNotIn("Loại tàu:", flat_text)
+            self.assertIn("Loại hàng:", flat_text)
+            self.assertIn("Hàng rời", flat_text)
+            self.assertIn("Kiểm dịch thực vật", flat_text)
+            self.assertIn("Kiểm dịch động vật", flat_text)
             self.assertIn("Trước 24h", flat_text)
             self.assertIn("Tiến độ", flat_text)
             self.assertIn("Cảng Quốc Tế SP-PSA", flat_text)
@@ -1148,6 +1209,188 @@ class TestSGCLUpgrade(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("cuối cùng", ctx.exception.detail)
+
+    # -------------------- TEST MỤC 3, 4, 5: CHECKLISTS 15/19+2, PARSER DISAMBIGUATION, DRIVE OWNER & GS ES5 --------------------
+    def test_09_new_checklists_parser_disambiguation_and_drive_owner_es5(self) -> None:
+        client = TestClient(main.app)
+        self._login(client, "sgcl_member", "Sgcl@123")
+        eta_iso = (datetime.now(timezone.utc) + timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # 1) Tạo tàu Cảng xếp (15 mặc định) & Cảng dỡ (19 mặc định), bật/tắt 2 checkbox Kiểm dịch -> 17 & 21
+        res = client.post(
+            "/api/vessels/batch",
+            json={
+                "vessels": [
+                    {
+                        "vessel_name": "MV TEST QUARANTINE LOAD",
+                        "eta": eta_iso,
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "LOADING_PORT",
+                        "is_agricultural": False,
+                        "is_animal_product": False,
+                    },
+                    {
+                        "vessel_name": "MV TEST QUARANTINE DISCH",
+                        "eta": eta_iso,
+                        "vessel_type": "EQUIPMENT_CARGO",
+                        "port_operation": "DISCHARGING_PORT",
+                        "is_agricultural": False,
+                        "is_animal_product": False,
+                    },
+                ]
+            },
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        v_l, v_d = res.json()["created_vessels"]
+        self.assertEqual(v_l["vessel_type_label"], "Hàng rời")
+        self.assertEqual(v_d["vessel_type_label"], "Hàng thiết bị")
+        self.assertEqual(v_l["total_checklist_count"], 15)
+        self.assertEqual(v_d["total_checklist_count"], 19)
+
+        # Nạp LOA vào v_d trước khi bật/tắt checkbox kiểm dịch để chứng minh file đã nộp không bị mất
+        self.assertEqual(
+            client.post(f"/api/vessels/{v_d['id']}/simulate-sample", json={"filenames": ["01_loa_appointment.pdf"]}).status_code,
+            200,
+        )
+
+        # Bật Nông sản -> Loading=16, Discharging=20
+        up_l1 = client.put(
+            f"/api/vessels/{v_l['id']}",
+            json={"vessel_name": v_l["vessel_name"], "eta": eta_iso, "is_agricultural": True, "is_animal_product": False},
+        ).json()["vessel"]
+        self.assertEqual(up_l1["total_checklist_count"], 16)
+        self.assertEqual([c["doc_type"] for c in up_l1["checklist"]][-1], "PHYTOSANITARY")
+
+        # Bật thêm Động vật -> Loading=17, Discharging=21 (LOA đã nộp vẫn giữ nguyên)
+        up_l2 = client.put(
+            f"/api/vessels/{v_l['id']}",
+            json={"vessel_name": v_l["vessel_name"], "eta": eta_iso, "is_agricultural": True, "is_animal_product": True},
+        ).json()["vessel"]
+        self.assertEqual(up_l2["total_checklist_count"], 17)
+        self.assertEqual([c["doc_type"] for c in up_l2["checklist"]][-2:], ["PHYTOSANITARY", "VETERINARY_CERT"])
+
+        up_d2 = client.put(
+            f"/api/vessels/{v_d['id']}",
+            json={"vessel_name": v_d["vessel_name"], "eta": eta_iso, "is_agricultural": True, "is_animal_product": True},
+        ).json()["vessel"]
+        self.assertEqual(up_d2["total_checklist_count"], 21)
+        self.assertEqual(up_d2["completed_checklist_count"], 1)
+        d2_codes = [c["doc_type"] for c in up_d2["checklist"]]
+        self.assertEqual(d2_codes[4:7], ["BILL_OF_LADING", "PHYTOSANITARY", "VETERINARY_CERT"])
+
+        # Tắt Nông sản, chỉ giữ Động vật -> Discharging=20 (chỉ còn VETERINARY_CERT)
+        up_d_animal = client.put(
+            f"/api/vessels/{v_d['id']}",
+            json={"vessel_name": v_d["vessel_name"], "eta": eta_iso, "is_agricultural": False, "is_animal_product": True},
+        ).json()["vessel"]
+        self.assertEqual(up_d_animal["total_checklist_count"], 20)
+        d_a_codes = [c["doc_type"] for c in up_d_animal["checklist"]]
+        self.assertNotIn("PHYTOSANITARY", d_a_codes)
+        self.assertIn("VETERINARY_CERT", d_a_codes)
+        self.assertEqual(up_d_animal["completed_checklist_count"], 1)
+
+        # 2) Test Parser phân biệt LOA vs LOA_BL_AUTH, PHYTOSANITARY vs VETERINARY_CERT, ANCHORAGE_REQ, BERTH_PILOT_TUG_REQ, CREW_DOCS
+        def _make_pdf(title_txt: str, body_lines: list[str]) -> str:
+            p_out = os.path.join(self.tmp_root, f"syn_{abs(hash(title_txt))}.pdf")
+            create_pdf_file(p_out, title=title_txt, subtitle="MV BINH HOA", lines=["Vessel Name: MV BINH HOA", *body_lines])
+            return p_out
+
+        cases = [
+            (
+                "LETTER OF APPOINTMENT (LOA)",
+                ["Chứng nhận chỉ định đại lý tại cảng xếp hàng."],
+                "appointment_agent.pdf",
+                "LOA",
+            ),
+            (
+                "LOA - LETTER OF AUTHORIZATION",
+                ["Ủy quyền đóng dấu vận đơn và ký Bill of Lading thay Thuyền trưởng."],
+                "19_loa_bl_authorization.pdf",
+                "LOA_BL_AUTH",
+            ),
+            (
+                "PHYTOSANITARY CERTIFICATE",
+                ["Giấy chứng nhận kiểm dịch thực vật đối với nông sản."],
+                "phyto_generic.pdf",
+                "PHYTOSANITARY",
+            ),
+            (
+                "VETERINARY HEALTH CERTIFICATE",
+                ["Giấy chứng nhận kiểm dịch động vật & sản phẩm động vật."],
+                "animal_generic.pdf",
+                "VETERINARY_CERT",
+            ),
+            (
+                "CÔNG VĂN XIN NEO ĐẬU TÀU",
+                ["Đề nghị chấp thuận vị trí neo đậu tàu (Permission to Anchor)."],
+                "anchorage_letter.pdf",
+                "ANCHORAGE_REQ",
+            ),
+            (
+                "YÊU CẦU CẦU BẾN, HOA TIÊU VÀ TÀU LAI",
+                ["Đăng ký bố trí cầu bến, Pilotage Order & Tugboat Order."],
+                "berth_pilot_tug.pdf",
+                "BERTH_PILOT_TUG_REQ",
+            ),
+            (
+                "CREW DOCUMENTS - PASSPORT & CERTIFICATES",
+                ["Danh sách hộ chiếu, chứng chỉ COC, GOC/GMDSS, SSO, Watchkeeping."],
+                "crew_passports.pdf",
+                "CREW_DOCS",
+            ),
+        ]
+        for title_txt, body_lns, up_fname, exp_doc in cases:
+            pth = _make_pdf(title_txt, body_lns)
+            parsed = parse_and_validate_file(pth, up_fname, "MV BINH HOA")
+            self.assertEqual(parsed["doc_type"], exp_doc, (title_txt, up_fname, parsed))
+            self.assertEqual(parsed["is_wrong_vessel"], 0, parsed)
+
+        # 3) Test Drive Owner Email capture + API exposure & strict ES5 check trên google_drive_bridge.gs
+        admin_client = TestClient(main.app)
+        self._login(admin_client, "admin", "Admin@123")
+
+        class _FakeResp:
+            status_code = 200
+            def json(self):
+                return {
+                    "ok": True,
+                    "rootFolderUrl": "https://drive.google.com/drive/folders/fake-root",
+                    "drive_owner_email": "lanpc.work825@gmail.com",
+                }
+
+        orig_post = gdrive_bridge_client.requests.post
+        orig_main_enabled = main.is_bridge_enabled
+        orig_cli_enabled = gdrive_bridge_client.is_bridge_enabled
+        orig_url = os.environ.get("GDRIVE_BRIDGE_URL", "")
+        try:
+            os.environ["GDRIVE_BRIDGE_URL"] = "https://script.google.com/macros/s/fake-id/exec"
+            gdrive_bridge_client.requests.post = lambda *a, **kw: _FakeResp()
+            gdrive_bridge_client.is_bridge_enabled = lambda: True
+            main.is_bridge_enabled = lambda: True
+
+            st_resp = admin_client.get("/api/gdrive/status?refresh=true")
+            self.assertEqual(st_resp.status_code, 200)
+            self.assertEqual(st_resp.json()["drive_owner_email"], "lanpc.work825@gmail.com")
+        finally:
+            gdrive_bridge_client.requests.post = orig_post
+            main.is_bridge_enabled = orig_main_enabled
+            gdrive_bridge_client.is_bridge_enabled = orig_cli_enabled
+            os.environ["GDRIVE_BRIDGE_URL"] = orig_url
+            gdrive_bridge_client._last_sync_info["drive_owner_email"] = ""
+
+        gs_path = os.path.join(os.path.dirname(main.__file__), "google_drive_bridge.gs")
+        with open(gs_path, "r", encoding="utf-8") as gsf:
+            gs_code = gsf.read()
+        self.assertIn("drive_owner_email", gs_code)
+        self.assertIn("Session.getEffectiveUser()", gs_code)
+        self.assertIn("getOwner()", gs_code)
+        # Kiểm tra cú pháp ES5 nghiêm ngặt (không import/export/const/let/arrow/template literal)
+        stripped_gs = re.sub(r"/\*.*?\*/", "", gs_code, flags=re.S)
+        stripped_gs = re.sub(r"//[^\n]*", "", stripped_gs)
+        stripped_gs = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', stripped_gs)
+        self.assertNotRegex(stripped_gs, r"\b(?:import|export|const|let|class)\b")
+        self.assertNotIn("=>", stripped_gs)
+        self.assertNotIn("`", stripped_gs)
 
 
 if __name__ == "__main__":

@@ -2,13 +2,13 @@
  * ============================================================================
  * PORTCALL DOCS - GOOGLE APPS SCRIPT WEB APP BRIDGE (google_drive_bridge.gs)
  * ============================================================================
- * CẬP NHẬT v3 (ES5 STRICT):
+ * CẬP NHẬT v3.1 (ES5 STRICT):
  * 1. Lưu file Database (port_checklist_backup.db) vào thư mục hệ thống ẩn riêng biệt:
  *    ".PortCall_System_DB_DoNotDelete".
- * 2. Hỗ trợ Đồng bộ 2 chiều (SYNC_FOLDER_FROM_DRIVE) + Trả về drive_owner_email.
- * 3. Hỗ trợ Hybrid OCR (OCR_EXTRACT): Tự nhận diện Drive API v3 (create) / v2 (insert),
- *    chuyển tạm PDF/ảnh scan sang Google Docs để trích xuất văn bản tiếng Việt + Anh,
- *    đọc text qua DocumentApp rồi xóa/trash file tạm ngay lập tức.
+ * 2. Hỗ trợ Đồng bộ 2 chiều (SYNC_FOLDER_FROM_DRIVE) + Trả về drive_owner_email & capabilities.
+ * 3. Tối ưu Google Drive OCR (OCR_EXTRACT): Tạo Google Doc tạm qua Drive API v3 (create) / v2 (insert),
+ *    ưu tiên xuất văn bản trực tiếp qua Drive.Files.export / UrlFetchApp (không phụ thuộc cứng vào DocumentApp),
+ *    fallback sang DocumentApp nếu cần và đưa file tạm vào thùng rác trong khối finally.
  * 4. Hỗ trợ Thùng rác 2 chiều (RESTORE_FROM_TRASH & PERMANENT_DELETE).
  * ============================================================================
  */
@@ -17,6 +17,7 @@ var BRIDGE_SECRET_KEY = "PORTCALL_SECRET_2026";
 var ROOT_FOLDER_NAME = "PortCall_Checklist_Storage";
 var SYSTEM_DB_FOLDER_NAME = ".PortCall_System_DB_DoNotDelete";
 var DB_BACKUP_FILENAME = "port_checklist_backup.db";
+var BRIDGE_CAPABILITIES = ["OCR_EXTRACT", "RESTORE_FROM_TRASH", "PERMANENT_DELETE"];
 
 /**
  * Kiểm tra trạng thái hoạt động khi mở link Web App trên trình duyệt
@@ -26,14 +27,15 @@ function doGet(e) {
   var sysFolder = getOrCreateSystemDbFolder_();
   return jsonResponse_({
     ok: true,
-    service: "PortCall Docs - Google Drive 2-Way Bridge v3 (OCR + Trash)",
+    service: "PortCall Docs - Google Drive 2-Way Bridge v3.1 (OCR + Trash)",
     rootFolderName: root.getName(),
     rootFolderId: root.getId(),
     rootFolderUrl: root.getUrl(),
     systemDbFolderName: sysFolder.getName(),
     drive_owner_email: getDriveOwnerEmail_(root),
     ocrSupported: (typeof Drive !== "undefined" && Drive && Drive.Files) ? true : false,
-    message: "Bridge v3 (2-Way Sync, Hybrid OCR & Trash Sync) đang hoạt động."
+    capabilities: BRIDGE_CAPABILITIES,
+    message: "Bridge v3.1 (2-Way Sync, Drive OCR & Trash Sync) đang hoạt động."
   });
 }
 
@@ -70,7 +72,8 @@ function doPost(e) {
         rootFolderName: rootFolder.getName(),
         systemDbFolderId: sysDbFolder.getId(),
         drive_owner_email: getDriveOwnerEmail_(rootFolder),
-        ocrSupported: (typeof Drive !== "undefined" && Drive && Drive.Files) ? true : false
+        ocrSupported: (typeof Drive !== "undefined" && Drive && Drive.Files) ? true : false,
+        capabilities: BRIDGE_CAPABILITIES
       });
     }
 
@@ -426,18 +429,19 @@ function doPost(e) {
       return jsonResponse_({ ok: true });
     }
 
-    // 14. Action: OCR_EXTRACT (Hybrid OCR Tier 1 - Tự nhận diện Drive API v3 / v2, tự xóa file tạm)
+    // 14. Action: OCR_EXTRACT (Google Drive OCR v3/v2 - Đọc text qua export không phụ thuộc cứng DocumentApp)
     if (action === "OCR_EXTRACT") {
       var ocrB64 = data.fileBase64 || data.file_base64 || "";
-      var ocrName = data.fileName || data.filename || "ocr_input.pdf";
-      var ocrMime = data.mimeType || data.mime_type || "application/pdf";
+      var ocrName = data.fileName || data.filename || "ocr_input.jpg";
+      var ocrMime = data.mimeType || data.mime_type || "image/jpeg";
 
       if (!ocrB64) {
-        return jsonResponse_({ ok: false, error: "Missing file_base64 for OCR_EXTRACT" });
+        return jsonResponse_({ ok: false, action: "OCR_EXTRACT", error: "Missing file_base64 for OCR_EXTRACT" });
       }
       if (typeof Drive === "undefined" || !Drive || !Drive.Files) {
         return jsonResponse_({
           ok: false,
+          action: "OCR_EXTRACT",
           error: "Drive Advanced Service (Google Drive API) chưa được bật trong Apps Script Services (+)."
         });
       }
@@ -467,35 +471,47 @@ function doPost(e) {
         } else {
           return jsonResponse_({
             ok: false,
+            action: "OCR_EXTRACT",
             error: "Drive.Files không hỗ trợ create (v3) hoặc insert (v2)."
           });
         }
 
         createdDocId = createdDoc && createdDoc.id ? String(createdDoc.id) : "";
         if (!createdDocId) {
-          return jsonResponse_({ ok: false, error: "Không tạo được Google Doc tạm để chạy OCR." });
+          return jsonResponse_({
+            ok: false,
+            action: "OCR_EXTRACT",
+            error: "Không tạo được Google Doc tạm để chạy OCR."
+          });
         }
 
-        var gdoc = DocumentApp.openById(createdDocId);
-        var extractedText = gdoc.getBody().getText() || "";
+        var readRes = readGoogleDocPlainText_(createdDocId);
+        var extractedText = readRes.text || "";
 
         return jsonResponse_({
           ok: true,
           action: "OCR_EXTRACT",
-          engine: "Google Drive OCR",
+          engine: "google_drive_ocr",
           apiVersion: ocrApiVersion,
+          readMethod: readRes.method || "drive_export",
           text: extractedText,
+          char_count: extractedText.length,
           charCount: extractedText.length
         });
       } catch (ocrErr) {
+        var ocrErrMsg = (ocrErr && ocrErr.message) ? String(ocrErr.message) : String(ocrErr);
         return jsonResponse_({
           ok: false,
           action: "OCR_EXTRACT",
-          error: "Lỗi Google Drive OCR: " + String(ocrErr)
+          error: ocrErrMsg
         });
       } finally {
         if (createdDocId) {
-          permanentlyRemoveOrTrashById_(createdDocId, false);
+          try {
+            DriveApp.getFileById(createdDocId).setTrashed(true);
+          } catch (trashTmpErr) {
+            permanentlyRemoveOrTrashById_(createdDocId, false);
+          }
         }
       }
     }
@@ -680,6 +696,65 @@ function permanentlyRemoveOrTrashById_(itemId, isFolder) {
     }
   } catch (trashErr) {}
   return false;
+}
+
+/**
+ * Đọc nội dung văn bản thuần (text/plain) từ Google Doc tạm sau khi Drive OCR chuyển đổi:
+ * - Ưu tiên 1: Drive.Files.export(docId, "text/plain") (không cần quyền DocumentApp).
+ * - Ưu tiên 2: UrlFetchApp gọi trực tiếp Drive REST v3 export?mimeType=text/plain bằng OAuth token.
+ * - Fallback cuối: DocumentApp.openById(docId).getBody().getText().
+ * Nếu cả 3 cách đều lỗi thì ném lỗi cụ thể ra ngoài (không nuốt lỗi trả chuỗi rỗng).
+ */
+function readGoogleDocPlainText_(docId) {
+  var errors = [];
+
+  // Cách 1: Drive Advanced Service export trực tiếp
+  if (typeof Drive !== "undefined" && Drive && Drive.Files && typeof Drive.Files.export === "function") {
+    try {
+      var expRes = Drive.Files.export(docId, "text/plain");
+      var expText = "";
+      if (typeof expRes === "string") {
+        expText = expRes;
+      } else if (expRes && typeof expRes.getDataAsString === "function") {
+        expText = expRes.getDataAsString("UTF-8");
+      } else if (expRes !== null && expRes !== undefined) {
+        expText = String(expRes);
+      }
+      expText = expText.replace(/^\uFEFF/, "");
+      return { text: expText, method: "drive_files_export" };
+    } catch (e1) {
+      errors.push("Drive.Files.export: " + ((e1 && e1.message) ? e1.message : String(e1)));
+    }
+  }
+
+  // Cách 2: UrlFetchApp gọi thẳng Drive v3 export endpoint (không cần scope DocumentApp)
+  try {
+    var exportUrl = "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(docId) + "/export?mimeType=text%2Fplain";
+    var resp = UrlFetchApp.fetch(exportUrl, {
+      method: "get",
+      headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() },
+      muteHttpExceptions: true
+    });
+    var code = resp.getResponseCode();
+    if (code >= 200 && code < 300) {
+      var fetchedText = String(resp.getContentText("UTF-8") || "").replace(/^\uFEFF/, "");
+      return { text: fetchedText, method: "urlfetch_drive_export" };
+    }
+    errors.push("UrlFetchApp export HTTP " + code + ": " + String(resp.getContentText("UTF-8") || "").slice(0, 180));
+  } catch (e2) {
+    errors.push("UrlFetchApp export: " + ((e2 && e2.message) ? e2.message : String(e2)));
+  }
+
+  // Cách 3: Fallback DocumentApp (chỉ chạy nếu 2 cách trên đều thất bại)
+  try {
+    var gdoc = DocumentApp.openById(docId);
+    var bodyText = String(gdoc.getBody().getText() || "").replace(/^\uFEFF/, "");
+    return { text: bodyText, method: "document_app_fallback" };
+  } catch (e3) {
+    errors.push("DocumentApp: " + ((e3 && e3.message) ? e3.message : String(e3)));
+  }
+
+  throw new Error("Không đọc được nội dung Google Doc OCR (" + errors.join(" | ") + ")");
 }
 
 /**

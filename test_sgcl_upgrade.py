@@ -1404,10 +1404,13 @@ class TestSGCLUpgrade(unittest.TestCase):
         self.assertIn("Session.getEffectiveUser()", gs_code)
         self.assertIn("getOwner()", gs_code)
         # Kiểm tra cú pháp ES5 nghiêm ngặt (không import/export/const/let/arrow/template literal)
-        stripped_gs = re.sub(r"/\*.*?\*/", "", gs_code, flags=re.S)
-        stripped_gs = re.sub(r"//[^\n]*", "", stripped_gs)
-        stripped_gs = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', stripped_gs)
-        self.assertNotRegex(stripped_gs, r"\b(?:import|export|const|let|class)\b")
+        # Strip comment và chuỗi nguyên khối cùng 1 pass để không làm vỡ "https://..." thành comment //
+        stripped_gs = re.sub(
+            r'/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+            lambda m: '""' if m.group(0)[0] in ('"', "'") else "",
+            gs_code,
+        )
+        self.assertNotRegex(stripped_gs, r"(?<!\.)\b(?:import|export|const|let|class)\b")
         self.assertNotIn("=>", stripped_gs)
         self.assertNotIn("`", stripped_gs)
 
@@ -1524,17 +1527,15 @@ class TestSGCLUpgrade(unittest.TestCase):
         doc4.save(four_page_scan)
         doc4.close()
 
-        captured_pages = []
+        captured_jpegs = []
 
-        def _fake_drive_ocr(file_bytes: bytes, filename: str, mime_type: str = "application/pdf", timeout: int = 40):
-            if mime_type == "application/pdf":
-                sliced = fitz.open(stream=file_bytes, filetype="pdf")
-                captured_pages.append(len(sliced))
-                sliced.close()
+        def _fake_drive_ocr(file_bytes: bytes, filename: str, mime_type: str = "image/jpeg", timeout: int = 25):
+            captured_jpegs.append((mime_type, timeout, file_bytes[:2], len(file_bytes)))
             return {
                 "ok": True,
-                "engine": "Google Drive OCR",
+                "engine": "google_drive_ocr",
                 "apiVersion": "v3",
+                "readMethod": "drive_files_export",
                 "text": "GIẤY BÁO TÀU ĐẾN\nARRIVAL NOTICE\nTàu / Vessel: M/V SPRING HONOR\nIMO: 9649524",
             }
 
@@ -1545,18 +1546,23 @@ class TestSGCLUpgrade(unittest.TestCase):
             gdrive_bridge_client.ocr_extract_via_gdrive = _fake_drive_ocr
 
             res_t1 = parse_and_validate_file(four_page_scan, "scan_4pages.pdf", "MV SPRING HONOR", enable_ocr=True)
-            self.assertEqual(captured_pages, [2], "PDF scan phải được cắt tối đa 2 trang trước khi gửi Google Drive OCR")
+            self.assertEqual(len(captured_jpegs), 2, "PDF scan 4 trang phải chỉ render & gửi tối đa 2 trang JPEG sang Google Drive OCR")
+            for mime, to_s, magic, sz in captured_jpegs:
+                self.assertEqual(mime, "image/jpeg")
+                self.assertEqual(to_s, 25)
+                self.assertEqual(magic, b"\xff\xd8")
+                self.assertGreater(sz, 100)
             self.assertEqual(res_t1["ocr_engine"], "Google Drive OCR")
             self.assertEqual(res_t1["doc_type"], "NOA")
             self.assertEqual(res_t1["is_wrong_vessel"], 0)
             self.assertEqual(res_t1["vessel_status"], "MATCHED")
 
-            # 3) Phương án 1B: Nếu Google Drive OCR lỗi tạm thời -> KHÔNG treo web, trả UNVERIFIED_VESSEL kèm hướng dẫn xác nhận thủ công
+            # 3) Phương án 1B: Nếu Google Drive OCR lỗi tạm thời -> KHÔNG treo web, báo lỗi OCR cụ thể
             gdrive_bridge_client.ocr_extract_via_gdrive = lambda *a, **kw: {"ok": False, "error": "Temporary timeout"}
             res_fail = parse_and_validate_file(four_page_scan, "scan_clearance.pdf", "MV AN TRUNG 168", enable_ocr=True)
             self.assertEqual(res_fail["is_wrong_vessel"], 1)
-            self.assertEqual(res_fail["error_code"], "UNVERIFIED_VESSEL")
-            self.assertIn("Chưa đọc được chữ từ bản scan", res_fail["error_message"])
+            self.assertEqual(res_fail["error_code"], "OCR_ERROR")
+            self.assertIn("Lỗi OCR:", res_fail["error_message"])
 
             # 4) Upload ảnh PNG thực tế vào 1 tàu qua API & kiểm tra download ?inline=true trả về image/png
             client = TestClient(main.app)
@@ -1822,6 +1828,400 @@ class TestSGCLUpgrade(unittest.TestCase):
             gdrive_bridge_client.cancel_pending_db_sync()
             gdrive_bridge_client.is_bridge_enabled = orig_enabled
             gdrive_bridge_client.sync_db_to_gdrive = orig_sync
+
+    # -------------------- TEST MỤC 15: GOOGLE DRIVE OCR JPEG PIPELINE & MV AN TRUNG 168 SCANS --------------------
+    def test_15_drive_ocr_jpeg_pipeline_and_an_trung_168_scans(self) -> None:
+        import fitz
+
+        # 1) Kiểm tra ES5 & các tính năng OCR_EXTRACT mới trong google_drive_bridge.gs
+        gs_path = os.path.join(os.path.dirname(main.__file__), "google_drive_bridge.gs")
+        with open(gs_path, "r", encoding="utf-8") as gsf:
+            gs_code = gsf.read()
+        for token in (
+            "Drive.Files.create",
+            "Drive.Files.insert",
+            "Drive.Files.export",
+            "UrlFetchApp.fetch",
+            "DocumentApp.openById",
+            "setTrashed(true)",
+            "google_drive_ocr",
+            "char_count",
+            "capabilities",
+            "drive_owner_email",
+        ):
+            self.assertIn(token, gs_code)
+        # Chặn cú pháp ES6 (const/let/arrow/template string) ngoài comment
+        gs_no_comments = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", gs_code)
+        self.assertIsNone(re.search(r"\b(?:const|let)\s+", gs_no_comments), "google_drive_bridge.gs phải chuẩn ES5 (không dùng const/let)")
+        self.assertNotIn("=>", gs_no_comments, "google_drive_bridge.gs phải chuẩn ES5 (không dùng arrow function)")
+        self.assertNotIn("`", gs_no_comments, "google_drive_bridge.gs phải chuẩn ES5 (không dùng template literal)")
+
+        # 2) Kiểm tra chuẩn hóa tên tàu với đầy đủ tiền tố chấm/gạch chéo/hai chấm
+        self.assertEqual(parser_engine.normalize_vessel_name("MV. AN TRUNG 168"), "AN TRUNG 168")
+        self.assertEqual(parser_engine.normalize_vessel_name("M/V. AN TRUNG 168"), "AN TRUNG 168")
+        self.assertEqual(parser_engine.normalize_vessel_name("M.V. AN TRUNG 168"), "AN TRUNG 168")
+        self.assertEqual(parser_engine.normalize_vessel_name("Tàu: MV AN TRUNG 168"), "AN TRUNG 168")
+        self.assertEqual(parser_engine.normalize_vessel_name("-M/V ANTRUNG 168"), "ANTRUNG 168")
+        self.assertEqual(parser_engine.compact_vessel_norm("MV. AN TRUNG 168"), "ANTRUNG168")
+
+        # 3) Kiểm tra hợp nhất an toàn từ khóa STOWAGE_PLAN vào DB cũ mà KHÔNG ghi đè mất từ khóa Admin đã thêm
+        database.update_keyword_rule(
+            "STOWAGE_PLAN",
+            primary_keywords=["STOWAGE PLAN", "CUSTOM_STOW_BY_ADMIN"],
+            secondary_keywords=["CUSTOM_SEC_KW"],
+            exclude_keywords=[],
+            updated_by="admin",
+        )
+        database.init_db()
+        stow_rule = next(r for r in database.get_all_keyword_rules() if r["doc_type"] == "STOWAGE_PLAN")
+        self.assertIn("CUSTOM_STOW_BY_ADMIN", stow_rule["primary_keywords"])
+        self.assertIn("CUSTOM_SEC_KW", stow_rule["secondary_keywords"])
+        for req_p in ("CARGO PLAN", "BAY PLAN", "HATCH PLAN"):
+            self.assertIn(req_p, stow_rule["primary_keywords"])
+        for req_s in ("HOLD NO", "W.B.T.F"):
+            self.assertIn(req_s, stow_rule["secondary_keywords"])
+        # Khôi phục bộ từ khóa mặc định STOWAGE_PLAN cho các kiểm thử bản scan phía sau
+        database.reset_keyword_rule("STOWAGE_PLAN")
+
+        # Tạo 1 PDF scan rỗng chữ điện tử (chỉ chứa hình vẽ) để test pipeline render JPEG 160 DPI -> OCR_EXTRACT
+        def _make_blank_scan_pdf_bytes(num_pages: int = 1) -> bytes:
+            d = fitz.open()
+            for _ in range(num_pages):
+                p = d.new_page(width=595, height=842)
+                p.draw_rect(fitz.Rect(60, 60, 500, 760), color=(0.2, 0.2, 0.2), width=2)
+            raw = d.tobytes()
+            d.close()
+            return raw
+
+        scan_pdf_1p = _make_blank_scan_pdf_bytes(1)
+        scan_pdf_3p = _make_blank_scan_pdf_bytes(3)
+
+        admin_client = TestClient(main.app)
+        self._login(admin_client, "admin", "Admin@123")
+        cr = admin_client.post(
+            "/api/vessels/batch",
+            json={
+                "vessels": [
+                    {
+                        "vessel_name": "MV AN TRUNG 168",
+                        "eta": "2026-12-20T08:00:00Z",
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "DISCHARGING_PORT",
+                        "port_name": "Cảng Long An",
+                    },
+                    {
+                        "vessel_name": "MV SPRING HONOR",
+                        "eta": "2026-12-21T08:00:00Z",
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "DISCHARGING_PORT",
+                        "port_name": "Cảng Hải Phòng",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(cr.status_code, 200)
+        v_at168 = next(v for v in cr.json()["created_vessels"] if v["vessel_name"] == "MV AN TRUNG 168")
+        v_sh = next(v for v in cr.json()["created_vessels"] if v["vessel_name"] == "MV SPRING HONOR")
+
+        # 4) Kiểm tra truyền JPEG nén nhẹ (<= 2 trang, timeout 25s) và mô phỏng OCR 1.pdf, 8.pdf, 10.pdf của MV AN TRUNG 168
+        ocr_map = {
+            "1_p1.jpg": (
+                "CREW LIST\n(IMO FAL Form 5)\n"
+                "1.1 Name of ship: AN TRUNG 168\n"
+                "1.2 IMO number: 9545730\n1.3 Call sign: XVPZ\n"
+                "01 DOAN VAN CHUNG CAPT VIETNAM PASSPORT P00422947"
+            ),
+            "8_p1.jpg": (
+                "REPUBLIK INDONESIA\nTHE REPUBLIC OF INDONESIA\n"
+                "SURAT PERSETUJUAN BERLAYAR\nPORT CLEARANCE\nNo. : SPB.IDSMQ.0325.0000028\n"
+                "Nama Kapal\nMV. AN TRUNG 168\nShip Name\nTonnase Kotor 1599\n"
+                "Dengan Muatan : SESUAI MANIFEST\nSYAHBANDAR\nHARBOUR MASTER"
+            ),
+            "10_p1.jpg": (
+                "-M/V ANTRUNG 168\n- LOADING PORT : SAMPIT-INDONESIA\n"
+                "- DISCHARGING : LONG AN - VIET NAM\n"
+                "CARGO PLAN\nVOY NO : 04/2025\nHOLD NO : 02   HOLD NO : 01\n"
+                "ANTRUNG168\nW.B.T.F\nTOTAL : 2.200 MT"
+            ),
+            "sh3_p1.jpg": (
+                "SHIPPING INSTRUCTION\n"
+                "Bill of lading type: ORIGINAL SWB X SURRENDER\n"
+                "Vessel\nVoyage No\nPort of Loading HAIPHONG, VIETNAM\n"
+                "Shipping Mark N/M Description of goods FROZEN SWEET CORN KERNEL"
+            ),
+            "sh10_p1.jpg": (
+                "locations on the deck above hatch h\n40' Bays\n20' Bays\n"
+                "BAY 22\nlocations in the hold below hatch h"
+            ),
+        }
+        seen_calls = []
+
+        def _fake_ocr(file_bytes: bytes, filename: str, mime_type: str = "image/jpeg", timeout: int = 25):
+            seen_calls.append((filename, mime_type, timeout, len(file_bytes), file_bytes[:2]))
+            if filename.startswith("broken_"):
+                return {"ok": False, "error": "Unsupported action: OCR_EXTRACT"}
+            txt = ocr_map.get(filename, "")
+            return {
+                "ok": True,
+                "engine": "google_drive_ocr",
+                "apiVersion": "v3",
+                "readMethod": "drive_files_export",
+                "text": txt,
+                "char_count": len(txt),
+            }
+
+        orig_en = gdrive_bridge_client.is_bridge_enabled
+        orig_ocr = gdrive_bridge_client.ocr_extract_via_gdrive
+        try:
+            gdrive_bridge_client.is_bridge_enabled = lambda: True
+            gdrive_bridge_client.ocr_extract_via_gdrive = _fake_ocr
+
+            # Upload 1.pdf, 8.pdf, 10.pdf lên MV AN TRUNG 168
+            for fname, expected_code in (
+                ("1.pdf", "CREW_DOCS"),
+                ("8.pdf", "LAST_PORT_CLEARANCE"),
+                ("10.pdf", "STOWAGE_PLAN"),
+            ):
+                up = admin_client.post(
+                    f"/api/vessels/{v_at168['id']}/upload",
+                    files={"files": (fname, scan_pdf_1p, "application/pdf")},
+                )
+                self.assertEqual(up.status_code, 200)
+                pf0 = up.json()["processed_files"][0]
+                self.assertEqual(pf0["doc_type"], expected_code, f"{fname} phải nhận diện {expected_code}")
+                self.assertEqual(pf0["is_wrong_vessel"], 0, f"{fname} phải khớp tên tàu MV AN TRUNG 168")
+                row = next(it for it in up.json()["vessel"]["checklist"] if it["doc_type"] == expected_code)
+                self.assertEqual(row["match_state"], "GREEN", f"{fname} phải đạt ✓ Đạt")
+
+            # Kiểm tra mỗi trang PDF scan đều được nén thành JPEG (FF D8) với timeout 25s
+            self.assertGreaterEqual(len(seen_calls), 3)
+            for fn, mime, to_s, size_b, magic in seen_calls[:3]:
+                self.assertEqual(mime, "image/jpeg")
+                self.assertEqual(to_s, 25)
+                self.assertEqual(magic, b"\xff\xd8")
+                self.assertLess(size_b, 500_000)
+
+            # Kiểm tra PDF 3 trang chỉ gửi tối đa 2 trang sang OCR_EXTRACT
+            seen_calls.clear()
+            admin_client.post(
+                f"/api/vessels/{v_sh['id']}/upload",
+                files={"files": ("sh3.pdf", scan_pdf_3p, "application/pdf")},
+            )
+            self.assertEqual(len(seen_calls), 2, "PDF scan 3 trang chỉ được phép gửi tối đa 2 trang đầu sang OCR")
+
+            # Kiểm tra Fail-Closed giữ nguyên cho MV SPRING HONOR (sh3.pdf & sh10.pdf không có tên tàu)
+            up_sh10 = admin_client.post(
+                f"/api/vessels/{v_sh['id']}/upload",
+                files={"files": ("sh10.pdf", scan_pdf_1p, "application/pdf")},
+            )
+            self.assertEqual(up_sh10.status_code, 200)
+            v_sh_now = up_sh10.json()["vessel"]
+            for code in ("SI", "STOWAGE_PLAN"):
+                r_sh = next(it for it in v_sh_now["checklist"] if it["doc_type"] == code)
+                self.assertEqual(r_sh["match_state"], "ORANGE", f"MV SPRING HONOR {code} thiếu tên tàu phải báo vàng — Chờ xác nhận")
+
+            # 5) Kiểm tra lỗi cầu nối OCR hiển thị thông báo cụ thể (không im lặng nuốt lỗi) trên Upload & Parser Test
+            pt = admin_client.post(
+                "/api/admin/parser-test",
+                files={"file": ("broken_scan.pdf", scan_pdf_1p, "application/pdf")},
+                data={"vessel_name": "MV AN TRUNG 168"},
+            )
+            self.assertEqual(pt.status_code, 200)
+            pt_data = pt.json()
+            self.assertTrue(pt_data["ocr_failed"])
+            self.assertIn("OCR_EXTRACT", pt_data["ocr_error"])
+            self.assertIn("Lỗi OCR:", pt_data["error_message"])
+
+            up_err = admin_client.post(
+                f"/api/vessels/{v_at168['id']}/upload",
+                files={"files": ("broken_upload.pdf", scan_pdf_1p, "application/pdf")},
+            )
+            self.assertEqual(up_err.status_code, 200)
+            pf_err = up_err.json()["processed_files"][0]
+            self.assertEqual(pf_err["error_code"], "OCR_ERROR")
+            self.assertIn("Lỗi OCR:", pf_err["error_message"])
+        finally:
+            gdrive_bridge_client.is_bridge_enabled = orig_en
+            gdrive_bridge_client.ocr_extract_via_gdrive = orig_ocr
+
+    # -------------------- TEST MỤC 16: CRUD MÃ CHUẨN CHỨNG TỪ ĐỘNG (CẢNG XẾP / CẢNG DỠ) --------------------
+    def test_16_dynamic_document_types_crud_rbac_and_reports(self) -> None:
+        admin_client = TestClient(main.app)
+        self._login(admin_client, "admin", "Admin@123")
+        sgcl_client = TestClient(main.app)
+        self._login(sgcl_client, "sgcl_member", "Sgcl@123")
+
+        # 1) Cả ADMIN và SGCL đều đọc được GET /api/doc-types (đủ 21 mã hệ thống mặc định)
+        r_admin = admin_client.get("/api/doc-types")
+        r_sgcl = sgcl_client.get("/api/doc-types")
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertEqual(r_sgcl.status_code, 200)
+        self.assertEqual(len(r_admin.json()["doc_types"]), 21)
+        self.assertTrue(all(d["is_system"] for d in r_admin.json()["doc_types"]))
+
+        # 2) Chặn role SGCL không được tạo/sửa/xóa mã chuẩn (HTTP 403)
+        forbad_create = sgcl_client.post(
+            "/api/doc-types",
+            json={
+                "code": "FUMIGATION_CERT",
+                "name": "Fumigation Certificate",
+                "apply_loading": True,
+                "apply_discharging": False,
+            },
+        )
+        self.assertEqual(forbad_create.status_code, 403)
+        self.assertEqual(sgcl_client.delete("/api/doc-types/LOA").status_code, 403)
+
+        # 3) Tạo 1 tàu Cảng xếp (15 mục) và 1 tàu Cảng dỡ (19 mục)
+        cv = admin_client.post(
+            "/api/vessels/batch",
+            json={
+                "vessels": [
+                    {
+                        "vessel_name": "MV LOADING DYN",
+                        "eta": "2026-12-22T09:00:00Z",
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "LOADING_PORT",
+                        "port_name": "Cảng Phú Mỹ",
+                    },
+                    {
+                        "vessel_name": "MV DISCH DYN",
+                        "eta": "2026-12-23T09:00:00Z",
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "DISCHARGING_PORT",
+                        "port_name": "Cảng Cát Lái",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(cv.status_code, 200)
+        v_load = next(v for v in cv.json()["created_vessels"] if v["vessel_name"] == "MV LOADING DYN")
+        v_disch = next(v for v in cv.json()["created_vessels"] if v["vessel_name"] == "MV DISCH DYN")
+        self.assertEqual(v_load["total_checklist_count"], 15)
+        self.assertEqual(v_disch["total_checklist_count"], 19)
+
+        # 4) Validate chặn mã đặc biệt, chặn thiếu cả 2 phạm vi Xếp/Dỡ
+        self.assertEqual(
+            admin_client.post(
+                "/api/doc-types",
+                json={"code": "ADDITIONAL_DOC", "name": "Bad", "apply_loading": True, "apply_discharging": False},
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            admin_client.post(
+                "/api/doc-types",
+                json={"code": "EMPTY_SCOPE", "name": "Bad", "apply_loading": False, "apply_discharging": False},
+            ).status_code,
+            400,
+        )
+
+        # 5) Admin tạo mã chuẩn mới FUMIGATION_CERT (chỉ Cảng xếp, tự bổ sung vào tàu hiện có)
+        c_res = admin_client.post(
+            "/api/doc-types",
+            json={
+                "code": "fumigation cert",
+                "name": "Fumigation Certificate – Chứng thư hun trùng",
+                "description": "Chứng nhận khử trùng hầm hàng xuất khẩu",
+                "apply_loading": True,
+                "apply_discharging": False,
+                "condition_type": "NONE",
+                "primary_keywords": ["FUMIGATION CERTIFICATE", "CHỨNG THƯ HUN TRÙNG"],
+                "secondary_keywords": ["PHOSPHINE", "METHYL BROMIDE"],
+                "exclude_keywords": [],
+                "apply_to_existing_vessels": True,
+            },
+        )
+        self.assertEqual(c_res.status_code, 201)
+        c_data = c_res.json()
+        self.assertEqual(c_data["doc_type"]["code"], "FUMIGATION_CERT")
+        self.assertFalse(c_data["doc_type"]["is_system"])
+        self.assertGreaterEqual(c_data["affected_vessels_count"], 1)
+
+        # Kiểm tra trùng mã bị chặn HTTP 400
+        dup_res = admin_client.post(
+            "/api/doc-types",
+            json={"code": "FUMIGATION_CERT", "name": "Duplicate", "apply_loading": True, "apply_discharging": False},
+        )
+        self.assertEqual(dup_res.status_code, 400)
+
+        # Tàu Cảng xếp tự tăng 15 -> 16 mục; tàu Cảng dỡ vẫn giữ nguyên 19 mục
+        v_load_after = admin_client.get(f"/api/vessels/{v_load['id']}").json()
+        v_disch_after = admin_client.get(f"/api/vessels/{v_disch['id']}").json()
+        self.assertEqual(v_load_after["total_checklist_count"], 16)
+        self.assertIn("FUMIGATION_CERT", [c["doc_type"] for c in v_load_after["checklist"]])
+        self.assertEqual(v_disch_after["total_checklist_count"], 19)
+        self.assertNotIn("FUMIGATION_CERT", [c["doc_type"] for c in v_disch_after["checklist"]])
+
+        # 6) Upload file chứa từ khóa FUMIGATION CERTIFICATE lên tàu Cảng xếp -> Parser nhận diện ngay lập tức không cần restart!
+        import generate_samples
+
+        fumi_pdf_path = os.path.join(self.tmp_root, "fumi_test.pdf")
+        generate_samples.create_pdf_file(
+            fumi_pdf_path,
+            "FUMIGATION CERTIFICATE",
+            "PLANT QUARANTINE & FUMIGATION SERVICE",
+            [
+                "Vessel Name: MV LOADING DYN",
+                "Commodity: Bulk Rice 10,000 MT",
+                "Fumigant: Phosphine (2g/m3)",
+            ],
+        )
+        with open(fumi_pdf_path, "rb") as fh:
+            up_fumi = admin_client.post(
+                f"/api/vessels/{v_load['id']}/upload",
+                files={"files": ("fumi_test.pdf", fh.read(), "application/pdf")},
+            )
+        self.assertEqual(up_fumi.status_code, 200)
+        pf_fumi = up_fumi.json()["processed_files"][0]
+        self.assertEqual(pf_fumi["doc_type"], "FUMIGATION_CERT")
+        self.assertEqual(pf_fumi["is_wrong_vessel"], 0)
+        fumi_row = next(it for it in up_fumi.json()["vessel"]["checklist"] if it["doc_type"] == "FUMIGATION_CERT")
+        self.assertEqual(fumi_row["match_state"], "GREEN")
+
+        # Xuất PDF / DOCX / XLSX chứa mã chuẩn mới FUMIGATION_CERT
+        for fmt in ("pdf", "docx", "xlsx"):
+            ex = admin_client.get(f"/api/vessels/{v_load['id']}/export/{fmt}")
+            self.assertEqual(ex.status_code, 200)
+            self.assertGreater(len(ex.content), 1000)
+
+        # 7) Chặn xóa 21 mã hệ thống (HTTP 400) & chặn xóa mã tự tạo đang có file gắn vào (HTTP 400 báo số file)
+        del_sys = admin_client.delete("/api/doc-types/LOA")
+        self.assertEqual(del_sys.status_code, 400)
+        del_in_use = admin_client.delete("/api/doc-types/FUMIGATION_CERT")
+        self.assertEqual(del_in_use.status_code, 400)
+        self.assertIn("1", del_in_use.json()["detail"])
+
+        # 8) Sửa phạm vi FUMIGATION_CERT: bỏ Cảng xếp, bật Cảng dỡ -> Tàu dỡ được thêm (19 -> 20), Tàu xếp ĐÃ CÓ FILE vẫn giữ nguyên (16)
+        upd_res = admin_client.put(
+            "/api/doc-types/FUMIGATION_CERT",
+            json={
+                "name": "Fumigation Certificate (Updated)",
+                "description": "Áp dụng cho cảng dỡ",
+                "apply_loading": False,
+                "apply_discharging": True,
+                "condition_type": "NONE",
+                "apply_to_existing_vessels": True,
+            },
+        )
+        self.assertEqual(upd_res.status_code, 200)
+        self.assertEqual(upd_res.json()["preserved_with_files_count"], 1)
+        self.assertEqual(admin_client.get(f"/api/vessels/{v_disch['id']}").json()["total_checklist_count"], 20)
+        self.assertEqual(admin_client.get(f"/api/vessels/{v_load['id']}").json()["total_checklist_count"], 16)
+
+        # 9) Gỡ file FUMIGATION_CERT rồi xóa sạch mã tự tạo FUMIGATION_CERT -> quay về 21 mã, dọn dòng checklist rỗng ở cả 2 tàu
+        admin_client.delete(f"/api/files/{pf_fumi['id']}")
+        del_ok = admin_client.delete("/api/doc-types/FUMIGATION_CERT")
+        self.assertEqual(del_ok.status_code, 200)
+        self.assertEqual(len(admin_client.get("/api/doc-types").json()["doc_types"]), 21)
+        self.assertEqual(admin_client.get(f"/api/vessels/{v_load['id']}").json()["total_checklist_count"], 15)
+        self.assertEqual(admin_client.get(f"/api/vessels/{v_disch['id']}").json()["total_checklist_count"], 19)
+
+        # 10) Kiểm tra Audit Logs ghi đầy đủ CREATE_DOC_TYPE, UPDATE_DOC_TYPE, DELETE_DOC_TYPE
+        logs = admin_client.get("/api/audit-logs").json()["logs"]
+        actions = {lg["action"] for lg in logs}
+        for act in ("CREATE_DOC_TYPE", "UPDATE_DOC_TYPE", "DELETE_DOC_TYPE"):
+            self.assertIn(act, actions)
 
 
 if __name__ == "__main__":

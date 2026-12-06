@@ -1720,7 +1720,8 @@
                                   x-text="pf.original_filename"
                                 ></a>
                                 <span
-                                  class="text-[10px] text-amber-800 wrap-anywhere block mt-0.5"
+                                  class="text-[10px] wrap-anywhere block mt-0.5"
+                                  :class="(pf.error_code === 'OCR_ERROR' || (pf.error_message || '').startsWith('Lỗi OCR:')) ? 'text-red-700 font-semibold' : 'text-amber-800'"
                                   :title="pf.error_message"
                                   x-text="pendingFileTag(pf)"
                                 ></span>
@@ -1815,6 +1816,16 @@
                                   :title="formatUnclassifiedWarning(uFile)"
                                   x-text="uFile.original_filename"
                                 ></a>
+                                <span
+                                  x-show="uFile.error_code === 'OCR_ERROR' || (uFile.error_message && uFile.error_message.startsWith('Lỗi OCR:'))"
+                                  class="text-[10px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5 block mt-1 break-words"
+                                  x-text="uFile.error_message"
+                                ></span>
+                                <span
+                                  x-show="!(uFile.error_code === 'OCR_ERROR' || (uFile.error_message && uFile.error_message.startsWith('Lỗi OCR:'))) && uFile.error_message"
+                                  class="text-[10px] text-amber-800 block mt-0.5 break-words"
+                                  x-text="uFile.error_message"
+                                ></span>
                                 <span
                                   class="text-[10px] text-amber-800 font-mono-code block mt-0.5"
                                   x-text="formatTimeOnly(uFile.uploaded_at)"
@@ -2136,7 +2147,8 @@
                             x-text="'⚠ ' + pf.original_filename"
                           ></a>
                           <div
-                            class="text-[10px] text-amber-800 wrap-anywhere mt-0.5"
+                            class="text-[10px] wrap-anywhere mt-0.5"
+                            :class="(pf.error_code === 'OCR_ERROR' || (pf.error_message || '').startsWith('Lỗi OCR:')) ? 'text-red-700 font-semibold' : 'text-amber-800'"
                             x-text="pendingFileTag(pf)"
                           ></div>
                         </div>
@@ -2203,6 +2215,16 @@
                             :title="formatUnclassifiedWarning(uFile)"
                             x-text="'⚠ ' + uFile.original_filename"
                           ></a>
+                          <div
+                            x-show="uFile.error_code === 'OCR_ERROR' || (uFile.error_message && uFile.error_message.startsWith('Lỗi OCR:'))"
+                            class="text-[10px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded px-1.5 py-0.5 mt-1 break-words"
+                            x-text="uFile.error_message"
+                          ></div>
+                          <div
+                            x-show="!(uFile.error_code === 'OCR_ERROR' || (uFile.error_message && uFile.error_message.startsWith('Lỗi OCR:'))) && uFile.error_message"
+                            class="text-[10px] text-amber-800 mt-0.5 break-words"
+                            x-text="uFile.error_message"
+                          ></div>
                           <div class="text-[10px] text-amber-800 font-mono-code mt-0.5" x-text="formatTimeOnly(uFile.uploaded_at)"></div>
                         </div>
                       </div>
@@ -2340,7 +2362,7 @@
               @click="switchAdminSubTab('keywords')"
               class="h-8 px-3 rounded-lg text-xs font-semibold transition"
               :class="adminSubTab === 'keywords' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
-              x-text="t('adminSubKeywords')"
+              x-text="'🔑 Mã chuẩn & Từ khóa (' + (keywordRules.length || standardDocCodes.length) + ' loại)'"
             ></button>
             <button
               type="button"
@@ -2431,13 +2453,21 @@
         <div class="bg-white rounded-xl enterprise-border p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <h3 class="text-sm font-bold text-slate-900">Google Drive 2-Way Cloud Sync</h3>
                 <span
                   class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold border"
                   :class="gdriveStatus.enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-600 border-slate-200'"
                   x-text="gdriveStatus.enabled ? 'GOOGLE_DRIVE_CLOUD' : 'LOCAL_HYBRID'"
                 ></span>
+                <span
+                  x-show="gdriveStatus.enabled && gdriveStatus.ocr_capability_ready === true"
+                  class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-sky-50 text-sky-700 border border-sky-200"
+                >✓ Cloud OCR Ready</span>
+                <span
+                  x-show="gdriveStatus.enabled && gdriveStatus.ocr_capability_ready === false"
+                  class="px-2 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-amber-50 text-amber-800 border border-amber-300"
+                >⚠ Chưa bật OCR_EXTRACT / Drive API</span>
               </div>
               <p class="text-xs text-slate-500 mt-0.5">
                 Folder: <span class="font-mono-code">PortCall_Checklist_Storage</span> ·
@@ -2485,6 +2515,15 @@
             </div>
           </div>
 
+          <div
+            x-cloak
+            x-show="gdriveStatus.enabled && gdriveStatus.ocr_capability_ready === false"
+            class="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 leading-relaxed"
+          >
+            <strong>⚠ Cảnh báo Cloud OCR:</strong> Cầu nối Google Apps Script đang chạy bản cũ (chưa có <span class="font-mono-code font-semibold">OCR_EXTRACT</span> hoặc chưa bật <span class="font-mono-code font-semibold">Drive API</span>).
+            Vui lòng dán mã mới nhất từ <span class="font-mono-code">google_drive_bridge.gs</span>, bật <strong>Services (+) → Drive API</strong> rồi chọn <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong>.
+          </div>
+
           <form @submit.prevent="saveGdriveConfig()" class="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-[#E2E8F0] text-xs">
             <div class="md:col-span-10">
               <label class="block font-medium text-slate-700 mb-1">Google Apps Script Web App URL (<span class="font-mono-code">GDRIVE_BRIDGE_URL</span>)</label>
@@ -2515,14 +2554,20 @@
         </div>
         </div>
 
-        <!-- SUB-TAB 2: QUẢN LÝ TỪ KHÓA NHẬN DIỆN ĐỘNG (21 LOẠI CHỨNG TỪ) -->
+        <!-- SUB-TAB 2: QUẢN LÝ MÃ CHUẨN & BỘ TỪ KHÓA NHẬN DIỆN ĐỘNG -->
         <div x-cloak x-show="adminSubTab === 'keywords'" class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 class="text-sm font-bold text-slate-900" x-text="t('kwTitle')"></h2>
-              <p class="text-xs text-slate-500" x-text="t('kwSubtitle')"></p>
+              <h2 class="text-sm font-bold text-slate-900" x-text="'Quản lý Mã chuẩn & Bộ Từ khóa Nhận diện (' + keywordRules.length + ' loại)'"></h2>
+              <p class="text-xs text-slate-500">Tạo mới / chỉnh sửa mã chứng từ theo Cảng xếp & Cảng dỡ và cập nhật bộ từ khóa nhận diện — áp dụng ngay không cần khởi động lại Server</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                @click="openCreateDocTypeModal()"
+                :disabled="isLoading"
+                class="h-8 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition shadow-sm"
+              >+ Thêm mã chuẩn mới</button>
               <button
                 type="button"
                 @click="loadKeywordRules()"
@@ -2541,13 +2586,13 @@
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <!-- Left: 21 Doc Types List -->
-            <div class="lg:col-span-4 bg-white rounded-xl enterprise-border overflow-hidden flex flex-col max-h-[640px]">
+            <!-- Left: Dynamic Doc Types List -->
+            <div class="lg:col-span-4 bg-white rounded-xl enterprise-border overflow-hidden flex flex-col max-h-[680px]">
               <div class="p-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC]">
                 <input
                   type="text"
                   x-model="kwSearchQuery"
-                  :placeholder="t('kwSearchPlaceholder')"
+                  placeholder="Tìm mã, tên chứng từ hoặc từ khóa (VD: CARGO PLAN, FUMIGATION)..."
                   class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
                 />
               </div>
@@ -2559,12 +2604,17 @@
                     class="w-full text-left px-3 py-2.5 transition flex items-start justify-between gap-2"
                     :class="selectedKwDocType === rule.doc_type ? 'bg-slate-900 text-white' : 'hover:bg-slate-50 text-slate-800'"
                   >
-                    <div class="min-w-0">
-                      <div class="font-mono-code text-[11px] font-bold flex items-center gap-1.5">
+                    <div class="min-w-0 flex-1">
+                      <div class="font-mono-code text-[11px] font-bold flex flex-wrap items-center gap-1">
                         <span x-text="rule.doc_type"></span>
                         <span
-                          x-show="rule.is_customized"
-                          class="px-1 py-0.2 rounded text-[9px] font-semibold"
+                          x-show="!rule.is_system"
+                          class="px-1.5 py-0.2 rounded text-[9px] font-sans font-semibold"
+                          :class="selectedKwDocType === rule.doc_type ? 'bg-sky-400 text-slate-950' : 'bg-sky-100 text-sky-800'"
+                        >Tự tạo</span>
+                        <span
+                          x-show="rule.is_system && rule.is_customized"
+                          class="px-1 py-0.2 rounded text-[9px] font-sans font-semibold"
                           :class="selectedKwDocType === rule.doc_type ? 'bg-amber-400 text-slate-950' : 'bg-amber-100 text-amber-800'"
                           x-text="t('kwCustomBadge')"
                         ></span>
@@ -2572,8 +2622,30 @@
                       <div
                         class="text-[11px] truncate mt-0.5"
                         :class="selectedKwDocType === rule.doc_type ? 'text-slate-300' : 'text-slate-500'"
-                        x-text="lang === 'en' ? rule.doc_name_en : rule.doc_name"
+                        x-text="rule.doc_name"
                       ></div>
+                      <div class="flex flex-wrap items-center gap-1 mt-1">
+                        <span
+                          x-show="rule.apply_loading"
+                          class="px-1.5 py-0.2 rounded text-[9px] font-semibold"
+                          :class="selectedKwDocType === rule.doc_type ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'"
+                        >Cảng xếp</span>
+                        <span
+                          x-show="rule.apply_discharging"
+                          class="px-1.5 py-0.2 rounded text-[9px] font-semibold"
+                          :class="selectedKwDocType === rule.doc_type ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/40' : 'bg-indigo-50 text-indigo-700 border border-indigo-200'"
+                        >Cảng dỡ</span>
+                        <span
+                          x-show="rule.condition_type === 'AGRICULTURAL'"
+                          class="px-1.5 py-0.2 rounded text-[9px] font-semibold"
+                          :class="selectedKwDocType === rule.doc_type ? 'bg-lime-500/25 text-lime-200 border border-lime-400/40' : 'bg-lime-50 text-lime-800 border border-lime-200'"
+                        >Nông sản</span>
+                        <span
+                          x-show="rule.condition_type === 'ANIMAL'"
+                          class="px-1.5 py-0.2 rounded text-[9px] font-semibold"
+                          :class="selectedKwDocType === rule.doc_type ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40' : 'bg-amber-50 text-amber-800 border border-amber-200'"
+                        >Động vật</span>
+                      </div>
                     </div>
                     <span
                       class="font-mono-code text-[10px] shrink-0 mt-0.5"
@@ -2582,18 +2654,34 @@
                     ></span>
                   </button>
                 </template>
+                <div x-show="filteredKeywordRules().length === 0" class="p-6 text-center text-xs text-slate-400">
+                  Không tìm thấy mã chứng từ hay từ khóa nào phù hợp.
+                </div>
               </div>
             </div>
 
-            <!-- Right: 3-Group Keyword Editor -->
+            <!-- Right: Doc Type Metadata + 3-Group Keyword Editor -->
             <div class="lg:col-span-8 bg-white rounded-xl enterprise-border p-4 sm:p-5 space-y-4">
               <div class="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
                     <span class="font-mono-code text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white" x-text="kwEditForm.doc_type || '—'"></span>
-                    <h3 class="text-sm font-bold text-slate-900 truncate" x-text="activeKwRuleMeta() ? (lang === 'en' ? activeKwRuleMeta().doc_name_en : activeKwRuleMeta().doc_name) : ''"></h3>
+                    <h3 class="text-sm font-bold text-slate-900 break-words" x-text="activeKwRuleMeta()?.doc_name || ''"></h3>
+                    <span
+                      x-show="activeKwRuleMeta() && !activeKwRuleMeta().is_system"
+                      class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-100 text-sky-800 border border-sky-200"
+                    >Mã tự tạo</span>
                   </div>
-                  <p class="text-[11px] text-slate-500 mt-1" x-show="activeKwRuleMeta()?.updated_at">
+                  <p class="text-xs text-slate-500" x-show="activeKwRuleMeta()?.description" x-text="activeKwRuleMeta()?.description"></p>
+                  <div class="flex flex-wrap items-center gap-1.5 pt-0.5" x-show="activeKwRuleMeta()">
+                    <span x-show="activeKwRuleMeta()?.apply_loading" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ Cảng xếp hàng</span>
+                    <span x-show="activeKwRuleMeta()?.apply_discharging" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">✓ Cảng dỡ hàng</span>
+                    <span x-show="activeKwRuleMeta()?.condition_type === 'AGRICULTURAL'" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-lime-50 text-lime-800 border border-lime-200">🌾 Chỉ tàu hàng nông sản</span>
+                    <span x-show="activeKwRuleMeta()?.condition_type === 'ANIMAL'" class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">🐾 Chỉ tàu hàng động vật</span>
+                    <span x-show="activeKwRuleMeta()?.condition_type === 'NONE'" class="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200">Mặc định mọi tàu</span>
+                    <span class="text-[10px] font-mono-code text-slate-400" x-text="'Thứ tự: #' + (activeKwRuleMeta()?.sort_order ?? 100)"></span>
+                  </div>
+                  <p class="text-[11px] text-slate-500" x-show="activeKwRuleMeta()?.updated_at">
                     <span x-text="t('kwUpdatedByLabel')"></span>:
                     <strong class="font-mono-code text-slate-700" x-text="activeKwRuleMeta()?.updated_by || 'system'"></strong>
                     · <span class="font-mono-code" x-text="formatDisplayTime(activeKwRuleMeta()?.updated_at, true)"></span>
@@ -2602,6 +2690,20 @@
                 <div class="flex flex-wrap items-center gap-1.5 shrink-0">
                   <button
                     type="button"
+                    @click="openEditDocTypeModal(activeKwRuleMeta())"
+                    :disabled="isLoading || !activeKwRuleMeta()"
+                    class="h-8 px-2.5 rounded-lg enterprise-border bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 transition"
+                  >✎ Sửa mã chuẩn</button>
+                  <button
+                    type="button"
+                    x-show="activeKwRuleMeta() && !activeKwRuleMeta().is_system"
+                    @click="openDeleteDocTypeModal(activeKwRuleMeta())"
+                    :disabled="isLoading"
+                    class="h-8 px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-semibold text-red-700 transition"
+                  >✕ Xóa mã</button>
+                  <button
+                    type="button"
+                    x-show="!activeKwRuleMeta() || activeKwRuleMeta().is_system"
                     @click="resetSelectedKeywordRule()"
                     :disabled="isLoading || !kwEditForm.doc_type"
                     class="h-8 px-2.5 rounded-lg enterprise-border bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
@@ -2768,6 +2870,17 @@
 
             <!-- Parser Test Result Display -->
             <div x-show="parserTestResult" class="space-y-4 pt-3 border-t border-[#E2E8F0] text-xs">
+              <!-- Explicit OCR Error Banner (if Drive OCR failed) -->
+              <div
+                x-show="parserTestResult?.ocr_failed || parserTestResult?.ocr_error"
+                class="p-3 rounded-lg bg-red-50 border border-red-300 text-xs text-red-800 flex items-start gap-2"
+              >
+                <span class="shrink-0 font-bold">⚠</span>
+                <div class="min-w-0 flex-1 break-words">
+                  <strong class="block">Không thể đọc chữ OCR từ bản scan:</strong>
+                  <span x-text="parserTestResult?.ocr_error || parserTestResult?.ocr_note || parserTestResult?.error_message"></span>
+                </div>
+              </div>
               <!-- Summary Cards -->
               <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div class="p-3 rounded-lg bg-[#F8FAFC] enterprise-border space-y-1">
@@ -3057,10 +3170,10 @@
                       class="font-mono-code text-[11px] px-1.5 py-0.5 rounded border font-medium"
                       :class="{
                         'bg-slate-100 text-slate-700 border-slate-200': log.action === 'LOGIN',
-                        'bg-blue-50 text-blue-700 border-blue-200': log.action === 'CREATE_VESSEL',
+                        'bg-blue-50 text-blue-700 border-blue-200': log.action === 'CREATE_VESSEL' || log.action === 'CREATE_DOC_TYPE',
                         'bg-emerald-50 text-emerald-700 border-emerald-200': log.action === 'UPLOAD_FILE' || log.action === 'RESTORE_TRASH',
-                        'bg-red-50 text-red-700 border-red-200': log.action === 'DELETE_FILE' || log.action === 'DELETE_USER' || log.action === 'PERMANENT_DELETE',
-                        'bg-amber-50 text-amber-800 border-amber-200': log.action === 'USER_MGMT' || log.action === 'SOFT_DELETE'
+                        'bg-red-50 text-red-700 border-red-200': log.action === 'DELETE_FILE' || log.action === 'DELETE_USER' || log.action === 'PERMANENT_DELETE' || log.action === 'DELETE_DOC_TYPE',
+                        'bg-amber-50 text-amber-800 border-amber-200': log.action === 'USER_MGMT' || log.action === 'SOFT_DELETE' || log.action === 'UPDATE_DOC_TYPE'
                       }"
                       x-text="log.action"
                     ></span>
@@ -3077,6 +3190,214 @@
       </div>
     </div>
 
+  </div>
+
+  <!-- ========================================================================= -->
+  <!-- MODAL: THÊM MỚI / CHỈNH SỬA MÃ CHUẨN CHỨNG TỪ ĐỘNG (ADMIN ONLY)          -->
+  <!-- ========================================================================= -->
+  <div
+    x-cloak
+    x-show="showDocTypeModal"
+    class="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-3 sm:p-4"
+    @keydown.escape.window="showDocTypeModal = false"
+  >
+    <div @click.away="showDocTypeModal = false" class="bg-white rounded-xl enterprise-border shadow-2xl w-full max-w-xl max-h-[92vh] overflow-y-auto">
+      <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between gap-2 sticky top-0 bg-white z-10">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900" x-text="docTypeModalMode === 'edit' ? ('Chỉnh sửa mã chuẩn: ' + docTypeForm.code) : 'Thêm mã chuẩn chứng từ mới'"></h3>
+          <p class="text-[11px] text-slate-500">Cấu hình phạm vi Cảng xếp / Cảng dỡ, điều kiện kiểm dịch và từ khóa nhận diện tự động</p>
+        </div>
+        <button type="button" @click="showDocTypeModal = false" class="text-slate-400 hover:text-slate-700 text-xs w-7 h-7 flex items-center justify-center rounded-md hover:bg-slate-100">✕</button>
+      </div>
+
+      <form @submit.prevent="submitDocTypeModal()" class="p-5 space-y-3.5 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-5">
+            <label class="block font-semibold text-slate-700 mb-1">Mã chuẩn <span class="text-red-500">*</span></label>
+            <input
+              type="text"
+              x-model="docTypeForm.code"
+              @input="if (docTypeModalMode === 'create') docTypeForm.code = sanitizeDocCodeInput($event.target.value)"
+              :disabled="docTypeModalMode === 'edit'"
+              required
+              placeholder="VD: FUMIGATION_CERT"
+              class="w-full h-9 px-2.5 rounded-md enterprise-border font-mono-code font-bold text-xs uppercase disabled:bg-slate-100 disabled:text-slate-500 focus:outline-none focus:border-slate-900"
+            />
+            <div class="text-[10px] text-slate-400 mt-0.5">Chỉ gồm A-Z, 0-9, gạch dưới (_)</div>
+          </div>
+          <div class="sm:col-span-7">
+            <label class="block font-semibold text-slate-700 mb-1">Tên chứng từ <span class="text-red-500">*</span></label>
+            <input
+              type="text"
+              x-model="docTypeForm.name"
+              required
+              placeholder="VD: Fumigation Certificate – Chứng thư hun trùng"
+              class="w-full h-9 px-2.5 rounded-md enterprise-border text-xs focus:outline-none focus:border-slate-900"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Mô tả / Mục đích ngắn</label>
+          <input
+            type="text"
+            x-model="docTypeForm.description"
+            placeholder="VD: Chứng nhận đã khử trùng hầm hàng / lô hàng trước khi xuất bến"
+            class="w-full h-9 px-2.5 rounded-md enterprise-border text-xs focus:outline-none focus:border-slate-900"
+          />
+        </div>
+
+        <!-- Phạm vi Cảng xếp / Cảng dỡ -->
+        <div class="p-3 rounded-lg bg-[#F8FAFC] enterprise-border space-y-2">
+          <div class="font-semibold text-slate-800">Áp dụng cho loại cảng <span class="text-red-500">*</span></div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label class="flex items-center gap-2 p-2 rounded-md bg-white border cursor-pointer transition" :class="docTypeForm.apply_loading ? 'border-emerald-400 bg-emerald-50/40' : 'border-[#E2E8F0]'">
+              <input type="checkbox" x-model="docTypeForm.apply_loading" class="w-4 h-4 rounded accent-emerald-600" />
+              <span class="font-medium text-slate-800">Cảng xếp hàng (Loading)</span>
+            </label>
+            <label class="flex items-center gap-2 p-2 rounded-md bg-white border cursor-pointer transition" :class="docTypeForm.apply_discharging ? 'border-indigo-400 bg-indigo-50/40' : 'border-[#E2E8F0]'">
+              <input type="checkbox" x-model="docTypeForm.apply_discharging" class="w-4 h-4 rounded accent-indigo-600" />
+              <span class="font-medium text-slate-800">Cảng dỡ hàng (Discharging)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-8">
+            <label class="block font-semibold text-slate-700 mb-1">Điều kiện áp dụng</label>
+            <select
+              x-model="docTypeForm.condition_type"
+              class="w-full h-9 px-2.5 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+            >
+              <option value="NONE">Mặc định cho mọi tàu</option>
+              <option value="AGRICULTURAL">Chỉ tàu hàng nông sản</option>
+              <option value="ANIMAL">Chỉ tàu hàng động vật</option>
+            </select>
+          </div>
+          <div class="sm:col-span-4">
+            <label class="block font-semibold text-slate-700 mb-1">Thứ tự hiển thị</label>
+            <input
+              type="number"
+              x-model.number="docTypeForm.sort_order"
+              min="1"
+              max="9999"
+              placeholder="Tự động"
+              class="w-full h-9 px-2.5 rounded-md enterprise-border font-mono-code text-xs focus:outline-none focus:border-slate-900"
+            />
+          </div>
+        </div>
+
+        <!-- Nhập nhanh 3 nhóm từ khóa ngay lúc tạo mới -->
+        <div x-show="docTypeModalMode === 'create'" class="space-y-2.5 pt-2 border-t border-[#E2E8F0]">
+          <div class="text-[11px] font-bold text-slate-700 uppercase tracking-wider">Từ khóa nhận diện tự động (nhập dấu phẩy hoặc bấm Enter để thêm)</div>
+          <div class="space-y-1">
+            <label class="block font-medium text-slate-700">Từ khóa Chính — Tiêu đề Trang 1 (+100 điểm)</label>
+            <div x-show="(docTypeForm.primary_keywords || []).length > 0" class="flex flex-wrap gap-1">
+              <template x-for="(kw, idx) in (docTypeForm.primary_keywords || [])" :key="'mp-' + idx + '-' + kw">
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-mono-code text-[10px] text-emerald-900">
+                  <span x-text="kw"></span>
+                  <button type="button" @click="removeDocTypeModalKw('primary_keywords', idx)" class="text-emerald-500 hover:text-red-600 font-bold">×</button>
+                </span>
+              </template>
+            </div>
+            <input
+              type="text"
+              x-model="docTypeForm.primary_text"
+              @keydown.enter.prevent="addDocTypeModalKw('primary_keywords', 'primary_text')"
+              placeholder="VD: FUMIGATION CERTIFICATE, CHỨNG THƯ HUN TRÙNG (Enter hoặc dấu phẩy)"
+              class="w-full h-8 px-2.5 rounded-md enterprise-border font-mono-code text-xs focus:outline-none focus:border-slate-900"
+            />
+          </div>
+          <div class="space-y-1">
+            <label class="block font-medium text-slate-700">Từ khóa Phụ — Nội dung / Tên file (+55 / +35 / +20 điểm)</label>
+            <div x-show="(docTypeForm.secondary_keywords || []).length > 0" class="flex flex-wrap gap-1">
+              <template x-for="(kw, idx) in (docTypeForm.secondary_keywords || [])" :key="'ms-' + idx + '-' + kw">
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 font-mono-code text-[10px] text-blue-900">
+                  <span x-text="kw"></span>
+                  <button type="button" @click="removeDocTypeModalKw('secondary_keywords', idx)" class="text-blue-500 hover:text-red-600 font-bold">×</button>
+                </span>
+              </template>
+            </div>
+            <input
+              type="text"
+              x-model="docTypeForm.secondary_text"
+              @keydown.enter.prevent="addDocTypeModalKw('secondary_keywords', 'secondary_text')"
+              placeholder="VD: PHOSPHINE, METHYL BROMIDE, FUMIGATED (Enter hoặc dấu phẩy)"
+              class="w-full h-8 px-2.5 rounded-md enterprise-border font-mono-code text-xs focus:outline-none focus:border-slate-900"
+            />
+          </div>
+          <div class="space-y-1">
+            <label class="block font-medium text-slate-700">Từ khóa Loại trừ — Chặn nhận diện nhầm (tùy chọn)</label>
+            <div x-show="(docTypeForm.exclude_keywords || []).length > 0" class="flex flex-wrap gap-1">
+              <template x-for="(kw, idx) in (docTypeForm.exclude_keywords || [])" :key="'me-' + idx + '-' + kw">
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-50 border border-red-200 font-mono-code text-[10px] text-red-900">
+                  <span x-text="kw"></span>
+                  <button type="button" @click="removeDocTypeModalKw('exclude_keywords', idx)" class="text-red-500 hover:text-red-700 font-bold">×</button>
+                </span>
+              </template>
+            </div>
+            <input
+              type="text"
+              x-model="docTypeForm.exclude_text"
+              @keydown.enter.prevent="addDocTypeModalKw('exclude_keywords', 'exclude_text')"
+              placeholder="VD: NOTICE OF ARRIVAL (Enter hoặc dấu phẩy)"
+              class="w-full h-8 px-2.5 rounded-md enterprise-border font-mono-code text-xs focus:outline-none focus:border-slate-900"
+            />
+          </div>
+        </div>
+
+        <label class="flex items-start gap-2 p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-200 cursor-pointer">
+          <input type="checkbox" x-model="docTypeForm.apply_to_existing_vessels" class="w-4 h-4 mt-0.5 rounded accent-emerald-600 shrink-0" />
+          <span class="text-xs text-emerald-950 leading-snug" x-text="docTypeModalMode === 'edit' ? 'Đồng bộ thay đổi phạm vi Xếp/Dỡ vào các chuyến tàu đang mở phù hợp (giữ nguyên các dòng đã có file nộp)' : 'Áp dụng bổ sung ngay vào các chuyến tàu đang mở phù hợp'"></span>
+        </label>
+
+        <div class="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+          <button type="button" @click="showDocTypeModal = false" class="h-8 px-3 rounded-md enterprise-border bg-white hover:bg-slate-50 text-slate-700 font-medium" x-text="t('btnCancel')"></button>
+          <button
+            type="submit"
+            :disabled="isLoading"
+            class="h-8 px-4 rounded-md bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold transition"
+            x-text="docTypeModalMode === 'edit' ? 'Lưu thay đổi mã chuẩn' : 'Tạo mã chuẩn mới'"
+          ></button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================= -->
+  <!-- MODAL: XÁC NHẬN XÓA MÃ CHUẨN TỰ TẠO (ADMIN ONLY)                          -->
+  <!-- ========================================================================= -->
+  <div
+    x-cloak
+    x-show="deleteDocTypeTarget"
+    class="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
+    @keydown.escape.window="deleteDocTypeTarget = null"
+  >
+    <div @click.away="deleteDocTypeTarget = null" class="bg-white rounded-xl enterprise-border shadow-2xl w-full max-w-md overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
+        <h3 class="text-sm font-bold text-red-700">Xác nhận xóa mã chuẩn tự tạo</h3>
+        <button type="button" @click="deleteDocTypeTarget = null" class="text-slate-400 hover:text-slate-700 text-xs w-7 h-7 flex items-center justify-center rounded-md hover:bg-slate-100">✕</button>
+      </div>
+      <div class="p-5 space-y-3 text-xs text-slate-700">
+        <p class="leading-relaxed">
+          Bạn có chắc muốn xóa mã chuẩn
+          <strong class="font-mono-code text-slate-900" x-text="deleteDocTypeTarget?.code"></strong>
+          (<span x-text="deleteDocTypeTarget?.name"></span>)?
+        </p>
+        <p class="text-[11px] text-slate-500 leading-relaxed">
+          Hệ thống sẽ xóa bộ từ khóa nhận diện và dọn các dòng checklist trống tương ứng trên các tàu. Nếu có chứng từ đang gắn với mã này, hệ thống sẽ tự động chặn xóa để bảo vệ dữ liệu.
+        </p>
+        <div class="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+          <button type="button" @click="deleteDocTypeTarget = null" class="h-8 px-3 rounded-md enterprise-border bg-white hover:bg-slate-50 text-slate-700 font-medium" x-text="t('btnCancel')"></button>
+          <button
+            type="button"
+            @click="executeDeleteDocType()"
+            :disabled="isLoading"
+            class="h-8 px-4 rounded-md bg-[#EF4444] hover:bg-red-600 disabled:opacity-50 text-white font-semibold transition"
+          >Xóa mã chuẩn</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ========================================================================= -->
@@ -4092,10 +4413,30 @@
         trashConfirmTarget: null,
         imagePreviewFile: null,
         keywordRules: [],
+        docTypesMap: {},
         kwSearchQuery: '',
         selectedKwDocType: 'LOA',
         kwEditForm: { doc_type: '', primary_keywords: [], secondary_keywords: [], exclude_keywords: [] },
         kwNewInputs: { primary: '', secondary: '', exclude: '' },
+        showDocTypeModal: false,
+        docTypeModalMode: 'create',
+        docTypeForm: {
+          code: '',
+          name: '',
+          description: '',
+          apply_loading: true,
+          apply_discharging: true,
+          condition_type: 'NONE',
+          sort_order: '',
+          primary_keywords: [],
+          secondary_keywords: [],
+          exclude_keywords: [],
+          primary_text: '',
+          secondary_text: '',
+          exclude_text: '',
+          apply_to_existing_vessels: true,
+        },
+        deleteDocTypeTarget: null,
         parserTestVessel: '',
         parserTestFile: null,
         parserTestDragging: false,
@@ -4313,19 +4654,28 @@
 
         itemDocName(item) {
           if (!item) return '';
+          const dyn = this.docTypesMap?.[item.doc_type];
+          if (dyn && (dyn.vn_name || dyn.name)) return dyn.vn_name || dyn.name;
+          if (item.doc_name) return item.doc_name;
           const meta = DOC_TYPE_LABELS[item.doc_type];
-          if (meta) return this.lang === 'en' ? meta.en : meta.vi;
-          return this.lang === 'en' ? (item.doc_name_en || item.doc_name) : item.doc_name;
+          return meta ? meta.vi : item.doc_type;
         },
 
         itemDocPurpose(item) {
           if (!item) return '';
+          const dyn = this.docTypesMap?.[item.doc_type];
+          if (dyn && (dyn.purpose_vi || dyn.description)) return dyn.purpose_vi || dyn.description;
+          if (item.purpose_vi) return item.purpose_vi;
           const meta = DOC_TYPE_LABELS[item.doc_type];
-          if (meta) return this.lang === 'en' ? meta.purpose_en : meta.purpose_vi;
-          return this.lang === 'en' ? (item.purpose_en || '') : (item.purpose_vi || '');
+          return meta ? meta.purpose_vi : '';
         },
 
         docTypeShortLabel(code) {
+          const dyn = this.docTypesMap?.[code];
+          if (dyn && (dyn.vn_name || dyn.name)) {
+            const label = dyn.vn_name || dyn.name;
+            return label.length > 36 ? label.slice(0, 34) + '…' : label;
+          }
           const meta = DOC_TYPE_LABELS[code];
           return meta ? meta.short : code;
         },
@@ -4338,6 +4688,9 @@
 
         pendingFileTag(pf) {
           if (!pf) return '';
+          if (pf.error_code === 'OCR_ERROR' || (pf.error_message && pf.error_message.startsWith('Lỗi OCR:'))) {
+            return `${pf.error_message} · ${this.formatTimeOnly(pf.uploaded_at)}`;
+          }
           if (pf.error_code === 'UNVERIFIED_VESSEL') {
             return `(${this.t('unverifiedVesselShort')} · ${this.formatTimeOnly(pf.uploaded_at)})`;
           }
@@ -4803,6 +5156,9 @@
           this.trashConfirmTarget = null;
           this.imagePreviewFile = null;
           this.keywordRules = [];
+          this.docTypesMap = {};
+          this.showDocTypeModal = false;
+          this.deleteDocTypeTarget = null;
           this.parserTestResult = null;
           this.parserTestFile = null;
           this.selectedVesselId = null;
@@ -4853,6 +5209,9 @@
           if (res.ok) {
             const data = await res.json();
             this.sampleFiles = data.sample_files || [];
+            if (data.doc_types && typeof data.doc_types === 'object') {
+              this.docTypesMap = data.doc_types;
+            }
             if (data.all_standard_doc_codes || data.standard_doc_codes) {
               this.standardDocCodes = data.all_standard_doc_codes || data.standard_doc_codes;
             }
@@ -5917,14 +6276,46 @@
           }
         },
 
-        // ==================== ADMIN: DYNAMIC KEYWORD MANAGER ====================
+        // ==================== ADMIN: DYNAMIC DOC TYPES & KEYWORD MANAGER ====================
+        syncLocalDocTypesCache(rulesList) {
+          if (!Array.isArray(rulesList)) return;
+          this.keywordRules = rulesList;
+          this.standardDocCodes = rulesList.map(r => r.code || r.doc_type);
+          const nextMap = { ...(this.docTypesMap || {}) };
+          for (const r of rulesList) {
+            const c = r.code || r.doc_type;
+            nextMap[c] = {
+              code: c,
+              name: r.name || r.doc_name || c,
+              vn_name: r.name || r.doc_name || c,
+              en_name: r.doc_name_en || r.name || r.doc_name || c,
+              description: r.description || r.purpose_vi || '',
+              purpose_vi: r.description || r.purpose_vi || '',
+              apply_loading: Boolean(r.apply_loading),
+              apply_discharging: Boolean(r.apply_discharging),
+              condition_type: r.condition_type || 'NONE',
+              sort_order: r.sort_order ?? 100,
+              is_system: Boolean(r.is_system),
+            };
+          }
+          // Gỡ các mã tự tạo đã bị xóa khỏi docTypesMap (giữ SUPPLEMENTARY / UNCLASSIFIED)
+          const validSet = new Set(this.standardDocCodes);
+          for (const k of Object.keys(nextMap)) {
+            if (k !== 'SUPPLEMENTARY' && k !== 'UNCLASSIFIED' && !validSet.has(k)) {
+              delete nextMap[k];
+            }
+          }
+          this.docTypesMap = nextMap;
+        },
+
         async loadKeywordRules() {
           if (this.currentUser?.role !== 'ADMIN') return;
           try {
-            const res = await fetch('/api/admin/keywords', { credentials: 'same-origin' });
+            const res = await fetch('/api/doc-types', { credentials: 'same-origin' });
             if (res.ok) {
               const data = await res.json();
-              this.keywordRules = data.rules || [];
+              const list = data.doc_types || data.rules || [];
+              this.syncLocalDocTypesCache(list);
               if (this.keywordRules.length > 0) {
                 const exists = this.keywordRules.some(r => r.doc_type === this.selectedKwDocType);
                 this.selectKeywordRule(exists ? this.selectedKwDocType : this.keywordRules[0].doc_type);
@@ -5937,9 +6328,208 @@
           const q = this.normalizeSearchText(this.kwSearchQuery);
           if (!q) return this.keywordRules;
           return this.keywordRules.filter(r => {
-            const hay = this.normalizeSearchText(`${r.doc_type} ${r.doc_name} ${r.doc_name_en}`);
+            const kws = [
+              ...(r.primary_keywords || []),
+              ...(r.secondary_keywords || []),
+              ...(r.exclude_keywords || []),
+            ].join(' ');
+            const hay = this.normalizeSearchText(`${r.doc_type} ${r.doc_name} ${r.doc_name_en || ''} ${r.description || ''} ${kws}`);
             return hay.includes(q);
           });
+        },
+
+        sanitizeDocCodeInput(val) {
+          return this.normalizeSearchText(val || '')
+            .replace(/[\s\-]+/g, '_')
+            .replace(/[^A-Z0-9_]/g, '')
+            .replace(/_+/g, '_');
+        },
+
+        parseCommaKeywords(str) {
+          return String(str || '')
+            .split(/[\n,]+/)
+            .map(s => s.trim())
+            .filter(Boolean);
+        },
+
+        addDocTypeModalKw(listField, textField) {
+          const parsed = this.parseCommaKeywords(this.docTypeForm[textField]);
+          if (parsed.length === 0) return;
+          const list = [...(this.docTypeForm[listField] || [])];
+          for (const item of parsed) {
+            if (!list.some(x => x.toUpperCase() === item.toUpperCase())) {
+              list.push(item);
+            }
+          }
+          this.docTypeForm[listField] = list;
+          this.docTypeForm[textField] = '';
+        },
+
+        removeDocTypeModalKw(listField, idx) {
+          const list = [...(this.docTypeForm[listField] || [])];
+          list.splice(idx, 1);
+          this.docTypeForm[listField] = list;
+        },
+
+        openCreateDocTypeModal() {
+          if (this.currentUser?.role !== 'ADMIN') return;
+          this.docTypeModalMode = 'create';
+          const maxOrder = this.keywordRules.reduce((mx, r) => Math.max(mx, Number(r.sort_order || 0)), 210);
+          this.docTypeForm = {
+            code: '',
+            name: '',
+            description: '',
+            apply_loading: true,
+            apply_discharging: true,
+            condition_type: 'NONE',
+            sort_order: maxOrder + 10,
+            primary_keywords: [],
+            secondary_keywords: [],
+            exclude_keywords: [],
+            primary_text: '',
+            secondary_text: '',
+            exclude_text: '',
+            apply_to_existing_vessels: true,
+          };
+          this.showDocTypeModal = true;
+        },
+
+        openEditDocTypeModal(meta) {
+          if (this.currentUser?.role !== 'ADMIN' || !meta) return;
+          this.docTypeModalMode = 'edit';
+          this.docTypeForm = {
+            code: meta.code || meta.doc_type,
+            name: meta.name || meta.doc_name || '',
+            description: meta.description || meta.purpose_vi || '',
+            apply_loading: Boolean(meta.apply_loading),
+            apply_discharging: Boolean(meta.apply_discharging),
+            condition_type: meta.condition_type || 'NONE',
+            sort_order: meta.sort_order ?? 100,
+            primary_keywords: [],
+            secondary_keywords: [],
+            exclude_keywords: [],
+            primary_text: '',
+            secondary_text: '',
+            exclude_text: '',
+            apply_to_existing_vessels: true,
+          };
+          this.showDocTypeModal = true;
+        },
+
+        async submitDocTypeModal() {
+          if (!this.docTypeForm.apply_loading && !this.docTypeForm.apply_discharging) {
+            this.showToast('Vui lòng chọn ít nhất 1 phạm vi (Cảng xếp hàng hoặc Cảng dỡ hàng).', 'error');
+            return;
+          }
+          const cleanCode = this.sanitizeDocCodeInput(this.docTypeForm.code).replace(/^_+|_+$/g, '');
+          const cleanName = (this.docTypeForm.name || '').trim();
+          if (!cleanCode || cleanCode.length < 2) {
+            this.showToast('Mã chuẩn phải có ít nhất 2 ký tự (A-Z, 0-9, _).', 'error');
+            return;
+          }
+          if (!cleanName) {
+            this.showToast('Vui lòng nhập tên chứng từ.', 'error');
+            return;
+          }
+
+          const sortVal = (this.docTypeForm.sort_order === '' || this.docTypeForm.sort_order === null || isNaN(Number(this.docTypeForm.sort_order)))
+            ? null
+            : Number(this.docTypeForm.sort_order);
+
+          this.isLoading = true;
+          try {
+            let res;
+            if (this.docTypeModalMode === 'create') {
+              const mergeKws = (chips, txt) => {
+                const combined = [...(chips || []), ...this.parseCommaKeywords(txt)];
+                const out = [];
+                for (const k of combined) {
+                  if (!out.some(x => x.toUpperCase() === k.toUpperCase())) out.push(k);
+                }
+                return out;
+              };
+              res = await fetch('/api/doc-types', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  code: cleanCode,
+                  name: cleanName,
+                  description: (this.docTypeForm.description || '').trim(),
+                  apply_loading: Boolean(this.docTypeForm.apply_loading),
+                  apply_discharging: Boolean(this.docTypeForm.apply_discharging),
+                  condition_type: this.docTypeForm.condition_type || 'NONE',
+                  sort_order: sortVal,
+                  primary_keywords: mergeKws(this.docTypeForm.primary_keywords, this.docTypeForm.primary_text),
+                  secondary_keywords: mergeKws(this.docTypeForm.secondary_keywords, this.docTypeForm.secondary_text),
+                  exclude_keywords: mergeKws(this.docTypeForm.exclude_keywords, this.docTypeForm.exclude_text),
+                  apply_to_existing_vessels: Boolean(this.docTypeForm.apply_to_existing_vessels),
+                }),
+              });
+            } else {
+              res = await fetch(`/api/doc-types/${encodeURIComponent(cleanCode)}`, {
+                method: 'PUT',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  name: cleanName,
+                  description: (this.docTypeForm.description || '').trim(),
+                  apply_loading: Boolean(this.docTypeForm.apply_loading),
+                  apply_discharging: Boolean(this.docTypeForm.apply_discharging),
+                  condition_type: this.docTypeForm.condition_type || 'NONE',
+                  sort_order: sortVal,
+                  apply_to_existing_vessels: Boolean(this.docTypeForm.apply_to_existing_vessels),
+                }),
+              });
+            }
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Lưu mã chuẩn thất bại.');
+            const list = data.doc_types || data.rules || [];
+            if (Array.isArray(list) && list.length > 0) {
+              this.syncLocalDocTypesCache(list);
+              this.selectKeywordRule(data.doc_type?.code || cleanCode);
+            }
+            this.showDocTypeModal = false;
+            await this.fetchVessels(true);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
+            this.showToast(data.message, 'success');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        openDeleteDocTypeModal(meta) {
+          if (this.currentUser?.role !== 'ADMIN' || !meta || meta.is_system) return;
+          this.deleteDocTypeTarget = { code: meta.code || meta.doc_type, name: meta.name || meta.doc_name };
+        },
+
+        async executeDeleteDocType() {
+          if (!this.deleteDocTypeTarget || this.currentUser?.role !== 'ADMIN') return;
+          const code = this.deleteDocTypeTarget.code;
+          this.isLoading = true;
+          try {
+            const res = await fetch(`/api/doc-types/${encodeURIComponent(code)}`, {
+              method: 'DELETE',
+              credentials: 'same-origin',
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Xóa mã chuẩn thất bại.');
+            const list = data.doc_types || data.rules || [];
+            this.syncLocalDocTypesCache(list);
+            if (this.keywordRules.length > 0) {
+              this.selectKeywordRule(this.keywordRules[0].doc_type);
+            }
+            this.deleteDocTypeTarget = null;
+            await this.fetchVessels(true);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
+            this.showToast(data.message, 'info');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
         },
 
         selectKeywordRule(docType) {
@@ -5998,7 +6588,7 @@
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Save keyword rules failed');
             if (Array.isArray(data.rules)) {
-              this.keywordRules = data.rules;
+              this.syncLocalDocTypesCache(data.rules);
               this.selectKeywordRule(code);
             }
             this.showToast(data.message, 'success');
@@ -6021,7 +6611,7 @@
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Reset failed');
             if (Array.isArray(data.rules)) {
-              this.keywordRules = data.rules;
+              this.syncLocalDocTypesCache(data.rules);
               this.selectKeywordRule(code);
             }
             this.showToast(data.message, 'info');
@@ -6042,7 +6632,7 @@
             const data = await res.json();
             if (!res.ok) throw new Error(data.detail || 'Reset all failed');
             if (Array.isArray(data.rules)) {
-              this.keywordRules = data.rules;
+              this.syncLocalDocTypesCache(data.rules);
               if (this.selectedKwDocType) this.selectKeywordRule(this.selectedKwDocType);
             }
             this.showToast(data.message, 'info');

@@ -96,6 +96,13 @@ from database import (
     update_keyword_rule,
     reset_keyword_rule,
     reset_all_keyword_rules,
+    get_all_document_types,
+    get_document_type_map,
+    get_active_standard_doc_codes,
+    get_checklist_codes_for_vessel,
+    create_document_type,
+    update_document_type,
+    delete_document_type,
     STORAGE_ROOT,
     DB_PATH,
 )
@@ -259,6 +266,33 @@ class KeywordRuleUpdateRequest(BaseModel):
     primary_keywords: List[str] = []
     secondary_keywords: List[str] = []
     exclude_keywords: List[str] = []
+
+
+class DocumentTypeCreateRequest(BaseModel):
+    code: str
+    name: str
+    description: Optional[str] = ""
+    apply_loading: bool = True
+    apply_discharging: bool = True
+    condition_type: str = "NONE"
+    sort_order: Optional[int] = None
+    primary_keywords: List[str] = []
+    secondary_keywords: List[str] = []
+    exclude_keywords: List[str] = []
+    apply_to_existing_vessels: bool = True
+
+
+class DocumentTypeUpdateRequest(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    apply_loading: bool = True
+    apply_discharging: bool = True
+    condition_type: str = "NONE"
+    sort_order: Optional[int] = None
+    primary_keywords: Optional[List[str]] = None
+    secondary_keywords: Optional[List[str]] = None
+    exclude_keywords: Optional[List[str]] = None
+    apply_to_existing_vessels: bool = True
 
 
 def _mime_for_ext(ext: str) -> str:
@@ -610,7 +644,7 @@ def api_get_gdrive_status(
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     st = get_bridge_status()
-    if is_bridge_enabled() and (refresh or not st.get("drive_owner_email")):
+    if is_bridge_enabled() and (refresh or not st.get("drive_owner_email") or st.get("ocr_capability_ready") is None):
         ping_bridge()
         st = get_bridge_status()
     return st
@@ -892,7 +926,11 @@ def _process_and_store_single_file(
         "has_same_ext_conflict": has_same_ext_conflict,
         "base_standard_filename": build_standardized_filename(doc_type, vessel_name, 1, ext) if (not is_warning and doc_type != "SUPPLEMENTARY") else "",
         "replaced_gdrive_items": replaced_gdrive_items,
+        "error_code": parsed.get("error_code", ""),
         "error_message": parsed["error_message"],
+        "ocr_engine": parsed.get("ocr_engine", ""),
+        "ocr_failed": bool(parsed.get("ocr_failed")),
+        "ocr_error": parsed.get("ocr_error", ""),
         "uploaded_by": uploaded_by,
         "uploaded_at": now_str,
         "sync_status": initial_sync_status,
@@ -917,14 +955,21 @@ def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMI
                     }
                 )
 
+    dynamic_doc_types_list = get_all_document_types()
+    dynamic_doc_type_map = get_document_type_map(include_special=True)
+    dynamic_all_codes = [d["code"] for d in dynamic_doc_types_list]
+    dynamic_loading_codes = get_checklist_codes_for_vessel("LOADING_PORT")
+    dynamic_discharging_codes = get_checklist_codes_for_vessel("DISCHARGING_PORT")
+
     return {
         "vessel_types": VESSEL_TYPES,
         "port_operations": PORT_OPERATIONS,
-        "doc_types": DOC_TYPE_INFO,
-        "standard_doc_codes": ALL_STANDARD_DOC_CODES,
-        "loading_doc_codes": LOADING_PORT_CODES,
-        "discharging_doc_codes": DISCHARGING_PORT_CODES,
-        "all_standard_doc_codes": ALL_STANDARD_DOC_CODES,
+        "doc_types": dynamic_doc_type_map,
+        "document_types": dynamic_doc_types_list,
+        "standard_doc_codes": dynamic_all_codes,
+        "loading_doc_codes": dynamic_loading_codes,
+        "discharging_doc_codes": dynamic_discharging_codes,
+        "all_standard_doc_codes": dynamic_all_codes,
         "sample_files": samples,
         "gdrive": get_bridge_status(),
         "gdrive_status": get_bridge_status(),
@@ -2457,7 +2502,8 @@ def verify_checklist_item_manual(
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
     target_type = doc_type.strip().upper()
-    if target_type not in ALL_STANDARD_DOC_CODES:
+    active_std_codes = set(get_active_standard_doc_codes())
+    if target_type not in active_std_codes:
         raise HTTPException(status_code=400, detail="Mã chứng từ checklist không hợp lệ.")
 
     folder_meta = get_vessel_folder_meta_internal(vessel_id)
@@ -2770,7 +2816,9 @@ def manual_classify_and_confirm_file(
       * GIỮ NGUYÊN TÊN FILE GỐC (không đổi tên file) và đẩy lên Google Drive!
     """
     new_doc_type = payload.doc_type.strip().upper()
-    if new_doc_type not in DOC_TYPE_INFO or new_doc_type == "UNCLASSIFIED":
+    dynamic_dt_map = get_document_type_map(include_special=True)
+    active_std_codes = set(get_active_standard_doc_codes())
+    if new_doc_type not in dynamic_dt_map or new_doc_type == "UNCLASSIFIED":
         raise HTTPException(status_code=400, detail="Loại chứng từ chọn không hợp lệ.")
 
     rec = get_file_record_internal(file_id)
@@ -2928,7 +2976,7 @@ def manual_classify_and_confirm_file(
         ),
     )
 
-    if payload.mark_checklist_completed and new_doc_type in ALL_STANDARD_DOC_CODES:
+    if payload.mark_checklist_completed and new_doc_type in active_std_codes:
         cursor.execute(
             "UPDATE checklist_items SET is_manual_verified = 1 WHERE vessel_id = ? AND doc_type = ?",
             (vessel_id, new_doc_type),
@@ -3161,6 +3209,7 @@ def batch_confirm_files(
     confirmed_count = 0
     explicit_type = (payload.doc_type or "").strip().upper()
     doc_types_map = payload.doc_types_map or {}
+    active_std_codes = set(get_active_standard_doc_codes())
 
     for fid in payload.file_ids:
         rec = get_file_record_internal(fid)
@@ -3172,16 +3221,16 @@ def batch_confirm_files(
 
         if explicit_type == "SUPPLEMENTARY":
             target_doc_type = "SUPPLEMENTARY"
-        elif explicit_type in ALL_STANDARD_DOC_CODES:
+        elif explicit_type in active_std_codes:
             target_doc_type = explicit_type
         else:
             mapped_type = (doc_types_map.get(str(fid)) or doc_types_map.get(fid) or "").strip().upper()
             if old_doc_type == "UNCLASSIFIED":
-                if mapped_type in ALL_STANDARD_DOC_CODES:
+                if mapped_type in active_std_codes:
                     target_doc_type = mapped_type
                 else:
                     target_doc_type = "SUPPLEMENTARY"
-            elif old_doc_type in ALL_STANDARD_DOC_CODES:
+            elif old_doc_type in active_std_codes:
                 target_doc_type = old_doc_type
             else:
                 target_doc_type = "SUPPLEMENTARY"
@@ -3262,12 +3311,12 @@ def batch_confirm_files(
                 fid,
             ),
         )
-        if target_doc_type in ALL_STANDARD_DOC_CODES:
+        if target_doc_type in active_std_codes:
             cursor.execute(
                 "UPDATE checklist_items SET is_manual_verified = 1 WHERE vessel_id = ? AND doc_type = ?",
                 (vid, target_doc_type),
             )
-        if old_doc_type in ALL_STANDARD_DOC_CODES and old_doc_type != target_doc_type:
+        if old_doc_type in active_std_codes and old_doc_type != target_doc_type:
             cursor.execute(
                 "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL",
                 (vid, old_doc_type),
@@ -3742,6 +3791,164 @@ def api_empty_trash(
     }
 
 
+# ==================== DYNAMIC DOCUMENT TYPES CRUD API (ADMIN WRITE / ALL READ) ====================
+
+@app.get("/api/doc-types")
+def api_list_doc_types(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
+    """Trả danh sách toàn bộ Mã chuẩn chứng từ động kèm phạm vi Cảng xếp/dỡ, điều kiện & bộ từ khóa."""
+    return {"doc_types": get_all_document_types(include_inactive=False)}
+
+
+@app.post("/api/doc-types", status_code=201)
+def api_create_doc_type(
+    payload: DocumentTypeCreateRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    """Tạo mới Mã chuẩn chứng từ động (CHỈ ADMIN), tự tạo keyword_rules và bổ sung vào tàu đang mở phù hợp."""
+    try:
+        res = create_document_type(
+            code=payload.code,
+            name=payload.name,
+            description=payload.description or "",
+            apply_loading=bool(payload.apply_loading),
+            apply_discharging=bool(payload.apply_discharging),
+            condition_type=payload.condition_type or "NONE",
+            sort_order=payload.sort_order,
+            primary_keywords=payload.primary_keywords,
+            secondary_keywords=payload.secondary_keywords,
+            exclude_keywords=payload.exclude_keywords,
+            apply_to_existing_vessels=bool(payload.apply_to_existing_vessels),
+            created_by=current_user["username"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    created = res["doc_type"]
+    affected = res["affected_vessels_count"]
+    scope_parts = []
+    if created.get("apply_loading"):
+        scope_parts.append("Cảng xếp")
+    if created.get("apply_discharging"):
+        scope_parts.append("Cảng dỡ")
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="CREATE_DOC_TYPE",
+        details=(
+            f"Tạo mã chuẩn mới '{created['code']}' ({created['name']}) · Phạm vi: {', '.join(scope_parts)} "
+            f"· Điều kiện: {created.get('condition_type', 'NONE')} · Đã bổ sung vào {affected} tàu"
+        ),
+    )
+    background_tasks.add_task(schedule_debounced_db_sync)
+
+    return {
+        "message": (
+            f"Đã tạo mã chuẩn '{created['code']}'"
+            + (f" và bổ sung vào {affected} chuyến tàu phù hợp." if affected > 0 else ".")
+        ),
+        "doc_type": created,
+        "affected_vessels_count": affected,
+        "doc_types": get_all_document_types(),
+        "rules": get_all_keyword_rules(),
+    }
+
+
+@app.put("/api/doc-types/{code}")
+def api_update_doc_type(
+    code: str,
+    payload: DocumentTypeUpdateRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    """Cập nhật thông tin & phạm vi Cảng xếp/Cảng dỡ của Mã chuẩn chứng từ (CHỈ ADMIN)."""
+    try:
+        res = update_document_type(
+            code=code,
+            name=payload.name,
+            description=payload.description or "",
+            apply_loading=bool(payload.apply_loading),
+            apply_discharging=bool(payload.apply_discharging),
+            condition_type=payload.condition_type or "NONE",
+            sort_order=payload.sort_order,
+            primary_keywords=payload.primary_keywords,
+            secondary_keywords=payload.secondary_keywords,
+            exclude_keywords=payload.exclude_keywords,
+            apply_to_existing_vessels=bool(payload.apply_to_existing_vessels),
+            updated_by=current_user["username"],
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'\""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    updated = res["doc_type"]
+    affected = res["affected_vessels_count"]
+    preserved = res.get("preserved_with_files_count", 0)
+    scope_parts = []
+    if updated.get("apply_loading"):
+        scope_parts.append("Cảng xếp")
+    if updated.get("apply_discharging"):
+        scope_parts.append("Cảng dỡ")
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="UPDATE_DOC_TYPE",
+        details=(
+            f"Cập nhật mã chuẩn '{updated['code']}' ({updated['name']}) · Phạm vi: {', '.join(scope_parts)} "
+            f"· Điều kiện: {updated.get('condition_type', 'NONE')} · Đồng bộ {affected} tàu"
+            + (f" (giữ nguyên {preserved} tàu đã có file)" if preserved > 0 else "")
+        ),
+    )
+    background_tasks.add_task(schedule_debounced_db_sync)
+
+    return {
+        "message": (
+            f"Đã cập nhật mã chuẩn '{updated['code']}'"
+            + (f" (đã đồng bộ {affected} tàu" + (f", giữ nguyên {preserved} tàu đã nộp file" if preserved > 0 else "") + ")." if (affected > 0 or preserved > 0) else ".")
+        ),
+        "doc_type": updated,
+        "affected_vessels_count": affected,
+        "preserved_with_files_count": preserved,
+        "doc_types": get_all_document_types(),
+        "rules": get_all_keyword_rules(),
+    }
+
+
+@app.delete("/api/doc-types/{code}")
+def api_delete_doc_type(
+    code: str,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    """Xóa Mã chuẩn chứng từ tự tạo (CHỈ ADMIN; chặn xóa 21 mã hệ thống và chặn xóa nếu còn file đang dùng)."""
+    try:
+        res = delete_document_type(code)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'\""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="DELETE_DOC_TYPE",
+        details=(
+            f"Xóa mã chuẩn tự tạo '{res['deleted_code']}' ({res.get('deleted_name', '')}) "
+            f"· Đã dọn dòng checklist rỗng trên {res['affected_vessels_count']} tàu"
+        ),
+    )
+    background_tasks.add_task(schedule_debounced_db_sync)
+
+    return {
+        "message": f"Đã xóa mã chuẩn '{res['deleted_code']}' và đồng bộ danh mục.",
+        "deleted_code": res["deleted_code"],
+        "affected_vessels_count": res["affected_vessels_count"],
+        "doc_types": get_all_document_types(),
+        "rules": get_all_keyword_rules(),
+    }
+
+
 # ==================== ADMIN KEYWORD RULES & PARSER INSPECTOR API ====================
 
 @app.get("/api/admin/keywords")
@@ -3859,15 +4066,16 @@ async def api_admin_parser_test(
             except Exception:
                 pass
 
-    doc_info = DOC_TYPE_INFO.get(parsed["doc_type"], {})
+    dynamic_dt_map = get_document_type_map(include_special=True)
+    doc_info = dynamic_dt_map.get(parsed["doc_type"], DOC_TYPE_INFO.get(parsed["doc_type"], {}))
     enriched_candidates = []
     for cand in parsed.get("top_candidates") or []:
-        c_info = DOC_TYPE_INFO.get(cand["doc_type"], {})
+        c_info = dynamic_dt_map.get(cand["doc_type"], DOC_TYPE_INFO.get(cand["doc_type"], {}))
         enriched_candidates.append(
             {
                 **cand,
-                "doc_name": c_info.get("vn_name", cand["doc_type"]),
-                "doc_name_en": c_info.get("en_name", cand["doc_type"]),
+                "doc_name": c_info.get("vn_name", c_info.get("name", cand["doc_type"])),
+                "doc_name_en": c_info.get("en_name", c_info.get("name", cand["doc_type"])),
             }
         )
 
@@ -3877,12 +4085,14 @@ async def api_admin_parser_test(
         "file_size": len(content),
         "ocr_engine": parsed.get("ocr_engine", "Text"),
         "ocr_note": parsed.get("ocr_note", ""),
+        "ocr_error": parsed.get("ocr_error", ""),
+        "ocr_failed": bool(parsed.get("ocr_failed")),
         "used_ocr": parsed.get("used_ocr", False),
         "elapsed_ms": parsed.get("elapsed_ms", 0),
         "raw_char_count": parsed.get("raw_char_count", 0),
         "doc_type": parsed["doc_type"],
-        "doc_type_name": doc_info.get("vn_name", parsed["doc_type"]),
-        "doc_type_en_name": doc_info.get("en_name", parsed["doc_type"]),
+        "doc_type_name": doc_info.get("vn_name", doc_info.get("name", parsed["doc_type"])),
+        "doc_type_en_name": doc_info.get("en_name", doc_info.get("name", parsed["doc_type"])),
         "detected_method": parsed["detected_method"],
         "detected_keyword": parsed["detected_keyword"],
         "top_candidates": enriched_candidates,

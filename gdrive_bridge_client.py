@@ -56,6 +56,8 @@ _last_sync_info: Dict[str, Any] = {
     "root_folder_url": "",
     "drive_owner_email": "",
     "ocr_supported": None,
+    "capabilities": [],
+    "capabilities_checked": False,
     "config_source": "ENV" if _PROCESS_ENV_BRIDGE_URL else "DOTENV",
 }
 _db_sync_blocked: bool = False
@@ -151,6 +153,9 @@ def enforce_env_bridge_priority(override_env_url: Optional[str] = None) -> str:
                 _last_sync_info["drive_owner_email"] = ""
                 _last_sync_info["root_folder_url"] = ""
                 _last_sync_info["last_error"] = ""
+                _last_sync_info["ocr_supported"] = None
+                _last_sync_info["capabilities"] = []
+                _last_sync_info["capabilities_checked"] = False
             _write_env_file(valid_url, get_bridge_secret())
             return valid_url
     return get_bridge_url()
@@ -236,6 +241,8 @@ def set_bridge_config(
         _last_sync_info["drive_owner_email"] = ""
         _last_sync_info["root_folder_url"] = ""
         _last_sync_info["ocr_supported"] = None
+        _last_sync_info["capabilities"] = []
+        _last_sync_info["capabilities_checked"] = False
 
     os.environ["GDRIVE_BRIDGE_URL"] = clean_url
     os.environ["BRIDGE_SECRET_KEY"] = clean_secret
@@ -253,8 +260,16 @@ def set_bridge_config(
         ).strip()
         if owner_email:
             _last_sync_info["drive_owner_email"] = owner_email
+        _last_sync_info["capabilities_checked"] = True
         if "ocrSupported" in ping_result:
             _last_sync_info["ocr_supported"] = bool(ping_result.get("ocrSupported"))
+        else:
+            _last_sync_info["ocr_supported"] = False
+        raw_caps = ping_result.get("capabilities")
+        if isinstance(raw_caps, list):
+            _last_sync_info["capabilities"] = [str(x).strip().upper() for x in raw_caps if str(x).strip()]
+        else:
+            _last_sync_info["capabilities"] = []
     elif not clean_url:
         _last_sync_info["last_sync_status"] = "IDLE"
         _last_sync_info["last_error"] = ""
@@ -269,6 +284,15 @@ def get_bridge_status() -> Dict[str, Any]:
     masked_url = ""
     if url:
         masked_url = url[:48] + "..." + url[-10:] if len(url) > 62 else url
+    caps = list(_last_sync_info.get("capabilities") or [])
+    ocr_sup = _last_sync_info.get("ocr_supported")
+    if not enabled:
+        ocr_ready: Optional[bool] = None
+    elif _last_sync_info.get("capabilities_checked"):
+        ocr_ready = bool("OCR_EXTRACT" in caps and ocr_sup is not False)
+    else:
+        ocr_ready = None
+
     return {
         "enabled": enabled,
         "mode": "GDRIVE_CLOUD" if enabled else "LOCAL_STORAGE",
@@ -281,7 +305,9 @@ def get_bridge_status() -> Dict[str, Any]:
         "last_sync_error": _last_sync_info["last_error"],
         "root_folder_url": _last_sync_info["root_folder_url"],
         "drive_owner_email": _last_sync_info["drive_owner_email"],
-        "ocr_supported": _last_sync_info["ocr_supported"],
+        "ocr_supported": ocr_sup,
+        "capabilities": caps,
+        "ocr_capability_ready": ocr_ready,
         "config_source": _last_sync_info["config_source"],
     }
 
@@ -329,6 +355,15 @@ def _call_bridge(
                 _last_sync_info["drive_owner_email"] = owner_email
             if "ocrSupported" in data:
                 _last_sync_info["ocr_supported"] = bool(data.get("ocrSupported"))
+            if str(payload.get("action") or "").upper() == "PING":
+                _last_sync_info["capabilities_checked"] = True
+                raw_caps = data.get("capabilities")
+                if isinstance(raw_caps, list):
+                    _last_sync_info["capabilities"] = [str(x).strip().upper() for x in raw_caps if str(x).strip()]
+                else:
+                    _last_sync_info["capabilities"] = []
+                if "ocrSupported" not in data:
+                    _last_sync_info["ocr_supported"] = False
         else:
             if track_sync_status:
                 _last_sync_info["last_sync_status"] = "ERROR"
@@ -778,12 +813,12 @@ def download_doc_from_gdrive_if_missing(gdrive_file_id: str, dest_abs_path: str)
 def ocr_extract_via_gdrive(
     file_bytes: bytes,
     filename: str,
-    mime_type: str = "application/pdf",
-    timeout: int = 20,
+    mime_type: str = "image/jpeg",
+    timeout: int = 25,
 ) -> Dict[str, Any]:
     """
-    Phương án 1B (Cloud Drive OCR, 0 MB RAM cục bộ): Gửi tối đa 2 trang đầu PDF scan hoặc ảnh chụp
-    sang Google Apps Script action OCR_EXTRACT (timeout 20s).
+    Phương án 1B (Cloud Drive OCR, 0 MB RAM cục bộ): Gửi từng trang ảnh JPEG nén (~150-350 KB)
+    hoặc ảnh chụp sang Google Apps Script action OCR_EXTRACT (timeout mặc định 25s).
     """
     if not is_bridge_enabled() or not file_bytes:
         return {"ok": False, "error": "Google Drive Bridge chưa được kích hoạt."}

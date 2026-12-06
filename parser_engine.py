@@ -1,3 +1,4 @@
+import gc
 import os
 import re
 import time
@@ -20,6 +21,9 @@ DEFAULT_DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 OCR_CHAR_THRESHOLD = 40
 OCR_MAX_PDF_PAGES = 2
+OCR_RENDER_DPI = 160
+OCR_JPEG_QUALITY = 82
+OCR_REQUEST_TIMEOUT = 25
 OCR_SCAN_FALLBACK_MSG = "Chưa đọc được chữ từ bản scan — Vui lòng xem file và xác nhận thủ công"
 
 # ==================== BỘ 21 CHỨNG TỪ CHUẨN — DEFAULT KEYWORD RULES ====================
@@ -226,12 +230,15 @@ DEFAULT_KEYWORD_RULES_LIST: List[Tuple[str, Dict[str, List[str]]]] = [
                 "CARGO PLAN",
                 "HOLD PLAN",
                 "BAY PLAN",
+                "HATCH PLAN",
                 "HATCH COVER",
                 "SƠ ĐỒ XẾP HÀNG",
                 "SƠ ĐỒ HẦM HÀNG",
                 "SƠ ĐỒ HÀNG HÓA",
             ],
             "secondary_keywords": [
+                "HOLD NO",
+                "W.B.T.F",
                 "DECK ABOVE HATCH",
                 "HOLD BELOW HATCH",
                 "40' BAYS",
@@ -593,9 +600,18 @@ def _get_active_keyword_rules(
             conn.close()
             return get_default_keyword_rules()
 
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='document_types'")
+        has_doc_types_table = bool(cur.fetchone())
+
         cur.execute("SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_u FROM keyword_rules")
         meta = cur.fetchone()
-        ver_key = (target_db, int(meta["cnt"]), str(meta["max_u"]))
+        dt_cnt, dt_max_u = 0, ""
+        if has_doc_types_table:
+            cur.execute("SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_u FROM document_types WHERE is_active = 1")
+            dt_meta = cur.fetchone()
+            dt_cnt, dt_max_u = int(dt_meta["cnt"]), str(dt_meta["max_u"])
+
+        ver_key = (target_db, int(meta["cnt"]), str(meta["max_u"]), dt_cnt, dt_max_u)
 
         with _KW_CACHE_LOCK:
             if _KW_CACHE["version"] == ver_key and _KW_CACHE["rules"] is not None:
@@ -603,11 +619,16 @@ def _get_active_keyword_rules(
                 conn.close()
                 return cached
 
+        active_doc_codes: Optional[List[str]] = None
+        if has_doc_types_table:
+            cur.execute("SELECT code FROM document_types WHERE is_active = 1 ORDER BY sort_order ASC, code ASC")
+            active_doc_codes = [str(r["code"]).strip().upper() for r in cur.fetchall() if str(r["code"]).strip()]
+
         cur.execute("SELECT doc_type, primary_keywords, secondary_keywords, exclude_keywords FROM keyword_rules")
         rows = cur.fetchall()
         conn.close()
 
-        merged = get_default_keyword_rules()
+        kr_map: Dict[str, Dict[str, List[str]]] = {}
         for r in rows:
             dt = str(r["doc_type"]).strip().upper()
             try:
@@ -616,11 +637,25 @@ def _get_active_keyword_rules(
                 e_kw = [str(x).strip() for x in json.loads(r["exclude_keywords"] or "[]") if str(x).strip()]
             except Exception:
                 continue
-            merged[dt] = {
+            kr_map[dt] = {
                 "primary_keywords": p_kw,
                 "secondary_keywords": s_kw,
                 "exclude_keywords": e_kw,
             }
+
+        defaults = get_default_keyword_rules()
+        if active_doc_codes is not None and len(active_doc_codes) > 0:
+            merged: Dict[str, Dict[str, List[str]]] = {}
+            for code in active_doc_codes:
+                if code in kr_map:
+                    merged[code] = kr_map[code]
+                elif code in defaults:
+                    merged[code] = defaults[code]
+                else:
+                    merged[code] = {"primary_keywords": [], "secondary_keywords": [], "exclude_keywords": []}
+        else:
+            merged = dict(defaults)
+            merged.update(kr_map)
 
         with _KW_CACHE_LOCK:
             _KW_CACHE["version"] = ver_key
@@ -640,7 +675,7 @@ FILENAME_FALLBACK_PATTERNS: List[Tuple[str, str]] = [
     ("BILL_OF_LADING", r"(?:BILL[\s_\-]*OF[\s_\-]*LADING|OCEAN[\s_\-]*BILL|NN[\s_\-]*B[I\/_\-]?L|VAN[\s_\-]*DON|(?:^|[^A-Z0-9])B[_\-]?L(?:$|[^A-Z0-9]))"),
     ("PHYTOSANITARY", r"(?:PHYTOSANITARY|KIEM[\s_\-]*DICH[\s_\-]*THUC[\s_\-]*VAT|(?:^|[^A-Z0-9])PHI?TO(?:$|[^A-Z0-9]))"),
     ("VETERINARY_CERT", r"(?:VETERINARY|ANIMAL[\s_\-]*(?:HEALTH|QUARANTINE)|KIEM[\s_\-]*DICH[\s_\-]*DONG[\s_\-]*VAT|DONG[\s_\-]*VAT)"),
-    ("STOWAGE_PLAN", r"(?:STOWAGE[\s_\-]*PLAN|CARGO[\s_\-]*PLAN|HOLD[\s_\-]*PLAN|BAY[\s_\-]*PLAN|HATCH[\s_\-]*COVER|SO[\s_\-]*DO[\s_\-]*(?:XEP|HAM)[\s_\-]*HANG|(?:^|[^A-Z0-9])STOWAGE(?:$|[^A-Z0-9]))"),
+    ("STOWAGE_PLAN", r"(?:STOWAGE[\s_\-]*PLAN|CARGO[\s_\-]*PLAN|HOLD[\s_\-]*PLAN|BAY[\s_\-]*PLAN|HATCH[\s_\-]*(?:PLAN|COVER)|SO[\s_\-]*DO[\s_\-]*(?:XEP|HAM)[\s_\-]*HANG|(?:^|[^A-Z0-9])STOWAGE(?:$|[^A-Z0-9]))"),
     ("MATES_RECEIPT", r"(?:MATE'?S?[\s_\-]*RECEIPT|BIEN[\s_\-]*LAI[\s_\-]*THUYEN[\s_\-]*PHO)"),
     ("ANCHORAGE_REQ", r"(?:ANCHORAGE[\s_\-]*(?:REQ|REQUEST|APP|APPLICATION)|CV[\s_\-]*XIN[\s_\-]*NEO|XIN[\s_\-]*(?:VI[\s_\-]*TRI[\s_\-]*)?NEO|CONG[\s_\-]*VAN[\s_\-]*NEO|DE[\s_\-]*NGHI[\s_\-]*NEO)"),
     ("BERTH_PILOT_TUG_REQ", r"(?:YEU[\s_\-]*CAU[\s_\-]*(?:CAU|TAU)[\s_\-]*BEN|BERTH[\s_\-]*(?:PILOT|TUG|APP|REQ)\w*|PILOTAGE[\s_\-]*(?:ORDER|REQUEST)|INWARD[\s_\-]*PILOTAGE|ORDER[\s_\-]*HOA[\s_\-]*TIEU|PHIEU[\s_\-]*DAT[\s_\-]*HOA[\s_\-]*TIEU|TUGBOAT[\s_\-]*ORDER)"),
@@ -1031,21 +1066,53 @@ def normalize_vessel_name(name: str) -> str:
     """
     Chuẩn hóa tên tàu:
     - Khử dấu tiếng Việt, IN HOA.
-    - Xóa bỏ tiền tố tàu biển (M/V, MV, M.V., M/T, MT, S/S, SS, VESSEL, SHIP, TAU).
+    - Khử sạch mọi tiền tố có dấu chấm/gạch chéo/hai chấm:
+      M/V., M/V, M.V., MV., MV, M/T., M/T, MT., MT, S/S., S/S, SS, VESSEL, SHIP, TÀU:
+      (VD: 'MV. AN TRUNG 168' -> 'AN TRUNG 168', 'Tàu: M/V. AN TRUNG 168' -> 'AN TRUNG 168').
     - Xóa dấu câu dư thừa & gom khoảng trắng.
     """
     if not name:
         return ""
     norm = strip_accents(normalize_extracted_text(name))
+    # Xóa trước các tiền tố dính dấu chấm/gạch chéo/hai chấm ở đầu chuỗi
+    leading_punct_prefix_re = re.compile(
+        r"^[\-\s:;\|]*(?:TAU\s*[:\-–]?\s*|VESSEL\s*[:\-–]?\s*|SHIP\s*[:\-–]?\s*|"
+        r"M\s*[/\.]\s*V\.?\s*|M\.?\s*V\.?\s+|MV\.?\s*|"
+        r"M\s*[/\.]\s*T\.?\s*|M\.?\s*T\.?\s+|MT\.?\s*|"
+        r"S\s*[/\.]\s*S\.?\s*|SS\.?\s+)"
+    )
+    norm = re.sub(r"[^A-Z0-9\s\.\:/\-]", " ", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    while True:
+        # Chỉ áp dụng leading_punct_prefix_re khi theo sau có khoảng trắng hoặc dấu chấm/hai chấm (tránh cắt tên tàu bắt đầu bằng 'MV...' hoặc 'MT...')
+        m_pre = re.match(
+            r"^[\-\s:;\|]*(?:TAU(?:\s*[:\-–]|\s+)|VESSEL(?:\s*[:\-–]|\s+)|SHIP(?:\s*[:\-–]|\s+)|"
+            r"M\s*/\s*V(?:\.|\s+)|M\.V(?:\.|\s+)|MV(?:\.|\s+)|"
+            r"M\s*/\s*T(?:\.|\s+)|M\.T(?:\.|\s+)|MT(?:\.|\s+)|"
+            r"S\s*/\s*S(?:\.|\s+)|S\.S(?:\.|\s+)|SS(?:\.|\s+))",
+            norm,
+        )
+        if not m_pre:
+            break
+        updated = norm[m_pre.end() :].strip()
+        if not updated or updated == norm:
+            break
+        norm = updated
+
     norm = re.sub(r"[^A-Z0-9\s]", " ", norm)
     norm = re.sub(r"\s+", " ", norm).strip()
     prefix_re = re.compile(r"^(?:M\s+V|MV|M\s+T|MT|S\s+S|SS|VESSEL|SHIP|TAU)\s+")
     while True:
         updated = prefix_re.sub("", norm).strip()
-        if updated == norm:
+        if not updated or updated == norm:
             break
         norm = updated
     return norm
+
+
+def compact_vessel_norm(name: str) -> str:
+    """Dạng chuẩn hóa bỏ toàn bộ khoảng trắng để so khớp bản scan (VD: 'ANTRUNG168')."""
+    return re.sub(r"\s+", "", normalize_vessel_name(name))
 
 
 def normalize_vessel_name_for_compare(name: str) -> str:
@@ -1102,30 +1169,135 @@ def _prepare_image_bytes_for_cloud_ocr(file_path: str, ext: str) -> Tuple[bytes,
     return raw, mime
 
 
+def _render_pdf_page_to_jpeg(
+    doc: Any,
+    page_idx: int,
+    dpi: int = OCR_RENDER_DPI,
+    quality: int = OCR_JPEG_QUALITY,
+) -> bytes:
+    """Render 1 trang PDF sang ảnh JPEG nén nhẹ (~150-350 KB ở 160 DPI) và giải phóng pixmap ngay."""
+    pix = None
+    try:
+        page = doc[page_idx]
+        pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+        return pix.tobytes("jpeg", jpg_quality=quality)
+    finally:
+        pix = None
+        gc.collect()
+
+
+def _format_ocr_error_message(raw_error: str) -> str:
+    """Tạo thông báo lỗi OCR cụ thể, rõ nguyên nhân để hiển thị trên thẻ file và màn hình Test Parser."""
+    err = (raw_error or "").strip()
+    low = err.lower()
+    if not err:
+        return OCR_SCAN_FALLBACK_MSG
+    if (
+        "unsupported action" in low
+        or "drive advanced service" in low
+        or "drive.files" in low
+        or "drive api" in low
+    ):
+        return (
+            "Lỗi OCR: Cầu nối Drive chưa bật OCR_EXTRACT / Drive API — "
+            "Vui lòng Deploy bản Apps Script mới nhất"
+        )
+    if "chưa được kích hoạt" in low or "chưa được cấu hình" in low:
+        return "Lỗi OCR: Chưa kết nối Google Drive Bridge — Vui lòng cấu hình GDRIVE_BRIDGE_URL hoặc xác nhận thủ công"
+    if "timed out" in low or "timeout" in low or "hết thời gian" in low:
+        return f"Lỗi OCR: Google Drive OCR quá thời gian chờ ({OCR_REQUEST_TIMEOUT}s) — Vui lòng thử lại hoặc xác nhận thủ công"
+    if "documentapp" in low or "permission" in low or "authorization" in low or "403" in low or "401" in low:
+        return f"Lỗi OCR: Lỗi quyền Google Apps Script ({err[:160]}) — Vui lòng cấp quyền lại & Deploy bản mới"
+    return f"Lỗi OCR: {err[:180]}"
+
+
 def run_drive_ocr(
     file_path: str,
     ext: str,
     original_filename: str = "",
 ) -> Tuple[str, str, str]:
     """
-    Phương án 1B — 100% Google Drive OCR (0 MB RAM cục bộ, không dùng Tesseract):
-    - Chỉ gửi tối đa 2 trang đầu (PDF scan) hoặc ảnh chụp sang Google Apps Script action OCR_EXTRACT (timeout 20s).
-    - Nếu Drive Bridge chưa cấu hình hoặc lỗi tạm thời -> KHÔNG treo web, trả rỗng kèm ghi chú hướng dẫn xác nhận thủ công.
+    Phương án 1B — 100% Google Drive OCR (0 MB RAM OCR cục bộ, không dùng Tesseract):
+    - Với PDF scan (< 40 ký tự điện tử): dùng PyMuPDF render tối đa 2 trang đầu ở 160 DPI sang ảnh JPEG nén
+      (~150-350 KB/trang), gửi tuần tự sang action OCR_EXTRACT (timeout 25s) và giải phóng RAM ngay sau mỗi trang.
+    - Với ảnh chụp (.jpg/.jpeg/.png): gửi trực tiếp sang OCR_EXTRACT (timeout 25s).
+    - Nếu cầu nối OCR trả lỗi -> KHÔNG im lặng nuốt lỗi; trả thông báo lỗi cụ thể trong ocr_note.
     Trả về: (ocr_text, ocr_engine, ocr_note)
     """
     clean_fname = original_filename or os.path.basename(file_path)
+    stem = os.path.splitext(clean_fname)[0] or "scan_doc"
     try:
         from gdrive_bridge_client import is_bridge_enabled, ocr_extract_via_gdrive
 
         if not is_bridge_enabled():
-            return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
+            return "", "Lỗi OCR (Chưa kết nối Drive)", _format_ocr_error_message("Google Drive Bridge chưa được kích hoạt.")
 
         if ext == ".pdf":
-            payload_bytes = _slice_pdf_first_pages_bytes(file_path, max_pages=OCR_MAX_PDF_PAGES)
-            mime_type = "application/pdf"
-        else:
-            payload_bytes, mime_type = _prepare_image_bytes_for_cloud_ocr(file_path, ext)
+            extracted_pages: List[str] = []
+            page_errors: List[str] = []
+            api_ver = "drive"
+            read_method = ""
 
+            src_doc = fitz.open(file_path)
+            try:
+                page_count = min(len(src_doc), OCR_MAX_PDF_PAGES)
+                if page_count == 0:
+                    return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
+
+                for p_idx in range(page_count):
+                    jpg_bytes = _render_pdf_page_to_jpeg(
+                        src_doc,
+                        p_idx,
+                        dpi=OCR_RENDER_DPI,
+                        quality=OCR_JPEG_QUALITY,
+                    )
+                    if not jpg_bytes:
+                        continue
+                    page_fname = f"{stem}_p{p_idx + 1}.jpg"
+                    res = ocr_extract_via_gdrive(
+                        file_bytes=jpg_bytes,
+                        filename=page_fname,
+                        mime_type="image/jpeg",
+                        timeout=OCR_REQUEST_TIMEOUT,
+                    )
+                    del jpg_bytes
+                    gc.collect()
+
+                    if res.get("ok"):
+                        if res.get("apiVersion"):
+                            api_ver = str(res["apiVersion"])
+                        if res.get("readMethod"):
+                            read_method = str(res["readMethod"])
+                        p_txt = normalize_extracted_text(str(res.get("text") or "").strip())
+                        if p_txt:
+                            extracted_pages.append(p_txt)
+                    else:
+                        err_detail = str(res.get("error") or "Unknown OCR error").strip()
+                        page_errors.append(err_detail)
+                        # Nếu cầu nối thiếu OCR_EXTRACT hoặc chưa bật Drive API -> dừng ngay không gửi trang 2
+                        low_e = err_detail.lower()
+                        if (
+                            "unsupported action" in low_e
+                            or "drive advanced service" in low_e
+                            or "drive api" in low_e
+                            or "chưa được kích hoạt" in low_e
+                        ):
+                            break
+            finally:
+                src_doc.close()
+                gc.collect()
+
+            merged_txt = "\n".join(extracted_pages).strip()
+            if _meaningful_char_count(merged_txt) >= 12:
+                note_meta = f"Cloud OCR JPEG 160DPI ({api_ver}" + (f" · {read_method}" if read_method else "") + f" · {len(extracted_pages)}/{page_count} trang)"
+                return merged_txt, "Google Drive OCR", note_meta
+
+            if page_errors:
+                return "", "Lỗi Google Drive OCR", _format_ocr_error_message(page_errors[0])
+            return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
+
+        # Ảnh chụp (.jpg / .jpeg / .png)
+        payload_bytes, mime_type = _prepare_image_bytes_for_cloud_ocr(file_path, ext)
         if not payload_bytes:
             return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
 
@@ -1133,22 +1305,24 @@ def run_drive_ocr(
             file_bytes=payload_bytes,
             filename=clean_fname,
             mime_type=mime_type,
-            timeout=20,
+            timeout=OCR_REQUEST_TIMEOUT,
         )
         del payload_bytes
+        gc.collect()
 
         if res.get("ok"):
             drive_txt = normalize_extracted_text(str(res.get("text") or "").strip())
             if _meaningful_char_count(drive_txt) >= 12:
                 api_ver = res.get("apiVersion") or "drive"
-                return drive_txt, "Google Drive OCR", f"Cloud OCR ({api_ver})"
+                read_method = res.get("readMethod") or ""
+                note_meta = f"Cloud OCR ({api_ver}" + (f" · {read_method}" if read_method else "") + ")"
+                return drive_txt, "Google Drive OCR", note_meta
             return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
 
         err_detail = str(res.get("error") or "").strip()
-        note = f"{OCR_SCAN_FALLBACK_MSG} ({err_detail})" if err_detail else OCR_SCAN_FALLBACK_MSG
-        return "", "Chưa đọc được bản scan", note
+        return "", "Lỗi Google Drive OCR", _format_ocr_error_message(err_detail)
     except Exception as exc:
-        return "", "Chưa đọc được bản scan", f"{OCR_SCAN_FALLBACK_MSG} ({exc})"
+        return "", "Lỗi Google Drive OCR", _format_ocr_error_message(str(exc))
 
 
 # Alias tương thích ngược nếu module cũ gọi run_hybrid_ocr
@@ -1270,6 +1444,7 @@ def extract_document_parts(
     raw_char_count = 0
     ocr_engine = "Text"
     ocr_note = ""
+    ocr_error = ""
     used_ocr = False
     ocr_failed = False
 
@@ -1328,6 +1503,7 @@ def extract_document_parts(
             else:
                 ocr_failed = True
                 ocr_engine = eng
+                ocr_error = note or OCR_SCAN_FALLBACK_MSG
 
     elif use_ext in IMAGE_EXTS:
         if enable_ocr:
@@ -1336,6 +1512,8 @@ def extract_document_parts(
             ocr_note = note
             used_ocr = bool(ocr_txt)
             ocr_failed = not bool(ocr_txt)
+            if ocr_failed:
+                ocr_error = note or OCR_SCAN_FALLBACK_MSG
             page1_clean = ocr_txt
             first_page_text = ocr_txt
             full_text = ocr_txt
@@ -1418,6 +1596,7 @@ def extract_document_parts(
         "raw_char_count": raw_char_count,
         "ocr_engine": ocr_engine,
         "ocr_note": ocr_note,
+        "ocr_error": ocr_error,
         "used_ocr": used_ocr,
         "ocr_failed": ocr_failed,
     }
@@ -1663,7 +1842,7 @@ def classify_document_detailed(
     is_excel = ext in (".xlsx", ".xlsm", ".xltx", ".xltm", ".xls")
 
     rules_map = _get_active_keyword_rules(override_rules=keyword_rules_override)
-    ordered_doc_types = list(_RULE_ORDER_INDEX.keys()) + [
+    ordered_doc_types = [dt for dt in _RULE_ORDER_INDEX.keys() if dt in rules_map] + [
         dt for dt in rules_map.keys() if dt not in _RULE_ORDER_INDEX
     ]
 
@@ -1831,9 +2010,15 @@ def classify_document_detailed(
                 _add_score(dt, 35, f"Filename: {kw}", "Vùng 2 (Tên file)", is_content=False)
                 matched_z2.add(dt)
                 break
+        if dt not in matched_z2 and dt not in _RULE_ORDER_INDEX and len(dt) >= 4:
+            # Hỗ trợ mã chứng từ động tự tạo khớp trực tiếp theo tên mã trong tên file (VD: FUMIGATION_CERT)
+            code_pat = rf"(?:^|[^A-Z0-9]){re.escape(dt).replace('_', r'[\s_\-\.]*')}(?:$|[^A-Z0-9])"
+            if re.search(code_pat, unaccented_name, re.IGNORECASE):
+                _add_score(dt, 40, f"Filename Code: {dt}", "Vùng 2 (Tên file)", is_content=False)
+                matched_z2.add(dt)
 
     for dt, pattern in FILENAME_FALLBACK_PATTERNS:
-        if dt in matched_z2:
+        if dt not in rules_map or dt in matched_z2:
             continue
         if "LOA_BL_AUTH" in matched_z2 and dt in ("LOA", "BILL_OF_LADING"):
             continue
@@ -1962,31 +2147,40 @@ def classify_document(
 
 # ==================== KIỂM TRA TÊN TÀU STRICT 2 NGUỒN + POSITIVE-FIRST + OCR TOLERANCE ====================
 
-# Nguồn A: Nhãn tên tàu rõ ràng (hỗ trợ song ngữ 2 cột, bảng biểu, mẫu VN/EN/Indo/Malaysia)
+# Nguồn A: Nhãn tên tàu rõ ràng (hỗ trợ song ngữ 2 cột, bảng biểu, mẫu VN/EN/Indo/Malaysia, 1.1 Name of ship, Nama Kapal / Ship Name)
 _STRICT_LABEL_VESSEL_RE = re.compile(
     r"(?<!TYPE\s)(?<!LOAI\s)(?<!CHU\s)(?<!MASTER\s)(?<!AGENT\s)(?<!OWNER\s)(?<!PORT\s)(?<!CARGO\s)"
-    r"(?:TEN\s+VA\s+LOAI\s+TAU|TEN\s+TAU|TAU\s*/\s*VESSEL|VESSEL(?:'S)?\s+NAME|"
+    r"(?:"
+    r"(?:"
+    r"1\.1[ \t]+NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)|"
+    r"TEN\s+VA\s+LOAI\s+TAU|TEN\s+TAU|TAU\s*/\s*VESSEL|VESSEL(?:'S)?\s+NAME|"
     r"NAME\s+AND\s+(?:TYPE|DESCRIPTION)\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)|"
     r"NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)|SHIP(?:'S)?\s+NAME|NAMA\s+KAPAL|"
-    r"M\s*/?\s*V\.?\s+NAME|VSL(?:\s+NAME)?|"
-    r"(?:^|\n)(?:\d+(?:\.\d+)?\s*)?(?:SHIP|VESSEL|TAU)(?=\s*[:\|=]))"
+    r"M\s*/?\s*V\.?\s+NAME|VSL(?:\s+NAME)?"
+    r")"
+    r"(?:[ \t]*\r?\n?[ \t]*(?:\([^\)\n]{1,40}\)|/[ \t]*[A-Z ]{2,25}|SHIP(?:'S)?\s+NAME|VESSEL(?:'S)?\s+NAME|NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)|TEN\s+TAU))?"
+    r"(?:[ \t]*[:\-–\|=][ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)"
+    r"|"
+    r"(?:^|\n)(?:\d+(?:\.\d+)?\s*)?(?:SHIP|VESSEL|TAU)(?=\s*[:\|=])"
     r"(?:[ \t]*\r?\n?[ \t]*(?:\([^\)\n]{1,40}\)|/[ \t]*[A-Z ]{2,25}))?"
     r"(?:[ \t]*[:\-–\|=][ \t]*|[ \t]*\r?\n[ \t]*|[ \t]{2,})"
-    r"([A-Z0-9][A-Z0-9 \t\.\-\/]{1,45})"
+    r")"
+    r"([A-Z0-9][A-Z0-9 \t\.\-\/]{1,48})"
 )
 
 _VESSEL_STOP_LOOKAHEAD = (
     r"(?=(?:[ \t]*(?:\r?\n|,|;|\||:|\(|\)|\-|–|/|$|[ \t]{2,}"
     r"|\b(?:VOY|VOYAGE|IMO|MMSI|FLAG|ETA|ETD|PORT|CALL|AT|ARRIV\w*|BERTH|FROM|TO|"
+    r"TONNASE|GROSS\s+TONNAGE|BENDERA|NAKHODA|NOMOR\s+IMO|TANDA\s+PANGGILAN|SHIP\s+NAME|"
     r"WILL|IS|WAS|ARE|HAS|ON|OF|FOR|IN|AND|WITH|BY|AS|UPON|DURING|UNDER|SHALL|"
     r"HEREBY|CONFIRM\w*|DECLAR\w*|SUBMIT\w*|REQUEST\w*|CERTIF\w*|SIGN\w*|DATED|"
     r"SE|DANG|CAP|DEN|ROI|CANG|QUOC|LOAI|DA|TREN|DU|KIEN|VA|CUA|TAI|VE|CHO|VAO|RA|LA|CO|"
     r"XAC\s+NHAN|KY\s+TEN|THONG\s+BAO|XIN\s+THONG\s+BAO|KINH\s+CHUYEN)\b)))"
 )
 
-# Nguồn B1: Tiền tố tàu biển quốc tế (M/V, MV, M.V., M/T, MT) kèm tên viết liền sau khoảng trắng hoặc dấu chấm
+# Nguồn B1: Tiền tố tàu biển quốc tế (M/V., M/V, M.V., MV., MV, M/T., M/T, MT., MT) kèm tên tàu
 _STRICT_PREFIX_VESSEL_RE = re.compile(
-    r"(?<![A-Z0-9])(?:M\s*/\s*V\.?|M\.V\.?|MV\.?|M\s*/\s*T\.?|M\.T\.?|MT)[ \t]+"
+    r"(?<![A-Z0-9])(?:M\s*/\s*V\.?|M\.V\.?|MV\.?|M\s*/\s*T\.?|M\.T\.?|MT\.?)(?:[ \t]+|(?<=\.)[ \t]*)"
     r"([A-Z][A-Z0-9 \.\-]{1,35}?)"
     + _VESSEL_STOP_LOOKAHEAD
 )
@@ -1995,13 +2189,14 @@ _STRICT_PREFIX_VESSEL_RE = re.compile(
 _CONTEXT_VESSEL_RE = re.compile(
     r"(?<![A-Z0-9])(?:THUYEN\s+TRUONG\s+TAU|MASTER\s+OF(?:\s+(?:THE\s+)?(?:VESSEL|SHIP))?|"
     r"VI\s+TRI\s+NEO\s+CHO\s+TAU|XIN\s+NEO\s+CHO\s+TAU|DAI\s+LY\s+TAU\s+BIEN\s+CHO\s+TAU)[ \t]+"
-    r"((?:(?:M\s*/\s*V\.?|M\.V\.?|MV\.?|M\s*/\s*T\.?|M\.T\.?|MT)[ \t]+)?[A-Z][A-Z0-9 \.\-]{1,35}?)"
+    r"((?:(?:M\s*/\s*V\.?|M\.V\.?|MV\.?|M\s*/\s*T\.?|M\.T\.?|MT\.?)(?:[ \t]+|(?<=\.)[ \t]*))?[A-Z][A-Z0-9 \.\-]{1,35}?)"
     + _VESSEL_STOP_LOOKAHEAD
 )
 
 _TRAILING_FIELD_SPLIT_RE = re.compile(
-    r"\s+(?:\d+\.\s*)?(?:VOYAGE\s*NO|VOYAGE|VOY|ETA|ETD|PORT\s+OF|PORT|CALL\s+SIGN|"
+    r"\s+(?:(?:\d+\.\d+|\d+\.)\s*)?(?:VOYAGE\s*NO|VOYAGE|VOY\s*NO|VOY|ETA|ETD|PORT\s+OF|PORT|CALL\s+SIGN|"
     r"IMO\s*(?:NO|NUMBER)?|MMSI|FLAG|NATIONALITY|QUOC\s+TICH|SO\s+IMO|HO\s+HIEU|LOAI\s+TAU|LOAI\s+HANG|"
+    r"TONNASE(?:\s+KOTOR)?|GROSS\s+TONNAGE|BENDERA(?:\s+KEBANGSAAN)?|NAKHODA|NOMOR\s+IMO|TANDA\s+PANGGILAN|SHIP\s+NAME|"
     r"CANG\s+DEN|CANG\s+ROI|HANG\s+HOA|CHU\s+TAU|DAI\s+LY|THUYEN\s+TRUONG|"
     r"DATE|GRT|NRT|GT|NT|DWT|LOA|BEAM|BREADTH|TONNAGE|MASTER|AGENT|TYPE|BUILT|DRAFT|BERTH|NEXT\s+PORT|LAST\s+PORT)\b",
     re.IGNORECASE,
@@ -2059,6 +2254,28 @@ def extract_vessel_candidates(text: str) -> List[str]:
         if cn and cn not in seen_norms:
             seen_norms.add(cn)
             candidates.append(cleaned)
+
+    # Nguồn A bổ sung: xử lý bố cục tên tàu nằm giữa dòng 'Nama Kapal' và dòng 'Ship Name'
+    # hoặc trường hợp 'Nama Kapal\n<value>\nShip Name' và 'Nama Kapal\nShip Name\n<value>'
+    lines_list = upper_lines_txt.splitlines()
+    for l_idx, ln in enumerate(lines_list):
+        if re.search(r"\bNAMA\s+KAPAL\b", ln):
+            after_nk = re.split(r"\bNAMA\s+KAPAL\b", ln, maxsplit=1)[1].strip(" :-|=")
+            if after_nk:
+                _add(after_nk)
+            if l_idx + 1 < len(lines_list):
+                nxt = lines_list[l_idx + 1].strip()
+                if re.fullmatch(r"(?:SHIP(?:'S)?\s+NAME|VESSEL(?:'S)?\s+NAME)", nxt):
+                    if l_idx + 2 < len(lines_list):
+                        _add(lines_list[l_idx + 2].strip())
+                else:
+                    _add(nxt)
+        elif re.search(r"\b(?:1\.1\s+)?NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)\b", ln):
+            after_ns = re.split(r"\b(?:1\.1\s+)?NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)\b", ln, maxsplit=1)[1].strip(" :-|=")
+            if after_ns:
+                _add(after_ns)
+            elif l_idx + 1 < len(lines_list):
+                _add(lines_list[l_idx + 1].strip())
 
     for m in _STRICT_LABEL_VESSEL_RE.finditer(upper_lines_txt):
         _add(m.group(1))
@@ -2181,7 +2398,13 @@ def verify_vessel_in_document(
     )
     norm_filename = re.sub(r"\s+", " ", norm_filename).strip()
 
-    target_found_in_filename = _whole_phrase_in(target_norm, norm_filename)
+    target_compact = re.sub(r"\s+", "", target_norm)
+    filename_compact = re.sub(r"\s+", "", norm_filename)
+    target_found_in_filename = _whole_phrase_in(target_norm, norm_filename) or (
+        len(target_compact) >= 5
+        and target_norm not in _AMBIGUOUS_SINGLE_WORD_VESSELS
+        and target_compact in filename_compact
+    )
 
     matching_candidates: List[str] = []
     conflicting_candidates: List[str] = []
@@ -2251,8 +2474,7 @@ def verify_vessel_in_document(
         target_found_in_text = _exact_uppercase_word_in(target_norm, text_stripped)
     else:
         target_found_in_text = _whole_phrase_in(target_norm, norm_full_text)
-        if not target_found_in_text and len(re.sub(r"\s+", "", target_norm)) >= 6:
-            target_compact = re.sub(r"\s+", "", target_norm)
+        if not target_found_in_text and len(target_compact) >= 5:
             full_compact = re.sub(r"\s+", "", norm_full_text)
             if target_compact in full_compact:
                 target_found_in_text = True
@@ -2337,9 +2559,16 @@ def parse_and_validate_file(
     is_wrong_vessel = vessel_check["is_wrong_vessel"]
     error_code = vessel_check["error_code"]
     error_message = vessel_check["error_message"]
+    ocr_failed = bool(parts.get("ocr_failed"))
+    ocr_error = str(parts.get("ocr_error") or "").strip()
 
-    if parts.get("ocr_failed") and is_wrong_vessel == 1 and error_code == "UNVERIFIED_VESSEL":
-        error_message = OCR_SCAN_FALLBACK_MSG
+    if ocr_failed and ocr_error:
+        if doc_type == "UNCLASSIFIED":
+            error_code = "OCR_ERROR"
+            error_message = ocr_error
+        elif is_wrong_vessel == 1 and error_code == "UNVERIFIED_VESSEL":
+            error_code = "OCR_ERROR"
+            error_message = ocr_error
     elif doc_type == "UNCLASSIFIED" and current_vessel_name:
         if is_wrong_vessel == 1:
             if error_code == "WRONG_VESSEL":
@@ -2376,6 +2605,8 @@ def parse_and_validate_file(
         "extracted_text_full_preview": inspector_preview,
         "ocr_engine": parts.get("ocr_engine", "Text"),
         "ocr_note": parts.get("ocr_note", ""),
+        "ocr_error": ocr_error,
+        "ocr_failed": ocr_failed,
         "used_ocr": bool(parts.get("used_ocr")),
         "raw_char_count": raw_char_count,
         "elapsed_ms": elapsed_ms,

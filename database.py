@@ -9,6 +9,7 @@ from typing import List, Dict, Any, Optional, Tuple
 from auth import hash_password
 from parser_engine import (
     sanitize_token,
+    strip_accents,
     get_default_keyword_rules,
     invalidate_keyword_rules_cache,
 )
@@ -302,47 +303,211 @@ def normalize_port_operation(op_input: Optional[str]) -> str:
     return "LOADING_PORT"
 
 
+RESERVED_DOC_CODES = {"ADDITIONAL_DOC", "UNCLASSIFIED", "SUPPLEMENTARY"}
+VALID_CONDITION_TYPES = {"NONE", "AGRICULTURAL", "ANIMAL"}
+
+# Thứ tự sort_order mặc định cho 21 mã chuẩn hệ thống (khớp chính xác Discharging order)
+DEFAULT_SYSTEM_SORT_ORDERS: Dict[str, int] = {
+    "LOA": 10,
+    "NOA": 20,
+    "CARGO_MANIFEST": 30,
+    "LOA_BL_AUTH": 40,
+    "BILL_OF_LADING": 50,
+    "PHYTOSANITARY": 60,
+    "VETERINARY_CERT": 70,
+    "STOWAGE_PLAN": 80,
+    "GENERAL_DECL": 90,
+    "SHIPS_CERTS": 100,
+    "LIST_OF_CERTS": 110,
+    "CREW_DOCS": 120,
+    "ARRIVAL_DRAFT": 130,
+    "ROB": 140,
+    "LAST_PORT_CLEARANCE": 150,
+    "VN_DECLARATION": 160,
+    "VOYAGE_MEMO": 170,
+    "MATES_RECEIPT": 180,
+    "SI": 190,
+    "ANCHORAGE_REQ": 200,
+    "BERTH_PILOT_TUG_REQ": 210,
+}
+
+# Thứ tự hiển thị quen thuộc cho Loading Port với các mã hệ thống chưa đổi sort_order
+_LOADING_DEFAULT_ORDER_OVERRIDE: Dict[str, int] = {
+    "SI": 25,
+    "STOWAGE_PLAN": 175,
+    "PHYTOSANITARY": 215,
+    "VETERINARY_CERT": 216,
+}
+
+DEFAULT_SYSTEM_DOC_TYPES: List[Dict[str, Any]] = [
+    {
+        "code": code,
+        "name": DOC_TYPE_INFO[code]["vn_name"],
+        "description": DOC_TYPE_INFO[code]["purpose_vi"],
+        "apply_loading": 1 if (code in LOADING_PORT_CODES or code in ("PHYTOSANITARY", "VETERINARY_CERT")) else 0,
+        "apply_discharging": 1 if (code in DISCHARGING_PORT_CODES or code in ("PHYTOSANITARY", "VETERINARY_CERT")) else 0,
+        "condition_type": "AGRICULTURAL" if code == "PHYTOSANITARY" else ("ANIMAL" if code == "VETERINARY_CERT" else "NONE"),
+        "sort_order": DEFAULT_SYSTEM_SORT_ORDERS[code],
+        "is_system": 1,
+        "is_active": 1,
+    }
+    for code in sorted(ALL_STANDARD_DOC_CODES, key=lambda c: DEFAULT_SYSTEM_SORT_ORDERS[c])
+]
+
+# Từ khóa mặc định bắt buộc hợp nhất an toàn vào DB cũ (không ghi đè mất từ khóa người dùng đã thêm)
+SAFE_MERGE_DEFAULT_KEYWORDS: Dict[str, Dict[str, List[str]]] = {
+    "STOWAGE_PLAN": {
+        "primary_keywords": ["CARGO PLAN", "BAY PLAN", "HATCH PLAN"],
+        "secondary_keywords": ["HOLD NO", "W.B.T.F"],
+        "exclude_keywords": [],
+    }
+}
+
+
+def normalize_doc_code(raw_code: str) -> str:
+    """Chuẩn hóa mã chứng từ: IN HOA, thay khoảng trắng/dấu gạch ngang thành '_', chỉ giữ A-Z, 0-9, '_'."""
+    base = strip_accents(raw_code or "")
+    cleaned = re.sub(r"[\s\-]+", "_", base)
+    cleaned = re.sub(r"[^A-Z0-9_]", "", cleaned)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    return cleaned
+
+
+def _vessel_matches_doc_type(
+    port_operation: str,
+    is_agricultural: bool,
+    is_animal_product: bool,
+    dt_row: Dict[str, Any],
+) -> bool:
+    op = normalize_port_operation(port_operation)
+    if op == "DISCHARGING_PORT":
+        if not int(dt_row.get("apply_discharging") or 0):
+            return False
+    else:
+        if not int(dt_row.get("apply_loading") or 0):
+            return False
+
+    cond = str(dt_row.get("condition_type") or "NONE").strip().upper()
+    if cond == "AGRICULTURAL":
+        return bool(is_agricultural)
+    if cond == "ANIMAL":
+        return bool(is_animal_product)
+    return True
+
+
+def _doc_type_sort_key_for_port(dt_row: Dict[str, Any], port_operation: str) -> Tuple[int, str]:
+    code = str(dt_row["code"])
+    so = int(dt_row.get("sort_order") if dt_row.get("sort_order") is not None else 100)
+    if (
+        normalize_port_operation(port_operation) == "LOADING_PORT"
+        and int(dt_row.get("is_system") or 0) == 1
+        and code in _LOADING_DEFAULT_ORDER_OVERRIDE
+        and so == DEFAULT_SYSTEM_SORT_ORDERS.get(code)
+    ):
+        return (_LOADING_DEFAULT_ORDER_OVERRIDE[code], code)
+    return (so, code)
+
+
+def _fetch_active_document_type_rows(conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
+    """Đọc toàn bộ mã chuẩn đang hoạt động từ bảng document_types (fallback về mặc định nếu bảng chưa tạo)."""
+    should_close = False
+    try:
+        if conn is None:
+            if not os.path.exists(DB_PATH):
+                return [dict(x) for x in DEFAULT_SYSTEM_DOC_TYPES]
+            conn = get_connection()
+            should_close = True
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='document_types'")
+        if not cur.fetchone():
+            return [dict(x) for x in DEFAULT_SYSTEM_DOC_TYPES]
+        cur.execute("SELECT * FROM document_types WHERE is_active = 1 ORDER BY sort_order ASC, code ASC")
+        rows = [dict(r) for r in cur.fetchall()]
+        return rows if rows else [dict(x) for x in DEFAULT_SYSTEM_DOC_TYPES]
+    except Exception:
+        return [dict(x) for x in DEFAULT_SYSTEM_DOC_TYPES]
+    finally:
+        if should_close and conn is not None:
+            conn.close()
+
+
+def get_document_type_map(
+    include_special: bool = True,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Trả về bản đồ thông tin đầy đủ của tất cả mã chuẩn động (SQLite) + SUPPLEMENTARY/UNCLASSIFIED."""
+    rows = _fetch_active_document_type_rows(conn=conn)
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        code = str(r["code"]).strip().upper()
+        sys_meta = DOC_TYPE_INFO.get(code, {})
+        name_val = str(r.get("name") or sys_meta.get("vn_name") or code)
+        desc_val = str(r.get("description") if r.get("description") is not None else sys_meta.get("purpose_vi", ""))
+        out[code] = {
+            "code": code,
+            "name": name_val,
+            "vn_name": name_val,
+            "en_name": sys_meta.get("en_name") if (int(r.get("is_system") or 0) == 1 and name_val == sys_meta.get("vn_name")) else name_val,
+            "purpose_vi": desc_val,
+            "purpose_en": sys_meta.get("purpose_en") if (int(r.get("is_system") or 0) == 1 and desc_val == sys_meta.get("purpose_vi")) else desc_val,
+            "description": desc_val,
+            "apply_loading": bool(int(r.get("apply_loading") or 0)),
+            "apply_discharging": bool(int(r.get("apply_discharging") or 0)),
+            "condition_type": str(r.get("condition_type") or "NONE").upper(),
+            "sort_order": int(r.get("sort_order") if r.get("sort_order") is not None else 100),
+            "is_system": bool(int(r.get("is_system") or 0)),
+            "is_active": bool(int(r.get("is_active") if r.get("is_active") is not None else 1)),
+            "created_by": str(r.get("created_by") or "system"),
+            "updated_at": str(r.get("updated_at") or ""),
+        }
+    if include_special:
+        for special_code in ("SUPPLEMENTARY", "UNCLASSIFIED"):
+            if special_code not in out:
+                out[special_code] = dict(DOC_TYPE_INFO[special_code])
+    return out
+
+
+def get_active_standard_doc_codes(conn: Optional[sqlite3.Connection] = None) -> List[str]:
+    """Trả về danh sách toàn bộ mã chứng từ chuẩn đang hoạt động (gồm 21 mã hệ thống + mã Admin tạo thêm)."""
+    return [str(r["code"]).strip().upper() for r in _fetch_active_document_type_rows(conn=conn)]
+
+
 def get_checklist_codes_for_vessel(
     port_operation: str,
     is_agricultural: bool = False,
     is_animal_product: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> List[str]:
     """
-    Sinh danh sách mã chứng từ chuẩn theo loại cảng & hàng kiểm dịch:
-    - LOADING_PORT: 15 mục mặc định; thêm PHYTOSANITARY / VETERINARY_CERT ở cuối (tối đa 17 mục).
-    - DISCHARGING_PORT: 19 mục mặc định; chèn PHYTOSANITARY / VETERINARY_CERT ngay sau BILL_OF_LADING (tối đa 21 mục).
+    Sinh danh sách mã chứng từ động hoàn toàn từ bảng SQLite `document_types`
+    theo (port_operation: LOADING_PORT / DISCHARGING_PORT, is_agricultural, is_animal_product, sort_order).
     """
     op = normalize_port_operation(port_operation)
-    if op == "DISCHARGING_PORT":
-        head = list(DISCHARGING_PORT_CODES[:5])
-        tail = list(DISCHARGING_PORT_CODES[5:])
-        cond: List[str] = []
-        if is_agricultural:
-            cond.append("PHYTOSANITARY")
-        if is_animal_product:
-            cond.append("VETERINARY_CERT")
-        return head + cond + tail
-    codes = list(LOADING_PORT_CODES)
-    if is_agricultural:
-        codes.append("PHYTOSANITARY")
-    if is_animal_product:
-        codes.append("VETERINARY_CERT")
-    return codes
+    rows = _fetch_active_document_type_rows(conn=conn)
+    matched = [
+        r
+        for r in rows
+        if _vessel_matches_doc_type(op, bool(is_agricultural), bool(is_animal_product), r)
+    ]
+    matched.sort(key=lambda r: _doc_type_sort_key_for_port(r, op))
+    return [str(r["code"]).strip().upper() for r in matched]
 
 
 def _build_checklist_meta(
     port_operation: str,
     is_agricultural: bool = False,
     is_animal_product: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> List[Dict[str, Any]]:
-    codes = get_checklist_codes_for_vessel(port_operation, is_agricultural, is_animal_product)
+    codes = get_checklist_codes_for_vessel(port_operation, is_agricultural, is_animal_product, conn=conn)
+    dt_map = get_document_type_map(include_special=False, conn=conn)
     return [
         {
             "doc_type": code,
-            "doc_name": DOC_TYPE_INFO[code]["vn_name"],
-            "en_name": DOC_TYPE_INFO[code]["en_name"],
-            "purpose_vi": DOC_TYPE_INFO[code]["purpose_vi"],
-            "purpose_en": DOC_TYPE_INFO[code]["purpose_en"],
+            "doc_name": dt_map.get(code, {}).get("vn_name", code),
+            "en_name": dt_map.get(code, {}).get("en_name", code),
+            "purpose_vi": dt_map.get(code, {}).get("purpose_vi", ""),
+            "purpose_en": dt_map.get(code, {}).get("purpose_en", ""),
             "requires_count_match": 0,
         }
         for code in codes
@@ -469,9 +634,10 @@ def _sync_vessel_checklist_rows(
     port_operation: str,
     is_agricultural: bool,
     is_animal_product: bool = False,
+    preserve_non_matching_with_files: bool = False,
 ) -> None:
-    """Đồng bộ bảng checklist_items theo (port_operation, is_agricultural, is_animal_product), bảo toàn is_manual_verified."""
-    cursor.execute("SELECT doc_type, is_manual_verified FROM checklist_items WHERE vessel_id = ?", (vessel_id,))
+    """Đồng bộ bảng checklist_items theo document_types động và (port_operation, is_agricultural, is_animal_product), bảo toàn is_manual_verified."""
+    cursor.execute("SELECT doc_type, doc_name, is_manual_verified FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
     old_rows = [dict(r) for r in cursor.fetchall()]
     verified_map: Dict[str, int] = {}
     for r in old_rows:
@@ -488,11 +654,43 @@ def _sync_vessel_checklist_rows(
             dt = "BERTH_PILOT_TUG_REQ"
         verified_map[dt] = max(verified_map.get(dt, 0), int(r.get("is_manual_verified") or 0))
 
-    target_items = _build_checklist_meta(port_operation, is_agricultural, is_animal_product)
+    target_items = _build_checklist_meta(port_operation, is_agricultural, is_animal_product, conn=cursor.connection)
     target_codes = [it["doc_type"] for it in target_items]
-    existing_codes = [r["doc_type"] for r in old_rows]
 
+    if preserve_non_matching_with_files:
+        dt_map = get_document_type_map(include_special=False, conn=cursor.connection)
+        target_set = set(target_codes)
+        for r in old_rows:
+            dt = r["doc_type"]
+            if dt in target_set or dt not in dt_map:
+                continue
+            cursor.execute(
+                "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND deleted_at IS NULL",
+                (vessel_id, dt),
+            )
+            if int(cursor.fetchone()["cnt"] or 0) > 0:
+                target_items.append(
+                    {
+                        "doc_type": dt,
+                        "doc_name": dt_map[dt]["vn_name"],
+                        "en_name": dt_map[dt]["en_name"],
+                        "purpose_vi": dt_map[dt]["purpose_vi"],
+                        "purpose_en": dt_map[dt]["purpose_en"],
+                        "requires_count_match": 0,
+                    }
+                )
+                target_codes.append(dt)
+                target_set.add(dt)
+
+    existing_codes = [r["doc_type"] for r in old_rows]
+    existing_names = {r["doc_type"]: r["doc_name"] for r in old_rows}
     if existing_codes == target_codes:
+        for it in target_items:
+            if existing_names.get(it["doc_type"]) != it["doc_name"]:
+                cursor.execute(
+                    "UPDATE checklist_items SET doc_name = ? WHERE vessel_id = ? AND doc_type = ?",
+                    (it["doc_name"], vessel_id, it["doc_type"]),
+                )
         return
 
     cursor.execute("DELETE FROM checklist_items WHERE vessel_id = ?", (vessel_id,))
@@ -551,9 +749,16 @@ def _migrate_legacy_data_if_needed() -> None:
 
         cursor.execute("SELECT doc_type FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vid,))
         existing_codes = [r["doc_type"] for r in cursor.fetchall()]
-        expected_codes = get_checklist_codes_for_vessel(norm_op, is_agri, is_animal)
+        expected_codes = get_checklist_codes_for_vessel(norm_op, is_agri, is_animal, conn=conn)
         if existing_codes != expected_codes:
-            _sync_vessel_checklist_rows(cursor, vid, norm_op, is_agri, is_animal)
+            _sync_vessel_checklist_rows(
+                cursor,
+                vid,
+                norm_op,
+                is_agri,
+                is_animal,
+                preserve_non_matching_with_files=True,
+            )
             vessels_to_recalc.append(vid)
 
     conn.commit()
@@ -672,6 +877,22 @@ def init_db() -> None:
     """)
 
     cursor.execute("""
+        CREATE TABLE IF NOT EXISTS document_types (
+            code TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            apply_loading INTEGER NOT NULL DEFAULT 1,
+            apply_discharging INTEGER NOT NULL DEFAULT 1,
+            condition_type TEXT NOT NULL DEFAULT 'NONE',
+            sort_order INTEGER NOT NULL DEFAULT 100,
+            is_system INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT DEFAULT 'system',
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+    cursor.execute("""
         CREATE TABLE IF NOT EXISTS keyword_rules (
             doc_type TEXT PRIMARY KEY,
             primary_keywords TEXT NOT NULL DEFAULT '[]',
@@ -737,6 +958,27 @@ def init_db() -> None:
                 (u["username"], u["full_name"], hash_password(u["password"]), u["role"], now_str),
             )
 
+    # Seed bảng danh mục mã chuẩn động document_types (21 mã hệ thống với is_system = 1, bảo toàn dữ liệu hiện có)
+    for dt_item in DEFAULT_SYSTEM_DOC_TYPES:
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO document_types (
+                code, name, description, apply_loading, apply_discharging,
+                condition_type, sort_order, is_system, is_active, created_by, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'system', ?)
+            """,
+            (
+                dt_item["code"],
+                dt_item["name"],
+                dt_item["description"],
+                dt_item["apply_loading"],
+                dt_item["apply_discharging"],
+                dt_item["condition_type"],
+                dt_item["sort_order"],
+                now_str,
+            ),
+        )
+
     # Seed / đồng bộ bảng từ khóa động keyword_rules (bảo toàn 100% quy tắc do Admin tự chỉnh)
     default_kw_rules = get_default_keyword_rules()
     for doc_code in ALL_STANDARD_DOC_CODES:
@@ -744,7 +986,10 @@ def init_db() -> None:
         p_json = json.dumps(cfg["primary_keywords"], ensure_ascii=False)
         s_json = json.dumps(cfg["secondary_keywords"], ensure_ascii=False)
         e_json = json.dumps(cfg["exclude_keywords"], ensure_ascii=False)
-        cursor.execute("SELECT updated_by FROM keyword_rules WHERE doc_type = ?", (doc_code,))
+        cursor.execute(
+            "SELECT primary_keywords, secondary_keywords, exclude_keywords, updated_by FROM keyword_rules WHERE doc_type = ?",
+            (doc_code,),
+        )
         existing_kr = cursor.fetchone()
         if not existing_kr:
             cursor.execute(
@@ -763,6 +1008,44 @@ def init_db() -> None:
                 """,
                 (p_json, s_json, e_json, doc_code),
             )
+        elif doc_code in SAFE_MERGE_DEFAULT_KEYWORDS:
+            # Hợp nhất an toàn các từ khóa bổ sung bắt buộc vào DB cũ (KHÔNG xóa/ghi đè từ khóa Admin đã thêm)
+            merge_cfg = SAFE_MERGE_DEFAULT_KEYWORDS[doc_code]
+            try:
+                cur_p = json.loads(existing_kr["primary_keywords"] or "[]")
+                cur_s = json.loads(existing_kr["secondary_keywords"] or "[]")
+                cur_e = json.loads(existing_kr["exclude_keywords"] or "[]")
+            except Exception:
+                cur_p, cur_s, cur_e = list(cfg["primary_keywords"]), list(cfg["secondary_keywords"]), list(cfg["exclude_keywords"])
+
+            def _merge_missing(existing_list: List[str], required_items: List[str]) -> Tuple[List[str], bool]:
+                seen_up = {str(x).strip().upper() for x in existing_list}
+                out_list = list(existing_list)
+                changed = False
+                for req in required_items:
+                    if req.strip().upper() not in seen_up:
+                        out_list.append(req)
+                        seen_up.add(req.strip().upper())
+                        changed = True
+                return out_list, changed
+
+            new_p, ch_p = _merge_missing(cur_p, merge_cfg.get("primary_keywords", []))
+            new_s, ch_s = _merge_missing(cur_s, merge_cfg.get("secondary_keywords", []))
+            new_e, ch_e = _merge_missing(cur_e, merge_cfg.get("exclude_keywords", []))
+            if ch_p or ch_s or ch_e:
+                cursor.execute(
+                    """
+                    UPDATE keyword_rules
+                    SET primary_keywords = ?, secondary_keywords = ?, exclude_keywords = ?
+                    WHERE doc_type = ?
+                    """,
+                    (
+                        json.dumps(new_p, ensure_ascii=False),
+                        json.dumps(new_s, ensure_ascii=False),
+                        json.dumps(new_e, ensure_ascii=False),
+                        doc_code,
+                    ),
+                )
 
     conn.commit()
     conn.close()
@@ -1013,7 +1296,7 @@ def create_vessel(
     )
     vessel_id = cursor.lastrowid
 
-    for item in _build_checklist_meta(v_op_code, bool(is_agri_int), bool(is_animal_int)):
+    for item in _build_checklist_meta(v_op_code, bool(is_agri_int), bool(is_animal_int), conn=conn):
         cursor.execute(
             """
             INSERT INTO checklist_items (
@@ -1231,7 +1514,10 @@ def recalculate_vessel_status(vessel_id: int) -> Dict[str, Any]:
 
     total_files = len(files)
     all_wrong_vessel_files = [f for f in files if f["is_wrong_vessel"] == 1]
-    wrong_mismatch_files = [f for f in all_wrong_vessel_files if f.get("error_code") != "UNVERIFIED_VESSEL"]
+    wrong_mismatch_files = [
+        f for f in all_wrong_vessel_files if f.get("error_code") not in ("UNVERIFIED_VESSEL", "OCR_ERROR")
+    ]
+    ocr_error_files = [f for f in all_wrong_vessel_files if f.get("error_code") == "OCR_ERROR"]
     unverified_vessel_files = [f for f in all_wrong_vessel_files if f.get("error_code") == "UNVERIFIED_VESSEL"]
     unclassified_files = [
         f
@@ -1286,6 +1572,8 @@ def recalculate_vessel_status(vessel_id: int) -> Dict[str, Any]:
         warn_parts = []
         if wrong_mismatch_files:
             warn_parts.append(f"{len(wrong_mismatch_files)} chứng từ sai tên tàu")
+        if ocr_error_files:
+            warn_parts.append(f"{len(ocr_error_files)} chứng từ lỗi OCR bản scan")
         if unverified_vessel_files:
             warn_parts.append(f"{len(unverified_vessel_files)} chứng từ chưa xác minh tên tàu")
         status_summary = "Cần xử lý · " + " · ".join(warn_parts)
@@ -1317,7 +1605,10 @@ def recalculate_vessel_status(vessel_id: int) -> Dict[str, Any]:
     return get_vessel_detail(vessel_id)
 
 
-def _sanitize_file_for_response(r: sqlite3.Row) -> Dict[str, Any]:
+def _sanitize_file_for_response(
+    r: sqlite3.Row,
+    doc_type_map: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """Chuyển đổi bản ghi file sang JSON-safe dict, tuyệt đối không lộ đường dẫn vật lý."""
     f_dict = dict(r)
     f_dict.pop("file_path", None)
@@ -1325,9 +1616,10 @@ def _sanitize_file_for_response(r: sqlite3.Row) -> Dict[str, Any]:
         f_dict["extracted_codes"] = json.loads(f_dict.pop("extracted_codes_json", "[]") or "[]")
     except Exception:
         f_dict["extracted_codes"] = []
-    info = DOC_TYPE_INFO.get(f_dict["doc_type"], {})
+    dt_map = doc_type_map if doc_type_map is not None else get_document_type_map(include_special=True)
+    info = dt_map.get(f_dict["doc_type"], DOC_TYPE_INFO.get(f_dict["doc_type"], {}))
     f_dict["doc_type_name"] = info.get("en_name", info.get("name", f_dict["doc_type"]))
-    f_dict["doc_type_vn_name"] = info.get("vn_name", f_dict["doc_type"])
+    f_dict["doc_type_vn_name"] = info.get("vn_name", info.get("name", f_dict["doc_type"]))
     f_dict["sub_folder"] = sanitize_sub_folder(f_dict.get("sub_folder") or "")
     f_dict["download_url"] = f"/api/files/{f_dict['id']}/download"
     return f_dict
@@ -1395,11 +1687,25 @@ def get_vessel_detail(vessel_id: int, include_deleted: bool = False) -> Dict[str
         vessel["alert_enabled"] if vessel.get("alert_enabled") is not None else 1
     )
 
+    dt_map = get_document_type_map(include_special=True, conn=conn)
+
     cursor.execute("SELECT * FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
     checklist = [dict(r) for r in cursor.fetchall()]
+    checklist.sort(
+        key=lambda it: (
+            _doc_type_sort_key_for_port(
+                dt_map.get(
+                    it["doc_type"],
+                    {"code": it["doc_type"], "sort_order": 9999, "is_system": 0},
+                ),
+                v_op_code,
+            ),
+            int(it.get("id") or 0),
+        )
+    )
 
     cursor.execute("SELECT * FROM uploaded_files WHERE vessel_id = ? AND deleted_at IS NULL ORDER BY id ASC", (vessel_id,))
-    files = [_sanitize_file_for_response(r) for r in cursor.fetchall()]
+    files = [_sanitize_file_for_response(r, doc_type_map=dt_map) for r in cursor.fetchall()]
 
     conn.close()
 
@@ -1421,11 +1727,11 @@ def get_vessel_detail(vessel_id: int, include_deleted: bool = False) -> Dict[str
 
     for item in checklist:
         d_type = item["doc_type"]
-        d_info = DOC_TYPE_INFO.get(d_type, {})
-        item["doc_name"] = d_info.get("vn_name", item["doc_name"])
+        d_info = dt_map.get(d_type, DOC_TYPE_INFO.get(d_type, {}))
+        item["doc_name"] = d_info.get("vn_name", d_info.get("name", item["doc_name"]))
         item["doc_name_en"] = d_info.get("en_name", d_info.get("name", item["doc_name"]))
-        item["purpose_vi"] = d_info.get("purpose_vi", "")
-        item["purpose_en"] = d_info.get("purpose_en", "")
+        item["purpose_vi"] = d_info.get("purpose_vi", d_info.get("description", ""))
+        item["purpose_en"] = d_info.get("purpose_en", d_info.get("description", ""))
         item["files"] = [f for f in files if f["doc_type"] == d_type and f["is_wrong_vessel"] == 0]
         item["pending_files"] = [f for f in wrong_vessel_files if f["doc_type"] == d_type]
         m_info = _build_standardized_match_info(item, item["pending_files"])
@@ -1767,13 +2073,14 @@ def get_trash_contents() -> Dict[str, Any]:
         ORDER BY f.deleted_at DESC, f.id DESC
         """
     )
+    dt_map_trash = get_document_type_map(include_special=True, conn=conn)
     trashed_files_raw = [dict(r) for r in cursor.fetchall()]
     conn.close()
 
     trashed_files: List[Dict[str, Any]] = []
     for f in trashed_files_raw:
         days_left, exp_iso, _ = _calc_trash_retention(f.get("deleted_at"), TRASH_RETENTION_DAYS)
-        info = DOC_TYPE_INFO.get(f["doc_type"], {})
+        info = dt_map_trash.get(f["doc_type"], DOC_TYPE_INFO.get(f["doc_type"], {}))
         trashed_files.append(
             {
                 "id": f["id"],
@@ -1916,7 +2223,7 @@ def empty_trash() -> Dict[str, Any]:
     }
 
 
-# ==================== DYNAMIC KEYWORD RULES MANAGEMENT (ADMIN) ====================
+# ==================== DYNAMIC DOCUMENT TYPES & KEYWORD RULES MANAGEMENT (ADMIN) ====================
 
 def _clean_keyword_list(items: List[str]) -> List[str]:
     out: List[str] = []
@@ -1932,47 +2239,77 @@ def _clean_keyword_list(items: List[str]) -> List[str]:
     return out
 
 
-def get_all_keyword_rules() -> List[Dict[str, Any]]:
-    """Trả về danh sách bộ từ khóa nhận diện cho tất cả 21 loại chứng từ chuẩn."""
+def get_all_document_types(include_inactive: bool = False) -> List[Dict[str, Any]]:
+    """Trả về toàn bộ danh mục Mã chuẩn chứng từ động kèm phạm vi Xếp/Dỡ, điều kiện, bộ từ khóa & số file đang dùng."""
     defaults = get_default_keyword_rules()
     conn = get_connection()
-    rows = {r["doc_type"]: dict(r) for r in conn.execute("SELECT * FROM keyword_rules").fetchall()}
+    cur = conn.cursor()
+    if include_inactive:
+        cur.execute("SELECT * FROM document_types ORDER BY sort_order ASC, code ASC")
+    else:
+        cur.execute("SELECT * FROM document_types WHERE is_active = 1 ORDER BY sort_order ASC, code ASC")
+    dt_rows = [dict(r) for r in cur.fetchall()]
+
+    kr_rows = {r["doc_type"]: dict(r) for r in cur.execute("SELECT * FROM keyword_rules").fetchall()}
+    file_counts = {
+        r["doc_type"]: int(r["cnt"] or 0)
+        for r in cur.execute(
+            "SELECT doc_type, COUNT(*) AS cnt FROM uploaded_files WHERE deleted_at IS NULL GROUP BY doc_type"
+        ).fetchall()
+    }
     conn.close()
 
     result: List[Dict[str, Any]] = []
-    for code in ALL_STANDARD_DOC_CODES:
-        info = DOC_TYPE_INFO.get(code, {})
+    for dt in dt_rows:
+        code = str(dt["code"]).strip().upper()
+        is_sys = bool(int(dt.get("is_system") or 0))
+        sys_meta = DOC_TYPE_INFO.get(code, {})
         d_cfg = defaults.get(code, {"primary_keywords": [], "secondary_keywords": [], "exclude_keywords": []})
-        r = rows.get(code)
-        if r:
+        kr = kr_rows.get(code)
+        if kr:
             try:
-                p_kw = json.loads(r.get("primary_keywords") or "[]")
-                s_kw = json.loads(r.get("secondary_keywords") or "[]")
-                e_kw = json.loads(r.get("exclude_keywords") or "[]")
+                p_kw = json.loads(kr.get("primary_keywords") or "[]")
+                s_kw = json.loads(kr.get("secondary_keywords") or "[]")
+                e_kw = json.loads(kr.get("exclude_keywords") or "[]")
             except Exception:
                 p_kw = list(d_cfg["primary_keywords"])
                 s_kw = list(d_cfg["secondary_keywords"])
                 e_kw = list(d_cfg["exclude_keywords"])
-            updated_at = r.get("updated_at") or ""
-            updated_by = r.get("updated_by") or "system"
+            kw_updated_at = kr.get("updated_at") or dt.get("updated_at") or ""
+            kw_updated_by = kr.get("updated_by") or dt.get("created_by") or "system"
         else:
             p_kw = list(d_cfg["primary_keywords"])
             s_kw = list(d_cfg["secondary_keywords"])
             e_kw = list(d_cfg["exclude_keywords"])
-            updated_at = ""
-            updated_by = "system"
+            kw_updated_at = dt.get("updated_at") or ""
+            kw_updated_by = dt.get("created_by") or "system"
 
         is_customized = (
-            updated_by != "system"
+            not is_sys
+            or kw_updated_by != "system"
             or p_kw != d_cfg["primary_keywords"]
             or s_kw != d_cfg["secondary_keywords"]
             or e_kw != d_cfg["exclude_keywords"]
         )
+        name_val = str(dt.get("name") or sys_meta.get("vn_name") or code)
+        desc_val = str(dt.get("description") if dt.get("description") is not None else sys_meta.get("purpose_vi", ""))
         result.append(
             {
+                "code": code,
                 "doc_type": code,
-                "doc_name": info.get("vn_name", code),
-                "doc_name_en": info.get("en_name", code),
+                "name": name_val,
+                "doc_name": name_val,
+                "doc_name_en": sys_meta.get("en_name") if (is_sys and name_val == sys_meta.get("vn_name")) else name_val,
+                "description": desc_val,
+                "purpose_vi": desc_val,
+                "apply_loading": bool(int(dt.get("apply_loading") or 0)),
+                "apply_discharging": bool(int(dt.get("apply_discharging") or 0)),
+                "condition_type": str(dt.get("condition_type") or "NONE").upper(),
+                "sort_order": int(dt.get("sort_order") if dt.get("sort_order") is not None else 100),
+                "is_system": is_sys,
+                "is_active": bool(int(dt.get("is_active") if dt.get("is_active") is not None else 1)),
+                "created_by": str(dt.get("created_by") or "system"),
+                "active_file_count": file_counts.get(code, 0),
                 "primary_keywords": p_kw,
                 "secondary_keywords": s_kw,
                 "exclude_keywords": e_kw,
@@ -1980,11 +2317,359 @@ def get_all_keyword_rules() -> List[Dict[str, Any]]:
                 "default_secondary_keywords": d_cfg["secondary_keywords"],
                 "default_exclude_keywords": d_cfg["exclude_keywords"],
                 "is_customized": is_customized,
-                "updated_at": updated_at,
-                "updated_by": updated_by,
+                "updated_at": kw_updated_at or dt.get("updated_at") or "",
+                "updated_by": kw_updated_by,
             }
         )
     return result
+
+
+def create_document_type(
+    code: str,
+    name: str,
+    description: str = "",
+    apply_loading: bool = True,
+    apply_discharging: bool = True,
+    condition_type: str = "NONE",
+    sort_order: Optional[int] = None,
+    primary_keywords: Optional[List[str]] = None,
+    secondary_keywords: Optional[List[str]] = None,
+    exclude_keywords: Optional[List[str]] = None,
+    apply_to_existing_vessels: bool = True,
+    created_by: str = "admin",
+) -> Dict[str, Any]:
+    """Tạo mới 1 Mã chuẩn chứng từ động, tự tạo bộ keyword_rules và bổ sung vào các tàu đang mở phù hợp."""
+    norm_code = normalize_doc_code(code)
+    if not norm_code or len(norm_code) < 2 or len(norm_code) > 50 or not re.fullmatch(r"[A-Z0-9_]+", norm_code):
+        raise ValueError("Mã chuẩn không hợp lệ (chỉ gồm chữ in hoa A-Z, số 0-9 và dấu gạch dưới '_', tối thiểu 2 ký tự).")
+    if norm_code in RESERVED_DOC_CODES:
+        raise ValueError(f"Mã '{norm_code}' là mã hệ thống đặc biệt, không thể sử dụng.")
+
+    clean_name = re.sub(r"\s+", " ", (name or "").strip())
+    if not clean_name:
+        raise ValueError("Tên chứng từ không được để trống.")
+    clean_desc = re.sub(r"\s+", " ", (description or "").strip())
+
+    load_int = 1 if apply_loading else 0
+    disch_int = 1 if apply_discharging else 0
+    if load_int == 0 and disch_int == 0:
+        raise ValueError("Bắt buộc chọn ít nhất 1 phạm vi áp dụng (Cảng xếp hàng hoặc Cảng dỡ hàng).")
+
+    cond_up = str(condition_type or "NONE").strip().upper()
+    if cond_up not in VALID_CONDITION_TYPES:
+        raise ValueError("Điều kiện áp dụng không hợp lệ (NONE, AGRICULTURAL hoặc ANIMAL).")
+
+    p_clean = _clean_keyword_list(primary_keywords or [])
+    s_clean = _clean_keyword_list(secondary_keywords or [])
+    e_clean = _clean_keyword_list(exclude_keywords or [])
+    now_str = now_utc_iso()
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT code FROM document_types WHERE code = ?", (norm_code,))
+    if cursor.fetchone():
+        conn.close()
+        raise ValueError(f"Mã chuẩn '{norm_code}' đã tồn tại trong hệ thống.")
+
+    if sort_order is None:
+        max_so_row = cursor.execute("SELECT COALESCE(MAX(sort_order), 210) AS mx FROM document_types").fetchone()
+        eff_sort_order = int(max_so_row["mx"] or 210) + 10
+    else:
+        eff_sort_order = int(sort_order)
+
+    cursor.execute(
+        """
+        INSERT INTO document_types (
+            code, name, description, apply_loading, apply_discharging,
+            condition_type, sort_order, is_system, is_active, created_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+        """,
+        (
+            norm_code,
+            clean_name,
+            clean_desc,
+            load_int,
+            disch_int,
+            cond_up,
+            eff_sort_order,
+            created_by or "admin",
+            now_str,
+        ),
+    )
+    cursor.execute(
+        """
+        INSERT INTO keyword_rules (doc_type, primary_keywords, secondary_keywords, exclude_keywords, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(doc_type) DO UPDATE SET
+            primary_keywords = excluded.primary_keywords,
+            secondary_keywords = excluded.secondary_keywords,
+            exclude_keywords = excluded.exclude_keywords,
+            updated_at = excluded.updated_at,
+            updated_by = excluded.updated_by
+        """,
+        (
+            norm_code,
+            json.dumps(p_clean, ensure_ascii=False),
+            json.dumps(s_clean, ensure_ascii=False),
+            json.dumps(e_clean, ensure_ascii=False),
+            now_str,
+            created_by or "admin",
+        ),
+    )
+
+    affected_vessel_ids: List[int] = []
+    if apply_to_existing_vessels:
+        dt_meta = {
+            "apply_loading": load_int,
+            "apply_discharging": disch_int,
+            "condition_type": cond_up,
+        }
+        cursor.execute(
+            "SELECT id, port_operation, is_agricultural, is_animal_product FROM vessels WHERE deleted_at IS NULL"
+        )
+        for v_row in cursor.fetchall():
+            if not _vessel_matches_doc_type(
+                v_row["port_operation"],
+                bool(v_row["is_agricultural"]),
+                bool(v_row["is_animal_product"]),
+                dt_meta,
+            ):
+                continue
+            vid = int(v_row["id"])
+            cursor.execute(
+                "SELECT id FROM checklist_items WHERE vessel_id = ? AND doc_type = ?",
+                (vid, norm_code),
+            )
+            if not cursor.fetchone():
+                cursor.execute(
+                    """
+                    INSERT INTO checklist_items (
+                        vessel_id, doc_type, doc_name, is_required,
+                        requires_count_match, expected_count, actual_count,
+                        file_count, status, note, is_manual_verified
+                    ) VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'MISSING', '✕ Chưa nộp', 0)
+                    """,
+                    (vid, norm_code, clean_name),
+                )
+                affected_vessel_ids.append(vid)
+
+    conn.commit()
+    conn.close()
+    invalidate_keyword_rules_cache()
+
+    for vid in affected_vessel_ids:
+        recalculate_vessel_status(vid)
+
+    created_item = next((x for x in get_all_document_types() if x["code"] == norm_code), {})
+    return {
+        "doc_type": created_item,
+        "affected_vessels_count": len(affected_vessel_ids),
+    }
+
+
+def update_document_type(
+    code: str,
+    name: str,
+    description: str = "",
+    apply_loading: bool = True,
+    apply_discharging: bool = True,
+    condition_type: str = "NONE",
+    sort_order: Optional[int] = None,
+    primary_keywords: Optional[List[str]] = None,
+    secondary_keywords: Optional[List[str]] = None,
+    exclude_keywords: Optional[List[str]] = None,
+    apply_to_existing_vessels: bool = True,
+    updated_by: str = "admin",
+) -> Dict[str, Any]:
+    """Cập nhật thông tin & phạm vi Cảng xếp/dỡ của 1 mã chuẩn; khi đồng bộ tàu cũ, tuyệt đối KHÔNG gỡ dòng đã có file."""
+    norm_code = (code or "").strip().upper()
+    clean_name = re.sub(r"\s+", " ", (name or "").strip())
+    if not clean_name:
+        raise ValueError("Tên chứng từ không được để trống.")
+    clean_desc = re.sub(r"\s+", " ", (description or "").strip())
+
+    load_int = 1 if apply_loading else 0
+    disch_int = 1 if apply_discharging else 0
+    if load_int == 0 and disch_int == 0:
+        raise ValueError("Bắt buộc chọn ít nhất 1 phạm vi áp dụng (Cảng xếp hàng hoặc Cảng dỡ hàng).")
+
+    cond_up = str(condition_type or "NONE").strip().upper()
+    if cond_up not in VALID_CONDITION_TYPES:
+        raise ValueError("Điều kiện áp dụng không hợp lệ (NONE, AGRICULTURAL hoặc ANIMAL).")
+
+    now_str = now_utc_iso()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM document_types WHERE code = ?", (norm_code,))
+    existing = cursor.fetchone()
+    if not existing:
+        conn.close()
+        raise KeyError(f"Không tìm thấy mã chứng từ '{norm_code}'.")
+
+    eff_sort_order = int(sort_order) if sort_order is not None else int(existing["sort_order"] or 100)
+    cursor.execute(
+        """
+        UPDATE document_types
+        SET name = ?, description = ?, apply_loading = ?, apply_discharging = ?,
+            condition_type = ?, sort_order = ?, updated_at = ?
+        WHERE code = ?
+        """,
+        (clean_name, clean_desc, load_int, disch_int, cond_up, eff_sort_order, now_str, norm_code),
+    )
+    cursor.execute(
+        "UPDATE checklist_items SET doc_name = ? WHERE doc_type = ?",
+        (clean_name, norm_code),
+    )
+
+    if primary_keywords is not None or secondary_keywords is not None or exclude_keywords is not None:
+        cursor.execute("SELECT primary_keywords, secondary_keywords, exclude_keywords FROM keyword_rules WHERE doc_type = ?", (norm_code,))
+        cur_kr = cursor.fetchone()
+        p_val = _clean_keyword_list(primary_keywords) if primary_keywords is not None else (json.loads(cur_kr["primary_keywords"]) if cur_kr else [])
+        s_val = _clean_keyword_list(secondary_keywords) if secondary_keywords is not None else (json.loads(cur_kr["secondary_keywords"]) if cur_kr else [])
+        e_val = _clean_keyword_list(exclude_keywords) if exclude_keywords is not None else (json.loads(cur_kr["exclude_keywords"]) if cur_kr else [])
+        cursor.execute(
+            """
+            INSERT INTO keyword_rules (doc_type, primary_keywords, secondary_keywords, exclude_keywords, updated_at, updated_by)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(doc_type) DO UPDATE SET
+                primary_keywords = excluded.primary_keywords,
+                secondary_keywords = excluded.secondary_keywords,
+                exclude_keywords = excluded.exclude_keywords,
+                updated_at = excluded.updated_at,
+                updated_by = excluded.updated_by
+            """,
+            (
+                norm_code,
+                json.dumps(p_val, ensure_ascii=False),
+                json.dumps(s_val, ensure_ascii=False),
+                json.dumps(e_val, ensure_ascii=False),
+                now_str,
+                updated_by or "admin",
+            ),
+        )
+
+    affected_vessel_ids: List[int] = []
+    preserved_with_files_count = 0
+    if apply_to_existing_vessels:
+        dt_meta = {
+            "apply_loading": load_int,
+            "apply_discharging": disch_int,
+            "condition_type": cond_up,
+        }
+        cursor.execute(
+            "SELECT id, port_operation, is_agricultural, is_animal_product FROM vessels WHERE deleted_at IS NULL"
+        )
+        for v_row in cursor.fetchall():
+            vid = int(v_row["id"])
+            should_have = _vessel_matches_doc_type(
+                v_row["port_operation"],
+                bool(v_row["is_agricultural"]),
+                bool(v_row["is_animal_product"]),
+                dt_meta,
+            )
+            cursor.execute(
+                "SELECT id FROM checklist_items WHERE vessel_id = ? AND doc_type = ?",
+                (vid, norm_code),
+            )
+            has_row = cursor.fetchone()
+            if should_have and not has_row:
+                cursor.execute(
+                    """
+                    INSERT INTO checklist_items (
+                        vessel_id, doc_type, doc_name, is_required,
+                        requires_count_match, expected_count, actual_count,
+                        file_count, status, note, is_manual_verified
+                    ) VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'MISSING', '✕ Chưa nộp', 0)
+                    """,
+                    (vid, norm_code, clean_name),
+                )
+                affected_vessel_ids.append(vid)
+            elif not should_have and has_row:
+                # CHỈ gỡ dòng checklist ở tàu không còn phù hợp nếu dòng đó CHƯA có file nào được nộp!
+                cursor.execute(
+                    "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND deleted_at IS NULL",
+                    (vid, norm_code),
+                )
+                active_f_cnt = int(cursor.fetchone()["cnt"] or 0)
+                if active_f_cnt == 0:
+                    cursor.execute(
+                        "DELETE FROM checklist_items WHERE vessel_id = ? AND doc_type = ?",
+                        (vid, norm_code),
+                    )
+                    affected_vessel_ids.append(vid)
+                else:
+                    preserved_with_files_count += 1
+
+    conn.commit()
+    conn.close()
+    invalidate_keyword_rules_cache()
+
+    for vid in affected_vessel_ids:
+        recalculate_vessel_status(vid)
+
+    updated_item = next((x for x in get_all_document_types() if x["code"] == norm_code), {})
+    return {
+        "doc_type": updated_item,
+        "affected_vessels_count": len(affected_vessel_ids),
+        "preserved_with_files_count": preserved_with_files_count,
+    }
+
+
+def delete_document_type(code: str) -> Dict[str, Any]:
+    """
+    Xóa mã chứng từ tự tạo (is_system == 0):
+    - Chặn xóa 21 mã mặc định hệ thống (is_system == 1).
+    - Chặn xóa nếu đang có file chưa xóa mềm gắn với mã này (báo rõ số lượng file).
+    - Xóa mã khỏi document_types, keyword_rules và dọn các dòng checklist rỗng tương ứng.
+    """
+    norm_code = (code or "").strip().upper()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM document_types WHERE code = ?", (norm_code,))
+    existing = cursor.fetchone()
+    if not existing:
+        conn.close()
+        raise KeyError(f"Không tìm thấy mã chứng từ '{norm_code}'.")
+
+    if int(existing["is_system"] or 0) == 1:
+        conn.close()
+        raise ValueError(f"Không thể xóa mã chuẩn mặc định của hệ thống ('{norm_code}').")
+
+    cursor.execute(
+        "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE doc_type = ? AND deleted_at IS NULL",
+        (norm_code,),
+    )
+    in_use_cnt = int(cursor.fetchone()["cnt"] or 0)
+    if in_use_cnt > 0:
+        conn.close()
+        raise ValueError(
+            f"Không thể xóa mã '{norm_code}' vì hiện có {in_use_cnt} chứng từ đang sử dụng mã này. "
+            f"Vui lòng chuyển loại hoặc xóa các chứng từ đó trước."
+        )
+
+    cursor.execute("SELECT DISTINCT vessel_id FROM checklist_items WHERE doc_type = ?", (norm_code,))
+    affected_vids = [int(r["vessel_id"]) for r in cursor.fetchall()]
+
+    cursor.execute("DELETE FROM checklist_items WHERE doc_type = ?", (norm_code,))
+    cursor.execute("DELETE FROM keyword_rules WHERE doc_type = ?", (norm_code,))
+    cursor.execute("DELETE FROM document_types WHERE code = ?", (norm_code,))
+    conn.commit()
+    conn.close()
+    invalidate_keyword_rules_cache()
+
+    for vid in affected_vids:
+        recalculate_vessel_status(vid)
+
+    return {
+        "deleted_code": norm_code,
+        "deleted_name": existing["name"],
+        "affected_vessels_count": len(affected_vids),
+    }
+
+
+def get_all_keyword_rules() -> List[Dict[str, Any]]:
+    """Trả về danh sách bộ từ khóa nhận diện cho toàn bộ mã chuẩn động (21 mã hệ thống + mã tự tạo)."""
+    return get_all_document_types(include_inactive=False)
 
 
 def update_keyword_rule(
@@ -1996,7 +2681,8 @@ def update_keyword_rule(
 ) -> Dict[str, Any]:
     """Lưu cập nhật 3 nhóm từ khóa (Primary / Secondary / Exclude) cho 1 loại chứng từ và làm mới cache ngay lập tức."""
     code = (doc_type or "").strip().upper()
-    if code not in ALL_STANDARD_DOC_CODES:
+    active_codes = set(get_active_standard_doc_codes())
+    if code not in active_codes:
         raise ValueError(f"Mã chứng từ không hợp lệ: {code}")
 
     p_clean = _clean_keyword_list(primary_keywords)
@@ -2038,7 +2724,8 @@ def update_keyword_rule(
 def reset_keyword_rule(doc_type: str, updated_by: str = "system") -> Dict[str, Any]:
     """Khôi phục mặc định 3 nhóm từ khóa cho 1 loại chứng từ."""
     code = (doc_type or "").strip().upper()
-    if code not in ALL_STANDARD_DOC_CODES:
+    active_codes = set(get_active_standard_doc_codes())
+    if code not in active_codes:
         raise ValueError(f"Mã chứng từ không hợp lệ: {code}")
     defaults = get_default_keyword_rules().get(
         code, {"primary_keywords": [], "secondary_keywords": [], "exclude_keywords": []}
@@ -2074,7 +2761,7 @@ def reset_keyword_rule(doc_type: str, updated_by: str = "system") -> Dict[str, A
 
 
 def reset_all_keyword_rules(updated_by: str = "system") -> List[Dict[str, Any]]:
-    """Khôi phục toàn bộ 21 bộ từ khóa về mặc định."""
+    """Khôi phục toàn bộ 21 bộ từ khóa hệ thống về mặc định (giữ nguyên từ khóa của các mã tự tạo)."""
     defaults = get_default_keyword_rules()
     now_str = now_utc_iso()
     conn = get_connection()

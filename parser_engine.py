@@ -840,6 +840,9 @@ _VESSEL_FORBIDDEN_PHRASES = (
     "PESAWAT UDARA",
     "NAMA KAPAL",
     "JKAPAL",
+    "TEMPATAN",
+    "ABTEMPATAN",
+    "LOCAL CRAFT",
 )
 
 _NON_VESSEL_FIRST_WORDS = {
@@ -2283,21 +2286,23 @@ def extract_vessel_candidates(text: str) -> List[str]:
     for l_idx, ln in enumerate(lines_list):
         if re.search(r"\bNAMA\s+KAPAL\b", ln):
             after_nk = re.split(r"\bNAMA\s+KAPAL\b", ln, maxsplit=1)[1].strip(" :-|=")
-            if after_nk:
-                _add(after_nk)
-            if l_idx + 1 < len(lines_list):
-                nxt = lines_list[l_idx + 1].strip()
-                if re.fullmatch(r"(?:SHIP(?:'S)?\s+NAME|VESSEL(?:'S)?\s+NAME)", nxt):
-                    if l_idx + 2 < len(lines_list):
-                        _add(lines_list[l_idx + 2].strip())
-                else:
-                    _add(nxt)
+            if "/" not in after_nk:
+                if after_nk:
+                    _add(after_nk)
+                elif l_idx + 1 < len(lines_list):
+                    nxt = lines_list[l_idx + 1].strip()
+                    if re.fullmatch(r"(?:SHIP(?:'S)?\s+NAME|VESSEL(?:'S)?\s+NAME)", nxt):
+                        if l_idx + 2 < len(lines_list):
+                            _add(lines_list[l_idx + 2].strip())
+                    else:
+                        _add(nxt)
         elif re.search(r"\b(?:1\.1\s+)?NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)\b", ln):
             after_ns = re.split(r"\b(?:1\.1\s+)?NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)\b", ln, maxsplit=1)[1].strip(" :-|=")
-            if after_ns:
-                _add(after_ns)
-            elif l_idx + 1 < len(lines_list):
-                _add(lines_list[l_idx + 1].strip())
+            if "/" not in after_ns:
+                if after_ns:
+                    _add(after_ns)
+                elif l_idx + 1 < len(lines_list):
+                    _add(lines_list[l_idx + 1].strip())
 
     for m in _STRICT_LABEL_VESSEL_RE.finditer(upper_lines_txt):
         _add(m.group(1))
@@ -2439,10 +2444,31 @@ def verify_vessel_in_document(
         else:
             conflicting_candidates.append(cand)
 
-    # Trường hợp 1 (Positive-First)
-    if matching_candidates:
+# Tính trước xem tên tàu mục tiêu có thật sự xuất hiện trong văn bản không
+    effective_raw_chars = raw_char_count if raw_char_count is not None else _meaningful_char_count(text_stripped)
+    is_scan_pdf = effective_raw_chars < 20
+
+    if is_scan_pdf:
+        target_found_in_text = False
+    elif target_norm in _AMBIGUOUS_SINGLE_WORD_VESSELS:
+        target_found_in_text = _exact_uppercase_word_in(target_norm, text_stripped)
+    else:
+        target_found_in_text = _whole_phrase_in(target_norm, norm_full_text)
+        if not target_found_in_text and len(target_compact) >= 5:
+            full_compact = re.sub(r"\s+", "", norm_full_text)
+            if target_compact in full_compact:
+                target_found_in_text = True
+
+    # Chặn trường hợp tên tàu mục tiêu là chuỗi con của 1 tàu khác trong file (VD: 'BINH HOA' nằm trong 'BINH HOA 02')
+    has_superstring_conflict = any(
+        _whole_phrase_in(target_norm, normalize_vessel_name(c))
+        for c in conflicting_candidates
+    )
+
+    # Trường hợp 1 (Positive-First thực sự)
+    if matching_candidates or (target_found_in_text and not has_superstring_conflict):
         return {
-            "detected_vessel_name": matching_candidates[0],
+            "detected_vessel_name": matching_candidates[0] if matching_candidates else current_vessel_name,
             "is_wrong_vessel": 0,
             "error_code": "",
             "error_message": "",
@@ -2465,49 +2491,13 @@ def verify_vessel_in_document(
         }
 
     # Trường hợp 3 (Fail-Closed)
-    effective_raw_chars = raw_char_count if raw_char_count is not None else _meaningful_char_count(text_stripped)
-    is_scan_pdf = effective_raw_chars < 20
-
-    if is_scan_pdf:
-        if target_found_in_filename:
-            return {
-                "detected_vessel_name": current_vessel_name,
-                "is_wrong_vessel": 0,
-                "error_code": "",
-                "error_message": "",
-                "target_found_in_text": False,
-                "vessel_status": "MATCHED",
-                "vessel_candidates": candidates,
-            }
-        return {
-            "detected_vessel_name": "",
-            "is_wrong_vessel": 1,
-            "error_code": "UNVERIFIED_VESSEL",
-            "error_message": (
-                f"Không tìm thấy tên tàu {current_vessel_name} trong nội dung file "
-                f"— Vui lòng kiểm tra và xác nhận thủ công"
-            ),
-            "target_found_in_text": False,
-            "vessel_status": "UNVERIFIED_VESSEL",
-            "vessel_candidates": candidates,
-        }
-
-    if target_norm in _AMBIGUOUS_SINGLE_WORD_VESSELS:
-        target_found_in_text = _exact_uppercase_word_in(target_norm, text_stripped)
-    else:
-        target_found_in_text = _whole_phrase_in(target_norm, norm_full_text)
-        if not target_found_in_text and len(target_compact) >= 5:
-            full_compact = re.sub(r"\s+", "", norm_full_text)
-            if target_compact in full_compact:
-                target_found_in_text = True
-
-    if target_found_in_text:
+    if is_scan_pdf and target_found_in_filename:
         return {
             "detected_vessel_name": current_vessel_name,
             "is_wrong_vessel": 0,
             "error_code": "",
             "error_message": "",
-            "target_found_in_text": True,
+            "target_found_in_text": False,
             "vessel_status": "MATCHED",
             "vessel_candidates": candidates,
         }
@@ -2524,7 +2514,6 @@ def verify_vessel_in_document(
         "vessel_status": "UNVERIFIED_VESSEL",
         "vessel_candidates": candidates,
     }
-
 
 def parse_and_validate_file(
     file_path: str,

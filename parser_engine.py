@@ -1,5 +1,10 @@
 import os
 import re
+import gc
+import time
+import json
+import sqlite3
+import threading
 import warnings
 import unicodedata
 from typing import Dict, Any, List, Tuple, Optional
@@ -9,280 +14,664 @@ import fitz  # PyMuPDF
 import openpyxl
 import docx  # python-docx
 
+try:
+    from PIL import Image, ImageOps, ImageEnhance
+except Exception:
+    Image = None
+    ImageOps = None
+    ImageEnhance = None
 
-# ==================== BỘ 21 CHỨNG TỪ CHUẨN (LOADING / DISCHARGING + KIỂM DỊCH) ====================
-# Phân loại theo Vùng Trọng Số (Zone-Weighted Scoring):
-# - Vùng 1 (Tiêu đề Trang 1: 15 dòng đầu hoặc 35% ký tự đầu Trang 1): +100 điểm
-# - Vùng 2 (Tên file gốc): +40 điểm
-# - Vùng 3 (Thân Trang 1 - đã cắt bỏ mục Tình trạng hồ sơ / Đính kèm): +10 điểm
-# Ngưỡng tối thiểu: >= 30 điểm; ngược lại trả về UNCLASSIFIED.
-ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
+try:
+    import pytesseract
+except Exception:
+    pytesseract = None
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
+
+IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+OCR_CHAR_THRESHOLD = 40
+OCR_MAX_PDF_PAGES = 2
+OCR_SEMAPHORE = threading.Semaphore(1)
+
+# ==================== BỘ 21 CHỨNG TỪ CHUẨN — DEFAULT KEYWORD RULES ====================
+# Phân loại theo Vùng Trọng Số (Zone-Weighted Scoring) hỗ trợ tùy biến động từ SQLite (keyword_rules):
+# - primary_keywords: Vùng 1 (Tiêu đề Trang 1: 15 dòng đầu hoặc 35% ký tự đầu Trang 1) -> +100 điểm;
+#                     Vùng 2 (Tên file gốc) -> +40 điểm; Vùng 3 (Thân Trang 1) -> +10 điểm.
+# - secondary_keywords: Vùng 1 -> +55 điểm; Vùng 2 (Tên file gốc) -> +35 điểm; Vùng 3 -> +20 điểm.
+# - exclude_keywords: Nếu xuất hiện trên Trang 1 (đã cắt mục đính kèm/ghi chú biên soạn) -> loại bỏ mã này.
+# Ngưỡng tối thiểu: >= 30 điểm; dưới 30 điểm -> UNCLASSIFIED.
+
+DEFAULT_KEYWORD_RULES_LIST: List[Tuple[str, Dict[str, List[str]]]] = [
     (
         "LOA_BL_AUTH",
-        [
-            "LETTER OF AUTHORIZATION",
-            "LETTER OF AUTHORITY",
-            "AUTHORIZATION TO SIGN",
-            "AUTHORIZATION TO STAMP",
-            "SIGN BILL OF LADING",
-            "SIGN B/L",
-            "THƯ ỦY QUYỀN ĐÓNG DẤU",
-            "ỦY QUYỀN ĐÓNG DẤU",
-            "ỦY QUYỀN KÝ VẬN ĐƠN",
-            "ỦY QUYỀN KÝ B/L",
-        ],
+        {
+            "primary_keywords": [
+                "LETTER OF AUTHORIZATION",
+                "LETTER OF AUTHORITY",
+                "AUTHORIZATION TO SIGN",
+                "AUTHORIZATION TO STAMP",
+                "SIGN BILL OF LADING",
+                "SIGN B/L",
+                "THƯ ỦY QUYỀN ĐÓNG DẤU",
+                "ỦY QUYỀN ĐÓNG DẤU",
+                "ỦY QUYỀN KÝ VẬN ĐƠN",
+                "ỦY QUYỀN KÝ B/L",
+            ],
+            "secondary_keywords": [
+                "LOA BL AUTH",
+                "BL AUTH",
+                "STAMPING BILL OF LADING",
+                "ỦY QUYỀN PHÁT HÀNH VẬN ĐƠN",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "LOA",
-        [
-            "LETTER OF APPOINTMENT",
-            "LETTER APPOINTMENT",
-            "AGENCY APPOINTMENT",
-            "APPOINTMENT OF AGENT",
-            "CHỈ ĐỊNH ĐẠI LÝ",
-            "GIẤY ỦY QUYỀN ĐẠI LÝ",
-            "ỦY QUYỀN ĐẠI LÝ",
-        ],
+        {
+            "primary_keywords": [
+                "LETTER OF APPOINTMENT",
+                "LETTER APPOINTMENT",
+                "AGENCY APPOINTMENT",
+                "APPOINTMENT OF AGENT",
+                "APPOINTMENT OF PORT AGENT",
+                "THƯ CHỈ ĐỊNH ĐẠI LÝ",
+                "CHỈ ĐỊNH ĐẠI LÝ",
+                "GIẤY ỦY QUYỀN ĐẠI LÝ",
+                "ỦY QUYỀN ĐẠI LÝ",
+            ],
+            "secondary_keywords": [
+                "PORT AGENT APPOINTMENT",
+                "APPOINTING PORT AGENT",
+                "HEREBY APPOINT",
+            ],
+            "exclude_keywords": [
+                "LETTER OF AUTHORIZATION",
+                "ỦY QUYỀN ĐÓNG DẤU",
+                "AUTHORIZATION TO SIGN",
+                "AUTHORIZATION TO STAMP",
+            ],
+        },
     ),
     (
         "NOA",
-        [
-            "NOTICE OF ARRIVAL",
-            "PRE-ARRIVAL NOTIFICATION",
-            "THÔNG BÁO TÀU ĐẾN CẢNG",
-            "THÔNG BÁO TÀU ĐẾN",
-        ],
+        {
+            "primary_keywords": [
+                "NOTICE OF ARRIVAL",
+                "ARRIVAL NOTICE",
+                "GIẤY BÁO TÀU ĐẾN",
+                "PRE-ARRIVAL NOTIFICATION",
+                "THÔNG BÁO TÀU ĐẾN CẢNG",
+                "THÔNG BÁO TÀU ĐẾN",
+                "1ST NOTICE",
+                "2ND NOTICE",
+                "3RD NOTICE",
+                "FINAL NOTICE OF ARRIVAL",
+            ],
+            "secondary_keywords": [
+                "PRE-ARRIVAL NOTICE",
+                "LẦN THỨ 1 / 1ST NOTICE",
+                "WOULD LIKE TO NOTIFY",
+            ],
+            "exclude_keywords": [
+                "MỚN NƯỚC DỰ KIẾN",
+                "ESTIMATED ARRIVAL DRAFT",
+                "ARRIVAL DRAFT FORM",
+            ],
+        },
     ),
     (
         "SI",
-        [
-            "SHIPPING INSTRUCTIONS",
-            "SHIPPING INSTRUCTION",
-            "CHỈ THỊ GIAO HÀNG",
-        ],
+        {
+            "primary_keywords": [
+                "SHIPPING INSTRUCTIONS",
+                "SHIPPING INSTRUCTION",
+                "CHỈ THỊ GIAO HÀNG",
+                "HƯỚNG DẪN LẬP VẬN ĐƠN",
+            ],
+            "secondary_keywords": [
+                "BILL OF LADING TYPE",
+                "SHIPPING MARK",
+                "DESCRIPTION OF GOODS",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "CARGO_MANIFEST",
-        [
-            "CARGO MANIFEST",
-            "BẢN LƯỢC KHAI HÀNG HÓA",
-            "LƯỢC KHAI HÀNG HÓA",
-        ],
+        {
+            "primary_keywords": [
+                "CARGO MANIFEST",
+                "BẢN LƯỢC KHAI HÀNG HÓA",
+                "LƯỢC KHAI HÀNG HÓA",
+                "BẢN KHAI HÀNG HÓA",
+                "FREIGHT MANIFEST",
+                "INWARD MANIFEST",
+                "OUTWARD MANIFEST",
+            ],
+            "secondary_keywords": [
+                "MANIFEST SUMMARY",
+                "TOTAL B/L",
+            ],
+            "exclude_keywords": [
+                "REPORT OF PORT/AIRPORT CLEARANCE",
+                "SURAT PERSETUJUAN BERLAYAR",
+                "PORT CLEARANCE",
+                "AS PER MANIFEST",
+                "SESUAI MANIFEST",
+            ],
+        },
     ),
     (
         "BILL_OF_LADING",
-        [
-            "BILL OF LADING",
-            "OCEAN BILL",
-            "VẬN ĐƠN ĐƯỜNG BIỂN",
-            "VẬN ĐƠN",
-        ],
+        {
+            "primary_keywords": [
+                "BILL OF LADING",
+                "OCEAN BILL",
+                "NON-NEGOTIABLE BILL",
+                "NN B/L",
+                "NN BIL",
+                "VẬN ĐƠN ĐƯỜNG BIỂN",
+                "VẬN ĐƠN",
+            ],
+            "secondary_keywords": [
+                "CONGENBILL",
+                "SHIPPED ON BOARD",
+                "CLEAN ON BOARD",
+                "B/L NO",
+            ],
+            "exclude_keywords": [
+                "SHIPPING INSTRUCTION",
+                "HƯỚNG DẪN LẬP VẬN ĐƠN",
+                "LETTER OF AUTHORIZATION",
+                "ỦY QUYỀN ĐÓNG DẤU",
+                "AUTHORIZATION TO SIGN",
+            ],
+        },
     ),
     (
         "PHYTOSANITARY",
-        [
-            "PHYTOSANITARY CERTIFICATE",
-            "PHYTOSANITARY",
-            "KIỂM DỊCH THỰC VẬT",
-            "PLANT QUARANTINE",
-        ],
+        {
+            "primary_keywords": [
+                "PHYTOSANITARY CERTIFICATE",
+                "PHYTOSANITARY",
+                "GIẤY CHỨNG NHẬN KIỂM DỊCH THỰC VẬT",
+                "KIỂM DỊCH THỰC VẬT",
+                "PLANT QUARANTINE",
+            ],
+            "secondary_keywords": [
+                "PLANT PROTECTION",
+                "IPPC",
+            ],
+            "exclude_keywords": [
+                "XIN VỊ TRÍ NEO",
+                "CÔNG VĂN XIN NEO",
+                "CHỈ ĐỊNH VỊ TRÍ NEO",
+            ],
+        },
     ),
     (
         "VETERINARY_CERT",
-        [
-            "VETERINARY HEALTH CERTIFICATE",
-            "VETERINARY CERTIFICATE",
-            "ANIMAL HEALTH CERTIFICATE",
-            "KIỂM DỊCH ĐỘNG VẬT",
-            "SẢN PHẨM ĐỘNG VẬT",
-            "ANIMAL QUARANTINE",
-        ],
+        {
+            "primary_keywords": [
+                "VETERINARY HEALTH CERTIFICATE",
+                "VETERINARY CERTIFICATE",
+                "ANIMAL HEALTH CERTIFICATE",
+                "KIỂM DỊCH ĐỘNG VẬT",
+                "SẢN PHẨM ĐỘNG VẬT",
+                "ANIMAL QUARANTINE",
+            ],
+            "secondary_keywords": [
+                "VETERINARY",
+                "ANIMAL ORIGIN",
+                "CHỨNG NHẬN KIỂM DỊCH ĐỘNG VẬT",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "STOWAGE_PLAN",
-        [
-            "STOWAGE PLAN",
-            "HOLD PLAN",
-            "HATCH COVER",
-            "SƠ ĐỒ XẾP HÀNG",
-            "SƠ ĐỒ HẦM HÀNG",
-        ],
+        {
+            "primary_keywords": [
+                "STOWAGE PLAN",
+                "CARGO PLAN",
+                "HOLD PLAN",
+                "BAY PLAN",
+                "HATCH COVER",
+                "SƠ ĐỒ XẾP HÀNG",
+                "SƠ ĐỒ HẦM HÀNG",
+                "SƠ ĐỒ HÀNG HÓA",
+            ],
+            "secondary_keywords": [
+                "DECK ABOVE HATCH",
+                "HOLD BELOW HATCH",
+                "40' BAYS",
+                "20' BAYS",
+                "HOLD NO : 01",
+                "HOLD NO : 02",
+                "HOLD NO: 01",
+                "HOLD NO: 02",
+                "HOLD NO. 1",
+                "HOLD NO. 2",
+                "BAY 22",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "MATES_RECEIPT",
-        [
-            "MATE'S RECEIPT",
-            "MATES RECEIPT",
-            "BIÊN LAI THUYỀN PHÓ",
-        ],
+        {
+            "primary_keywords": [
+                "MATE'S RECEIPT",
+                "MATES RECEIPT",
+                "BIÊN LAI THUYỀN PHÓ",
+            ],
+            "secondary_keywords": [
+                "CHIEF OFFICER RECEIPT",
+                "MATE RECEIPT",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "ANCHORAGE_REQ",
-        [
-            "CÔNG VĂN XIN NEO",
-            "XIN NEO ĐẬU",
-            "ANCHORAGE APPLICATION",
-            "PERMISSION TO ANCHOR",
-            "ĐỀ NGHỊ NEO TÀU",
-            "XIN PHÉP NEO ĐẬU",
-            "ANCHORAGE REQUEST",
-        ],
+        {
+            "primary_keywords": [
+                "CÔNG VĂN XIN NEO",
+                "CV XIN NEO",
+                "XIN VỊ TRÍ NEO",
+                "CHỈ ĐỊNH VỊ TRÍ NEO",
+                "XIN NEO ĐẬU",
+                "ANCHORAGE APPLICATION",
+                "PERMISSION TO ANCHOR",
+                "ĐỀ NGHỊ NEO TÀU",
+                "XIN PHÉP NEO ĐẬU",
+                "ANCHORAGE REQUEST",
+                "CHO PHÉP TÀU NEO",
+            ],
+            "secondary_keywords": [
+                "PHÒNG QUẢN LÝ VÙNG NEO",
+                "KHU NEO VŨNG TÀU",
+                "VỊ TRÍ NEO",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "BERTH_PILOT_TUG_REQ",
-        [
-            "YÊU CẦU CẦU BẾN",
-            "YÊU CẦU TÀU BẾN",
-            "PILOTAGE ORDER",
-            "INWARD PILOTAGE",
-            "PILOTAGE REQUEST",
-            "ORDER HOA TIÊU",
-            "PHIẾU ĐẶT HOA TIÊU",
-            "YÊU CẦU HOA TIÊU",
-            "TUGBOAT ORDER",
-            "BERTH APPLICATION",
-            "BERTH REQUEST",
-            "ĐĂNG KÝ CẦU BẾN",
-        ],
+        {
+            "primary_keywords": [
+                "YÊU CẦU CẦU BẾN",
+                "YÊU CẦU TÀU BẾN",
+                "PILOTAGE ORDER",
+                "PILOTAGE & TUGBOAT",
+                "TUGBOAT SERVICE ORDER",
+                "PILOTAGE SERVICE ORDER",
+                "PHIẾU YÊU CẦU CUNG CẤP DỊCH VỤ",
+                "INWARD PILOTAGE",
+                "PILOTAGE REQUEST",
+                "ORDER HOA TIÊU",
+                "PHIẾU ĐẶT HOA TIÊU",
+                "YÊU CẦU HOA TIÊU",
+                "TUGBOAT ORDER",
+                "BERTH APPLICATION",
+                "BERTH REQUEST",
+                "ĐĂNG KÝ CẦU BẾN",
+            ],
+            "secondary_keywords": [
+                "BỐ TRÍ HOA TIÊU",
+                "XÍ NGHIỆP HOA TIÊU",
+                "TÀU LAI PHỤC VỤ",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "VOYAGE_MEMO",
-        [
-            "VOYAGE MEMO",
-            "VOYAGE MEMORANDUM",
-            "THÔNG TIN HÀNH TRÌNH",
-        ],
+        {
+            "primary_keywords": [
+                "VOYAGE MEMO",
+                "VOYAGE MEMORANDUM",
+                "THÔNG TIN HÀNH TRÌNH",
+                "LAST 10 PORTS",
+                "LAST TEN PORTS",
+            ],
+            "secondary_keywords": [
+                "SECURITY LEVEL",
+                "SERCURITY LEVEL",
+                "PORT OF CALL LIST",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "LAST_PORT_CLEARANCE",
-        [
-            "LAST PORT CLEARANCE",
-            "PORT CLEARANCE",
-            "GIẤY PHÉP RỜI CẢNG CUỐI",
-            "GIẤY PHÉP RỜI CẢNG",
-        ],
+        {
+            "primary_keywords": [
+                "LAST PORT CLEARANCE",
+                "PORT CLEARANCE",
+                "REPORT OF PORT/AIRPORT CLEARANCE",
+                "PORT/AIRPORT CLEARANCE",
+                "LAPORAN PELEPASAN PELABUHAN",
+                "SURAT PERSETUJUAN BERLAYAR",
+                "GIẤY PHÉP RỜI CẢNG CUỐI",
+                "GIẤY PHÉP RỜI CẢNG",
+            ],
+            "secondary_keywords": [
+                "SYAHBANDAR",
+                "HARBOUR MASTER",
+                "CUSTOMS NO.10",
+                "KASTAM NO.10",
+                "TO SAIL BEFORE",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "GENERAL_DECL",
-        [
-            "GENERAL DECLARATION",
-            "IMO FAL FORM 1",
-            "BẢN KHAI CHUNG",
-        ],
+        {
+            "primary_keywords": [
+                "GENERAL DECLARATION",
+                "IMO FAL FORM 1",
+                "BẢN KHAI CHUNG",
+                "BAN KHAI CHUNG DEN",
+            ],
+            "secondary_keywords": [
+                "MẪU SỐ 42",
+                "FAL FORM 1",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "VN_DECLARATION",
-        [
-            "VIETNAM - DECLARATION FORM",
-            "VIETNAM DECLARATION",
-            "DECLARATION FORM",
-            "TỜ KHAI CẢNG VIỆT NAM",
-            "TỜ KHAI VIỆT NAM",
-            "TỜ KHAI THỦ TỤC",
-            "TỜ KHAI CẢNG VỤ",
-        ],
+        {
+            "primary_keywords": [
+                "VIETNAM - DECLARATION FORM",
+                "VIETNAM DECLARATION",
+                "DECLARATION FORM",
+                "TỜ KHAI CẢNG VIỆT NAM",
+                "TỜ KHAI VIỆT NAM",
+                "TỜ KHAI THỦ TỤC",
+                "TỜ KHAI CẢNG VỤ",
+            ],
+            "secondary_keywords": [
+                "KHAI BÁO CẢNG VIỆT NAM",
+                "VN DECLARATION",
+            ],
+            "exclude_keywords": [
+                "GENERAL DECLARATION",
+                "BẢN KHAI CHUNG",
+                "SHIP'S STORES DECLARATION",
+                "BẢN KHAI DỰ TRỮ",
+            ],
+        },
     ),
     (
         "CREW_DOCS",
-        [
-            "CREW DOCUMENTS",
-            "CREW CERTIFICATES",
-            "CREW LICENSES",
-            "CREW LICENSE",
-            "CERTIFICATE OF COMPETENCY",
-            "CERTIFICATE OF ENDORSEMENT",
-            "COE/COC",
-            "COC/COE",
-            "GOC/GMDSS",
-            "GMDSS",
-            "WATCHKEEPING",
-            "SECURITY AWARENESS",
-            "CHỨNG CHỈ THUYỀN VIÊN",
-            "HỘ CHIẾU THUYỀN VIÊN",
-            "CHỨNG CHỈ CHUYÊN MÔN THUYỀN VIÊN",
-            "PASSPORT",
-            "COC",
-            "COE",
-            "GOC",
-            "SSO",
-        ],
+        {
+            "primary_keywords": [
+                "CREW LIST",
+                "IMO FAL FORM 5",
+                "DANH SÁCH THUYỀN VIÊN",
+                "BẢN KHAI THUYỀN VIÊN",
+                "CREW DOCUMENTS",
+                "CREW CERTIFICATES",
+                "CREW LICENSES",
+                "CREW LICENSE",
+                "CERTIFICATE OF COMPETENCY",
+                "CERTIFICATE OF ENDORSEMENT",
+                "COE/COC",
+                "COC/COE",
+                "GOC/GMDSS",
+                "GMDSS",
+                "WATCHKEEPING",
+                "SECURITY AWARENESS",
+                "CHỨNG CHỈ THUYỀN VIÊN",
+                "HỘ CHIẾU THUYỀN VIÊN",
+                "CHỨNG CHỈ CHUYÊN MÔN THUYỀN VIÊN",
+                "PASSPORT",
+                "COC",
+                "COE",
+                "GOC",
+                "SSO",
+            ],
+            "secondary_keywords": [
+                "SEAMAN BOOK",
+                "SEAFARER",
+                "RANK OR RATING",
+                "NATURE OF IDENTITY DOCUMENT",
+            ],
+            "exclude_keywords": [
+                "GIẤY BÁO TÀU ĐẾN",
+                "ARRIVAL NOTICE",
+                "NOTICE OF ARRIVAL",
+                "REPORT OF PORT/AIRPORT CLEARANCE",
+                "SURAT PERSETUJUAN BERLAYAR",
+            ],
+        },
     ),
     (
         "LIST_OF_CERTS",
-        [
-            "LIST OF CERTIFICATES",
-            "LIST OF SHIP'S CERTIFICATES",
-            "LIST OF SHIPS CERTIFICATES",
-            "CERTIFICATE LIST",
-            "PRE ARRIVAL DOCS",
-            "PRE-ARRIVAL DOCS",
-            "DANH SÁCH GIẤY CHỨNG NHẬN",
-            "TỔNG HỢP GIẤY CHỨNG NHẬN",
-        ],
+        {
+            "primary_keywords": [
+                "LIST OF CERTIFICATES",
+                "LIST OF SHIP'S CERTIFICATES",
+                "LIST OF SHIPS CERTIFICATES",
+                "CERTIFICATE LIST",
+                "PRE ARRIVAL DOCS",
+                "PRE-ARRIVAL DOCS",
+                "DANH SÁCH GIẤY CHỨNG NHẬN",
+                "TỔNG HỢP GIẤY CHỨNG NHẬN",
+            ],
+            "secondary_keywords": [
+                "AUTHORITY/RO ISSUED",
+                "CERTIFICATES | ISSUED",
+                "ISSUED | EXPIRY",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "SHIPS_CERTS",
-        [
-            "SHIP'S CERTIFICATES",
-            "SHIPS CERTIFICATES",
-            "CERTIFICATE OF REGISTRY",
-            "CLASSIFICATION CERTIFICATE",
-            "SAFETY MANAGEMENT CERTIFICATE",
-            "TONNAGE CERTIFICATE",
-            "LOAD LINE CERTIFICATE",
-            "GIẤY CHỨNG NHẬN CỦA TÀU",
-        ],
+        {
+            "primary_keywords": [
+                "SHIP'S CERTIFICATES",
+                "SHIPS CERTIFICATES",
+                "CERTIFICATE OF REGISTRY",
+                "CLASSIFICATION CERTIFICATE",
+                "SAFETY MANAGEMENT CERTIFICATE",
+                "TONNAGE CERTIFICATE",
+                "LOAD LINE CERTIFICATE",
+                "GIẤY CHỨNG NHẬN CỦA TÀU",
+            ],
+            "secondary_keywords": [
+                "STATUTORY CERTIFICATE",
+                "I.O.P.P CERTIFICATE",
+                "MINIMUM SAFE MANNING",
+            ],
+            "exclude_keywords": [
+                "LIST OF SHIP'S CERTIFICATES",
+                "LIST OF SHIPS CERTIFICATES",
+                "LIST OF CERTIFICATES",
+                "DANH SÁCH GIẤY CHỨNG NHẬN",
+            ],
+        },
     ),
     (
         "ARRIVAL_DRAFT",
-        [
-            "ESTIMATED ARRIVAL DRAFT",
-            "ARRIVAL DRAFT",
-            "MỚN NƯỚC DỰ KIẾN",
-            "MỚN NƯỚC KHI TÀU ĐẾN",
-        ],
+        {
+            "primary_keywords": [
+                "ESTIMATED ARRIVAL DRAFT",
+                "ARRIVAL DRAFT",
+                "MỚN NƯỚC DỰ KIẾN",
+                "MỚN NƯỚC KHI TÀU ĐẾN",
+            ],
+            "secondary_keywords": [
+                "ARRIVAL DRAFT FORM",
+                "ESTIMATED ARRIVAL DRAFT FORM",
+            ],
+            "exclude_keywords": [],
+        },
     ),
     (
         "ROB",
-        [
-            "REMAINING ON BOARD",
-            "BUNKER ROB",
-            "FO/DO/FW",
-            "ROB (FO/DO/FW)",
-            "NHIÊN LIỆU CÒN LẠI",
-            "DẦU VÀ NƯỚC NGỌT CÒN LẠI",
-        ],
+        {
+            "primary_keywords": [
+                "REMAINING ON BOARD",
+                "IMO SHIP'S STORES DECLARATION",
+                "SHIP'S STORES DECLARATION",
+                "IMO FAL FORM 3",
+                "BẢN KHAI DỰ TRỮ CỦA TÀU",
+                "BẢN KHAI DỰ TRỮ",
+                "DANH MỤC DỰ TRỮ TRÊN TÀU",
+                "STORES ON BOARD",
+                "BUNKER ROB",
+                "FO/DO/FW",
+                "ROB (FO/DO/FW)",
+                "NHIÊN LIỆU CÒN LẠI",
+                "DẦU VÀ NƯỚC NGỌT CÒN LẠI",
+            ],
+            "secondary_keywords": [
+                "SHIP'S STORES",
+                "MẪU SỐ 50",
+                "BUNKER ON ARRIVAL",
+                "ROB",
+            ],
+            "exclude_keywords": [],
+        },
     ),
 ]
+
+# Tương thích ngược với các module cũ tham chiếu ANCHOR_KEYWORDS_PRIMARY
+ANCHOR_KEYWORDS_PRIMARY: List[Tuple[str, List[str]]] = [
+    (dt, list(cfg["primary_keywords"])) for dt, cfg in DEFAULT_KEYWORD_RULES_LIST
+]
+
+DEFAULT_KEYWORD_RULES: Dict[str, Dict[str, List[str]]] = {
+    dt: {
+        "primary_keywords": list(cfg["primary_keywords"]),
+        "secondary_keywords": list(cfg["secondary_keywords"]),
+        "exclude_keywords": list(cfg["exclude_keywords"]),
+    }
+    for dt, cfg in DEFAULT_KEYWORD_RULES_LIST
+}
+
+_RULE_ORDER_INDEX: Dict[str, int] = {dt: idx for idx, (dt, _) in enumerate(DEFAULT_KEYWORD_RULES_LIST)}
+
+# Cache động cho keyword_rules nạp từ SQLite (tự động cập nhật ngay khi Admin sửa trên UI)
+_KW_CACHE_LOCK = threading.Lock()
+_KW_CACHE: Dict[str, Any] = {"version": None, "rules": None}
+
+
+def get_default_keyword_rules() -> Dict[str, Dict[str, List[str]]]:
+    """Trả về bản sao sạch của bộ từ khóa mặc định 21 loại chứng từ."""
+    return {
+        dt: {
+            "primary_keywords": list(cfg["primary_keywords"]),
+            "secondary_keywords": list(cfg["secondary_keywords"]),
+            "exclude_keywords": list(cfg["exclude_keywords"]),
+        }
+        for dt, cfg in DEFAULT_KEYWORD_RULES.items()
+    }
+
+
+def invalidate_keyword_rules_cache() -> None:
+    """Xóa cache bộ từ khóa trong RAM để Parser nhận quy tắc mới ngay lập tức (không cần restart)."""
+    with _KW_CACHE_LOCK:
+        _KW_CACHE["version"] = None
+        _KW_CACHE["rules"] = None
+
+
+def _get_active_keyword_rules(
+    db_path: Optional[str] = None,
+    override_rules: Optional[Dict[str, Dict[str, List[str]]]] = None,
+) -> Dict[str, Dict[str, List[str]]]:
+    """Đọc bộ từ khóa đang hiệu lực (ưu tiên override -> SQLite keyword_rules -> mặc định)."""
+    if override_rules is not None:
+        return override_rules
+
+    target_db = db_path or DEFAULT_DB_PATH
+    if not target_db or not os.path.exists(target_db):
+        return get_default_keyword_rules()
+
+    try:
+        conn = sqlite3.connect(target_db, timeout=3.0)
+        conn.row_factory = sqlite3.Row
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='keyword_rules'")
+        if not cur.fetchone():
+            conn.close()
+            return get_default_keyword_rules()
+
+        cur.execute("SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at), '') AS max_u FROM keyword_rules")
+        meta = cur.fetchone()
+        ver_key = (target_db, int(meta["cnt"]), str(meta["max_u"]))
+
+        with _KW_CACHE_LOCK:
+            if _KW_CACHE["version"] == ver_key and _KW_CACHE["rules"] is not None:
+                cached = _KW_CACHE["rules"]
+                conn.close()
+                return cached
+
+        cur.execute("SELECT doc_type, primary_keywords, secondary_keywords, exclude_keywords FROM keyword_rules")
+        rows = cur.fetchall()
+        conn.close()
+
+        merged = get_default_keyword_rules()
+        for r in rows:
+            dt = str(r["doc_type"]).strip().upper()
+            try:
+                p_kw = [str(x).strip() for x in json.loads(r["primary_keywords"] or "[]") if str(x).strip()]
+                s_kw = [str(x).strip() for x in json.loads(r["secondary_keywords"] or "[]") if str(x).strip()]
+                e_kw = [str(x).strip() for x in json.loads(r["exclude_keywords"] or "[]") if str(x).strip()]
+            except Exception:
+                continue
+            merged[dt] = {
+                "primary_keywords": p_kw,
+                "secondary_keywords": s_kw,
+                "exclude_keywords": e_kw,
+            }
+
+        with _KW_CACHE_LOCK:
+            _KW_CACHE["version"] = ver_key
+            _KW_CACHE["rules"] = merged
+        return merged
+    except Exception:
+        return get_default_keyword_rules()
+
 
 # Từ khóa Vùng 2 (Tên file gốc) — dùng regex an toàn theo ranh giới từ
 FILENAME_FALLBACK_PATTERNS: List[Tuple[str, str]] = [
     ("LOA_BL_AUTH", r"(?:LOA[\s_\-]*BL[\s_\-]*AUTH|LETTER[\s_\-]*(?:OF[\s_\-]*)?AUTHORIZ\w*|AUTHORIZATION[\s_\-]*TO[\s_\-]*(?:SIGN|STAMP)|UY[\s_\-]*QUYEN[\s_\-]*(?:DONG[\s_\-]*DAU|KY[\s_\-]*B[_\-]?L|KY[\s_\-]*VAN[\s_\-]*DON)|BL[\s_\-]*AUTH)"),
     ("LOA", r"(?:LETTER[\s_\-]*(?:OF[\s_\-]*)?APPOINTMENT|AGENCY[\s_\-]*APPOINTMENT|CHI[\s_\-]*DINH[\s_\-]*DAI[\s_\-]*LY|UY[\s_\-]*QUYEN[\s_\-]*DAI[\s_\-]*LY|(?:^|[^A-Z0-9])LOA(?:$|[^A-Z0-9]))"),
-    ("NOA", r"(?:NOTICE[\s_\-]*OF[\s_\-]*ARRIVAL|THONG[\s_\-]*BAO[\s_\-]*TAU[\s_\-]*DEN|(?:^|[^A-Z0-9])NOA(?:$|[^A-Z0-9]))"),
+    ("NOA", r"(?:NOTICE[\s_\-]*OF[\s_\-]*ARRIVAL|ARRIVAL[\s_\-]*NOTICE|GIAY[\s_\-]*BAO[\s_\-]*TAU[\s_\-]*DEN|THONG[\s_\-]*BAO[\s_\-]*TAU[\s_\-]*DEN|(?:^|[^A-Z0-9])NOA(?:$|[^A-Z0-9]))"),
     ("SI", r"(?:SHIPPING[\s_\-]*INSTRUCTIONS?|(?:^|[^A-Z0-9])SI(?:$|[^A-Z0-9]))"),
     ("CARGO_MANIFEST", r"(?:CARGO[\s_\-]*MANIFEST|LUOC[\s_\-]*KHAI|(?:^|[^A-Z0-9])MANIFEST(?:$|[^A-Z0-9]))"),
-    ("BILL_OF_LADING", r"(?:BILL[\s_\-]*OF[\s_\-]*LADING|OCEAN[\s_\-]*BILL|VAN[\s_\-]*DON|(?:^|[^A-Z0-9])B[_\-]?L(?:$|[^A-Z0-9]))"),
+    ("BILL_OF_LADING", r"(?:BILL[\s_\-]*OF[\s_\-]*LADING|OCEAN[\s_\-]*BILL|NN[\s_\-]*B[I\/_\-]?L|VAN[\s_\-]*DON|(?:^|[^A-Z0-9])B[_\-]?L(?:$|[^A-Z0-9]))"),
     ("PHYTOSANITARY", r"(?:PHYTOSANITARY|KIEM[\s_\-]*DICH[\s_\-]*THUC[\s_\-]*VAT|(?:^|[^A-Z0-9])PHI?TO(?:$|[^A-Z0-9]))"),
     ("VETERINARY_CERT", r"(?:VETERINARY|ANIMAL[\s_\-]*(?:HEALTH|QUARANTINE)|KIEM[\s_\-]*DICH[\s_\-]*DONG[\s_\-]*VAT|DONG[\s_\-]*VAT)"),
-    ("STOWAGE_PLAN", r"(?:STOWAGE[\s_\-]*PLAN|HOLD[\s_\-]*PLAN|HATCH[\s_\-]*COVER|SO[\s_\-]*DO[\s_\-]*(?:XEP|HAM)[\s_\-]*HANG|(?:^|[^A-Z0-9])STOWAGE(?:$|[^A-Z0-9]))"),
+    ("STOWAGE_PLAN", r"(?:STOWAGE[\s_\-]*PLAN|CARGO[\s_\-]*PLAN|HOLD[\s_\-]*PLAN|BAY[\s_\-]*PLAN|HATCH[\s_\-]*COVER|SO[\s_\-]*DO[\s_\-]*(?:XEP|HAM)[\s_\-]*HANG|(?:^|[^A-Z0-9])STOWAGE(?:$|[^A-Z0-9]))"),
     ("MATES_RECEIPT", r"(?:MATE'?S?[\s_\-]*RECEIPT|BIEN[\s_\-]*LAI[\s_\-]*THUYEN[\s_\-]*PHO)"),
-    ("ANCHORAGE_REQ", r"(?:ANCHORAGE[\s_\-]*(?:REQ|REQUEST|APP|APPLICATION)|XIN[\s_\-]*NEO|CONG[\s_\-]*VAN[\s_\-]*NEO|DE[\s_\-]*NGHI[\s_\-]*NEO)"),
+    ("ANCHORAGE_REQ", r"(?:ANCHORAGE[\s_\-]*(?:REQ|REQUEST|APP|APPLICATION)|CV[\s_\-]*XIN[\s_\-]*NEO|XIN[\s_\-]*(?:VI[\s_\-]*TRI[\s_\-]*)?NEO|CONG[\s_\-]*VAN[\s_\-]*NEO|DE[\s_\-]*NGHI[\s_\-]*NEO)"),
     ("BERTH_PILOT_TUG_REQ", r"(?:YEU[\s_\-]*CAU[\s_\-]*(?:CAU|TAU)[\s_\-]*BEN|BERTH[\s_\-]*(?:PILOT|TUG|APP|REQ)\w*|PILOTAGE[\s_\-]*(?:ORDER|REQUEST)|INWARD[\s_\-]*PILOTAGE|ORDER[\s_\-]*HOA[\s_\-]*TIEU|PHIEU[\s_\-]*DAT[\s_\-]*HOA[\s_\-]*TIEU|TUGBOAT[\s_\-]*ORDER)"),
     ("VOYAGE_MEMO", r"(?:VOYAGE[\s_\-]*MEMO|HANH[\s_\-]*TRINH)"),
     ("LAST_PORT_CLEARANCE", r"(?:(?:LAST[\s_\-]*)?PORT[\s_\-]*CLEARANCE|ROI[\s_\-]*CANG)"),
     ("GENERAL_DECL", r"(?:GENERAL[\s_\-]*DECL(?:ARATION)?|IMO[\s_\-]*FAL[\s_\-]*FORM[\s_\-]*1|BAN[\s_\-]*KHAI[\s_\-]*CHUNG)"),
     ("VN_DECLARATION", r"(?:VIETNAM[\s_\-]*DECLARATION|DECLARATION[\s_\-]*FORM|TO[\s_\-]*KHAI)"),
-    ("CREW_DOCS", r"(?:CREW[\s_\-]*(?:DOCS|DOCUMENTS?|CERT(?:IFICATE)?S?|LICENSES?)|PASSPORT|GMDSS|WATCHKEEPING|SECURITY[\s_\-]*AWARENESS|COC[\s_\-]*COE|COE[\s_\-]*COC|(?:^|[^A-Z0-9])(?:COE|COC|GOC|SSO)(?:$|[^A-Z0-9]))"),
+    ("CREW_DOCS", r"(?:CREW[\s_\-]*(?:LIST|DOCS|DOCUMENTS?|CERT(?:IFICATE)?S?|LICENSES?)|PASSPORT|GMDSS|WATCHKEEPING|SECURITY[\s_\-]*AWARENESS|COC[\s_\-]*COE|COE[\s_\-]*COC|(?:^|[^A-Z0-9])(?:COE|COC|GOC|SSO)(?:$|[^A-Z0-9]))"),
     ("LIST_OF_CERTS", r"(?:LIST[\s_\-]*(?:OF[\s_\-]*)?CERT(?:IFICATE)?S?|CERT(?:IFICATE)?[\s_\-]*LIST|PRE[\s_\-]*ARRIVAL[\s_\-]*DOCS)"),
     ("SHIPS_CERTS", r"(?:SHIP'?S?[\s_\-]*CERT(?:IFICATE)?S?|REGISTRY[\s_\-]*CERT|SAFETY[\s_\-]*MANAGEMENT|TONNAGE|LOAD[\s_\-]*LINE)"),
     ("ARRIVAL_DRAFT", r"(?:(?:ESTIMATED[\s_\-]*)?ARRIVAL[\s_\-]*DRAFT|MON[\s_\-]*NUOC)"),
-    ("ROB", r"(?:REMAINING[\s_\-]*ON[\s_\-]*BOARD|BUNKER[\s_\-]*ROB|FO[\s_\-]*DO[\s_\-]*FW|(?:^|[^A-Z0-9])ROB(?:$|[^A-Z0-9]))"),
+    ("ROB", r"(?:REMAINING[\s_\-]*ON[\s_\-]*BOARD|STORES[\s_\-]*DECLARATION|BUNKER[\s_\-]*ROB|FO[\s_\-]*DO[\s_\-]*FW|(?:^|[^A-Z0-9])ROB(?:$|[^A-Z0-9]))"),
 ]
 
-# Mục liệt kê hồ sơ đính kèm ở cuối trang 1 -> cắt bỏ khỏi Vùng 3 để không phân loại nhầm
+# Mục liệt kê hồ sơ đính kèm / ghi chú biên soạn ở cuối trang 1 -> cắt bỏ khỏi Vùng 3 để không phân loại nhầm
 _ATTACHMENT_SECTION_CUTOFF_RE = re.compile(
-    r"(?:TINH\s+TRANG\s+HO\s+SO|HO\s+SO\s+DINH\s+KEM|DANH\s+MUC\s+HO\s+SO|"
+    r"(?:GHI\s+CHU\s+BIEN\s+SOAN|KHONG\s+DUA\s+VAO\s+BAN|"
+    r"TINH\s+TRANG\s+HO\s+SO|HO\s+SO\s+DINH\s+KEM|DANH\s+MUC\s+HO\s+SO|"
     r"CHUNG\s+TU\s+DINH\s+KEM|CHUNG\s+TU\s+BO\s+SUNG|DANG\s+BO\s+SUNG|"
     r"PRE[\s\-]+ARRIVAL\s+(?:LIST|CHECKLIST)|DOCUMENT\s+CHECKLIST|"
     r"PENDING\s+DOCUMENTS?|ATTACHMENTS?\s*:|ENCLOSURES?\s*:)",
@@ -391,6 +780,9 @@ _VESSEL_BLACKLIST = {
     "TONS",
     "TONNES",
     "MTS",
+    "KHO",
+    "DUOI DAY",
+    "NEO",
 }
 
 _VESSEL_FORBIDDEN_PHRASES = (
@@ -407,6 +799,10 @@ _VESSEL_FORBIDDEN_PHRASES = (
     "HOA TIEU",
     "IMO NUMBER",
     "CALL SIGN",
+    "NAME AND TYPE",
+    "NAME AND DESCRIPTION",
+    "PLEASE SPECIFY",
+    "AIRCRAFT",
 )
 
 _NON_VESSEL_FIRST_WORDS = {
@@ -473,6 +869,8 @@ _NON_VESSEL_FIRST_WORDS = {
     "QUY",
     "DINH",
     "O",
+    "DUOI",
+    "DAY",
     "PILOT",
     "PILOTAGE",
     "STATION",
@@ -507,6 +905,10 @@ _NON_VESSEL_FIRST_WORDS = {
     "TONS",
     "TONNES",
     "MTS",
+    "KHO",
+    "NEO",
+    "SHIP",
+    "VESSEL",
 }
 
 # Tên tàu ngắn trùng từ tiếng Anh thông dụng: tầng dự phòng Case 3 bắt buộc phải khớp CHỮ IN HOA nguyên từ
@@ -608,14 +1010,34 @@ def strip_accents_preserve_lines(text: str) -> str:
     return "\n".join(out_lines)
 
 
+def _collapse_letter_spaced_line(line: str) -> str:
+    """
+    Khôi phục các tiêu đề PDF bị giãn chữ từng ký tự (VD: 'V O Y A G E    M E M O' -> 'VOYAGE MEMO').
+    """
+    if not line or len(line) < 7:
+        return line
+    if not re.search(r"(?:[A-Z]\s){3,}[A-Z]", line, re.IGNORECASE):
+        return line
+    parts = re.split(r"\s{2,}", line.strip())
+    rebuilt: List[str] = []
+    for part in parts:
+        toks = part.split()
+        if len(toks) >= 3 and all(len(t) == 1 and t.isalpha() for t in toks):
+            rebuilt.append("".join(toks))
+        else:
+            rebuilt.append(part)
+    return " ".join(rebuilt)
+
+
 def normalize_extracted_text(text: str) -> str:
-    """Chuẩn hóa khoảng trắng đặc biệt (\\xa0), dấu nháy Unicode (’‘) và dấu gạch ngang (–—)."""
+    """Chuẩn hóa khoảng trắng đặc biệt (\\xa0), dấu nháy Unicode (’‘), dấu gạch ngang (–—) và chữ giãn cách."""
     if not text:
         return ""
     text = text.replace("\xa0", " ").replace("\u200b", "")
     text = text.replace("\u2018", "'").replace("\u2019", "'").replace("\u02bc", "'")
     text = re.sub(r"[\xad\u2010\u2011\u2012\u2013\u2014\u2212]", "-", text)
-    return text
+    lines = [_collapse_letter_spaced_line(ln) for ln in text.splitlines()]
+    return "\n".join(lines)
 
 
 def normalize_vessel_name(name: str) -> str:
@@ -624,7 +1046,6 @@ def normalize_vessel_name(name: str) -> str:
     - Khử dấu tiếng Việt, IN HOA.
     - Xóa bỏ tiền tố tàu biển (M/V, MV, M.V., M/T, MT, S/S, SS, VESSEL, SHIP, TAU).
     - Xóa dấu câu dư thừa & gom khoảng trắng.
-    VD: 'M/V Hải An 01', 'MV HAI AN 01', 'Tàu Hải An 01' -> 'HAI AN 01'
     """
     if not name:
         return ""
@@ -646,12 +1067,12 @@ def normalize_vessel_name_for_compare(name: str) -> str:
 
 
 def is_same_vessel(vessel_in_file: str, current_vessel: str) -> bool:
-    """So khớp hai tên tàu sau khi đã chuẩn hóa."""
+    """So khớp hai tên tàu sau khi đã chuẩn hóa (có dung sai khoảng trắng & lỗi OCR nhẹ)."""
     v1 = normalize_vessel_name(vessel_in_file)
     v2 = normalize_vessel_name(current_vessel)
     if not v1 or not v2:
         return False
-    return v1 == v2
+    return _is_candidate_compatible_with_target(v1, v2)
 
 
 def _contains_token_with_boundary(text: str, token: str) -> bool:
@@ -659,6 +1080,202 @@ def _contains_token_with_boundary(text: str, token: str) -> bool:
     escaped = re.escape(token)
     pattern = rf"(?:^|[^A-Z0-9]){escaped}(?:$|[^A-Z0-9])"
     return bool(re.search(pattern, text))
+
+
+# ==================== HYBRID OCR ENGINE (1C: GOOGLE DRIVE OCR + TESSERACT FALLBACK) ====================
+
+def _meaningful_char_count(text: str) -> int:
+    """Đếm số ký tự có nghĩa (chữ/số) để nhận biết PDF scan (< 40 ký tự)."""
+    if not text:
+        return 0
+    return len(re.findall(r"[A-Za-z0-9À-ỹ]", text))
+
+
+def _slice_pdf_first_pages_bytes(file_path: str, max_pages: int = OCR_MAX_PDF_PAGES) -> bytes:
+    """Cắt tối đa 2 trang đầu của file PDF scan bằng PyMuPDF để gửi OCR nhẹ & nhanh."""
+    src_doc = fitz.open(file_path)
+    out_doc = fitz.open()
+    try:
+        total = len(src_doc)
+        if total == 0:
+            return b""
+        end_idx = min(total, max_pages) - 1
+        out_doc.insert_pdf(src_doc, from_page=0, to_page=end_idx)
+        return out_doc.tobytes(garbage=3, deflate=True)
+    finally:
+        out_doc.close()
+        src_doc.close()
+
+
+def _prepare_image_bytes_for_cloud_ocr(file_path: str, ext: str) -> Tuple[bytes, str]:
+    """Đọc ảnh (.jpg/.jpeg/.png), tự thu nhỏ nhẹ nếu quá lớn (> 2400px) để tiết kiệm RAM/băng thông."""
+    mime = "image/png" if ext == ".png" else "image/jpeg"
+    with open(file_path, "rb") as f_in:
+        raw = f_in.read()
+    if len(raw) <= 3 * 1024 * 1024 or Image is None:
+        return raw, mime
+    try:
+        import io
+        with Image.open(io.BytesIO(raw)) as img:
+            img = ImageOps.exif_transpose(img)
+            max_side = max(img.width, img.height)
+            if max_side > 2200:
+                scale = 2200.0 / float(max_side)
+                img = img.resize((int(img.width * scale), int(img.height * scale)))
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=85)
+            return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return raw, mime
+
+
+def _tesseract_ocr_pil_image(pil_img: Any) -> str:
+    """Tiền xử lý ảnh (grayscale + tăng tương phản nhẹ) và chạy Tesseract vie+eng, có xoay thử 90°/270° nếu scan ngang."""
+    if pytesseract is None or Image is None or pil_img is None:
+        return ""
+
+    def _run_once(img_in: Any) -> str:
+        gray = img_in.convert("L") if img_in.mode != "L" else img_in
+        if ImageOps is not None:
+            gray = ImageOps.autocontrast(gray, cutoff=1)
+        if ImageEnhance is not None:
+            gray = ImageEnhance.Contrast(gray).enhance(1.35)
+        try:
+            return pytesseract.image_to_string(gray, lang="vie+eng") or ""
+        except Exception:
+            try:
+                return pytesseract.image_to_string(gray, lang="eng") or ""
+            except Exception:
+                return ""
+        finally:
+            if gray is not img_in:
+                del gray
+
+    best_text = _run_once(pil_img)
+    best_score = _meaningful_char_count(best_text)
+
+    # Nếu ảnh scan bị xoay ngang 90 độ (như Crew List scan ngang), thử xoay 90° và 270°
+    if best_score < 60:
+        for angle in (-90, 90):
+            rot = pil_img.rotate(angle, expand=True)
+            try:
+                cand_text = _run_once(rot)
+                cand_score = _meaningful_char_count(cand_text)
+                if cand_score > best_score:
+                    best_text = cand_text
+                    best_score = cand_score
+            finally:
+                del rot
+                gc.collect()
+
+    return best_text
+
+
+def _run_tesseract_fallback(file_path: str, ext: str) -> Tuple[str, str]:
+    """Tầng 2 (Fallback Local/Docker): Chạy Tesseract OCR tối đa 2 trang ở 190 DPI, giải phóng RAM sau mỗi trang."""
+    if pytesseract is None or Image is None:
+        return "", "pytesseract/Pillow chưa được cài đặt"
+
+    texts: List[str] = []
+    try:
+        if ext == ".pdf":
+            doc = fitz.open(file_path)
+            try:
+                page_limit = min(len(doc), OCR_MAX_PDF_PAGES)
+                for idx in range(page_limit):
+                    pix = doc[idx].get_pixmap(dpi=190, colorspace=fitz.csGRAY)
+                    img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
+                    del pix
+                    try:
+                        pg_txt = _tesseract_ocr_pil_image(img)
+                        if pg_txt.strip():
+                            texts.append(pg_txt.strip())
+                    finally:
+                        del img
+                        gc.collect()
+            finally:
+                doc.close()
+        elif ext in IMAGE_EXTS:
+            img = Image.open(file_path)
+            try:
+                if ImageOps is not None:
+                    img = ImageOps.exif_transpose(img)
+                max_side = max(img.width, img.height)
+                if max_side > 2400:
+                    scale = 2400.0 / float(max_side)
+                    resized = img.resize((int(img.width * scale), int(img.height * scale)))
+                    del img
+                    img = resized
+                pg_txt = _tesseract_ocr_pil_image(img)
+                if pg_txt.strip():
+                    texts.append(pg_txt.strip())
+            finally:
+                del img
+                gc.collect()
+    except Exception as exc:
+        return "", f"Tesseract lỗi: {exc}"
+
+    merged = "\n".join(texts).strip()
+    return merged, "" if merged else "Tesseract không đọc được chữ"
+
+
+def run_hybrid_ocr(
+    file_path: str,
+    ext: str,
+    original_filename: str = "",
+) -> Tuple[str, str, str]:
+    """
+    Hybrid OCR (Phương án 1C — Khóa tuần tự Semaphore(1) chống OOM 512MB RAM):
+    - Tầng 1 (Cloud Primary): Gọi Google Apps Script action OCR_EXTRACT (chỉ gửi tối đa 2 trang PDF / ảnh chụp).
+    - Tầng 2 (Fallback Local): Chạy Tesseract OCR (vie+eng, 190 DPI, grayscale + contrast, gc.collect() sau từng trang).
+    Trả về: (ocr_text, ocr_engine, ocr_note)
+    """
+    notes: List[str] = []
+    clean_fname = original_filename or os.path.basename(file_path)
+
+    with OCR_SEMAPHORE:
+        # Tầng 1: Google Drive OCR (Cloud Primary)
+        try:
+            from gdrive_bridge_client import is_bridge_enabled, ocr_extract_via_gdrive
+
+            if is_bridge_enabled():
+                if ext == ".pdf":
+                    payload_bytes = _slice_pdf_first_pages_bytes(file_path, max_pages=OCR_MAX_PDF_PAGES)
+                    mime_type = "application/pdf"
+                else:
+                    payload_bytes, mime_type = _prepare_image_bytes_for_cloud_ocr(file_path, ext)
+
+                if payload_bytes:
+                    res = ocr_extract_via_gdrive(
+                        file_bytes=payload_bytes,
+                        filename=clean_fname,
+                        mime_type=mime_type,
+                        timeout=40,
+                    )
+                    del payload_bytes
+                    if res.get("ok"):
+                        drive_txt = normalize_extracted_text(str(res.get("text") or "").strip())
+                        if _meaningful_char_count(drive_txt) >= 12:
+                            api_ver = res.get("apiVersion") or "drive"
+                            return drive_txt, "Google Drive OCR", f"Cloud OCR ({api_ver})"
+                        notes.append("Google Drive OCR trả về văn bản quá ngắn")
+                    else:
+                        notes.append(f"Google Drive OCR: {res.get('error') or 'unavailable'}")
+        except Exception as exc:
+            notes.append(f"Google Drive OCR lỗi: {exc}")
+
+        # Tầng 2: Tesseract OCR Fallback
+        tess_txt, tess_err = _run_tesseract_fallback(file_path, ext)
+        if tess_txt and _meaningful_char_count(tess_txt) >= 10:
+            norm_tess = normalize_extracted_text(tess_txt)
+            fallback_note = "; ".join(notes) if notes else "Local Tesseract"
+            return norm_tess, "Tesseract OCR", fallback_note
+        if tess_err:
+            notes.append(tess_err)
+
+    return "", "OCR Unavailable", "; ".join(notes) if notes else "Không có OCR engine khả dụng"
 
 
 # ==================== TRÍCH XUẤT VĂN BẢN + BẢNG BIỂU ĐA ĐỊNH DẠNG ====================
@@ -704,7 +1321,11 @@ def _extract_pdf_page_table_rows(page: Any) -> List[List[str]]:
                 else:
                     cells[-1] = f"{cells[-1]} {txt}".strip()
                     prev_x1 = max(prev_x1, x1)
-            cleaned_cells = [re.sub(r"\s+", " ", c).strip() for c in cells if c.strip()]
+            cleaned_cells = [
+                _collapse_letter_spaced_line(re.sub(r"\s+", " ", c).strip())
+                for c in cells
+                if c.strip()
+            ]
             if cleaned_cells:
                 rows_out.append(cleaned_cells)
     except Exception:
@@ -754,21 +1375,28 @@ def _extract_docx_table_lines(tables: List[Any]) -> List[str]:
     return out_lines
 
 
-def extract_document_parts(file_path: str, ext: str = "") -> Dict[str, Any]:
+def extract_document_parts(
+    file_path: str,
+    ext: str = "",
+    original_filename: str = "",
+    enable_ocr: bool = True,
+) -> Dict[str, Any]:
     """
     Trích xuất có cấu trúc phục vụ cả Phân loại Theo Vùng lẫn Kiểm tra Tên tàu:
-    - page1_clean: CHỈ nội dung Trang 1 sạch (không lặp dòng) để chia Vùng 1 & Vùng 3 chính xác.
-    - first_page_text: Trang 1 + dòng ghép bảng biểu (xem trước & tương thích ngược).
-    - full_text: Tối đa 3 trang PDF / toàn bộ Word / toàn bộ sheet Excel (dùng kiểm tra tên tàu).
-    - raw_char_count: Tổng ký tự thô để phát hiện PDF scan không có lớp văn bản (< 20 ký tự).
+    - Hỗ trợ .pdf (có Hybrid OCR tự động khi < 40 ký tự có nghĩa), .docx, .xlsx, .jpg, .jpeg, .png.
+    - Trả về kèm ocr_engine & ocr_note để hiển thị trong Parser Inspector.
     """
     use_ext = (ext or os.path.splitext(file_path)[1]).lower()
     page1_clean = ""
     first_page_text = ""
     full_text = ""
     raw_char_count = 0
+    ocr_engine = "Text"
+    ocr_note = ""
+    used_ocr = False
 
     if use_ext == ".pdf":
+        ocr_engine = "PyMuPDF Text"
         all_pages: List[str] = []
         raw_parts: List[str] = []
         try:
@@ -802,10 +1430,41 @@ def extract_document_parts(file_path: str, ext: str = "") -> Dict[str, Any]:
             doc.close()
         except Exception as exc:
             print(f"[ParserEngine] Lỗi đọc PDF {file_path}: {exc}")
+
         full_text = "\n".join(p for p in all_pages if p).strip()
-        raw_char_count = len("".join(raw_parts).strip())
+        raw_joined = "\n".join(raw_parts).strip()
+        raw_char_count = _meaningful_char_count(raw_joined)
+
+        # Kích hoạt Hybrid OCR nếu PDF scan có < 40 ký tự có nghĩa
+        if enable_ocr and raw_char_count < OCR_CHAR_THRESHOLD:
+            ocr_txt, eng, note = run_hybrid_ocr(file_path, use_ext, original_filename)
+            ocr_note = note
+            if ocr_txt:
+                used_ocr = True
+                ocr_engine = eng
+                merged_p1 = (raw_joined + "\n" + ocr_txt).strip() if raw_joined else ocr_txt
+                page1_clean = merged_p1
+                first_page_text = merged_p1
+                full_text = (full_text + "\n" + ocr_txt).strip() if full_text else ocr_txt
+                raw_char_count = _meaningful_char_count(merged_p1)
+            else:
+                ocr_engine = f"PyMuPDF Text ({eng})"
+
+    elif use_ext in IMAGE_EXTS:
+        if enable_ocr:
+            ocr_txt, eng, note = run_hybrid_ocr(file_path, use_ext, original_filename)
+            ocr_engine = eng
+            ocr_note = note
+            used_ocr = bool(ocr_txt)
+            page1_clean = ocr_txt
+            first_page_text = ocr_txt
+            full_text = ocr_txt
+            raw_char_count = _meaningful_char_count(ocr_txt)
+        else:
+            ocr_engine = "OCR Disabled"
 
     elif use_ext == ".docx":
+        ocr_engine = "Word Text"
         header_lines: List[str] = []
         para_lines: List[str] = []
         table_lines: List[str] = []
@@ -834,9 +1493,10 @@ def extract_document_parts(file_path: str, ext: str = "") -> Dict[str, Any]:
         full_text = "\n".join(all_lines).strip()
         first_page_text = "\n".join(header_lines + para_lines[:40] + table_lines[:60]).strip()
         page1_clean = "\n".join(header_lines + para_lines[:40] + table_raw_lines[:40]).strip()
-        raw_char_count = len(full_text)
+        raw_char_count = _meaningful_char_count(full_text)
 
     elif use_ext in (".xlsx", ".xlsm", ".xltx", ".xltm"):
+        ocr_engine = "Excel Text"
         first_sheet_text = ""
         first_sheet_clean = ""
         all_sheets: List[str] = []
@@ -869,13 +1529,16 @@ def extract_document_parts(file_path: str, ext: str = "") -> Dict[str, Any]:
         first_page_text = first_sheet_text
         page1_clean = first_sheet_clean or first_sheet_text
         full_text = "\n".join(all_sheets).strip()
-        raw_char_count = len(full_text)
+        raw_char_count = _meaningful_char_count(full_text)
 
     return {
         "page1_clean": page1_clean,
         "first_page_text": first_page_text,
         "full_text": full_text,
         "raw_char_count": raw_char_count,
+        "ocr_engine": ocr_engine,
+        "ocr_note": ocr_note,
+        "used_ocr": used_ocr,
     }
 
 
@@ -905,14 +1568,14 @@ def extract_text_from_pdf(file_path: str, max_pages: int = 3) -> Tuple[str, str]
 
 def extract_text_from_docx(file_path: str) -> Tuple[str, str]:
     """Đọc toàn bộ paragraphs, tables và section.header trong file Word (.docx)."""
-    parts = extract_document_parts(file_path, ".docx")
+    parts = extract_document_parts(file_path, ".docx", enable_ocr=False)
     return parts["first_page_text"], parts["full_text"]
 
 
 def extract_text_from_excel(file_path: str, max_rows_per_sheet: int = 80) -> Tuple[str, str]:
     """Đọc tối đa max_rows_per_sheet dòng đầu của các sheet Excel (.xlsx), nối ô bằng ': '."""
     if max_rows_per_sheet == 80:
-        parts = extract_document_parts(file_path, ".xlsx")
+        parts = extract_document_parts(file_path, ".xlsx", enable_ocr=False)
         return parts["first_page_text"], parts["full_text"]
     first_sheet_text = ""
     all_sheets: List[str] = []
@@ -944,18 +1607,18 @@ def extract_text_from_excel(file_path: str, max_rows_per_sheet: int = 80) -> Tup
 
 
 def extract_document_text(file_path: str, ext: str = "") -> Tuple[str, str]:
-    """Hàm hợp nhất trích xuất văn bản + bảng biểu theo định dạng (.pdf, .docx, .xlsx)."""
+    """Hàm hợp nhất trích xuất văn bản + bảng biểu theo định dạng (.pdf, .docx, .xlsx, .jpg, .png)."""
     parts = extract_document_parts(file_path, ext)
     return parts["first_page_text"], parts["full_text"]
 
 
-# ==================== PHÂN LOẠI 21 MÃ CHỨNG TỪ THEO VÙNG TRỌNG SỐ ====================
+# ==================== PHÂN LOẠI 21 MÃ CHỨNG TỪ THEO VÙNG TRỌNG SỐ + TỪ KHÓA ĐỘNG ====================
 
 def _split_page1_zones(page1_clean: str) -> Tuple[List[str], List[str]]:
     """
     Tách Trang 1 thành Vùng 1 (Tiêu đề Trang 1: 15 dòng đầu hoặc 35% ký tự đầu)
-    và Vùng 3 (Thân Trang 1 — tự động cắt bỏ các mục 'Tình trạng hồ sơ', 'Đang bổ sung',
-    'Attachments', 'Pre-Arrival list' để tránh nhận diện nhầm tên chứng từ liệt kê).
+    và Vùng 3 (Thân Trang 1 — tự động cắt bỏ các mục 'Ghi chú biên soạn', 'Tình trạng hồ sơ',
+    'Đang bổ sung', 'Attachments', 'Pre-Arrival list' để tránh nhận diện nhầm tên chứng từ liệt kê).
     """
     if not page1_clean or not page1_clean.strip():
         return [], []
@@ -964,10 +1627,9 @@ def _split_page1_zones(page1_clean: str) -> Tuple[List[str], List[str]]:
     if not raw_lines:
         return [], []
 
-    # Cắt bỏ mục liệt kê hồ sơ / đính kèm nếu xuất hiện sau phần đầu trang (>= dòng thứ 4)
     cutoff_idx = len(raw_lines)
     for idx, ln in enumerate(raw_lines):
-        if idx >= 4 and _ATTACHMENT_SECTION_CUTOFF_RE.search(strip_accents(ln)):
+        if idx >= 3 and _ATTACHMENT_SECTION_CUTOFF_RE.search(strip_accents(ln)):
             cutoff_idx = idx
             break
     clean_lines = raw_lines[:cutoff_idx]
@@ -982,7 +1644,6 @@ def _split_page1_zones(page1_clean: str) -> Tuple[List[str], List[str]]:
     for idx, ln in enumerate(clean_lines):
         if idx >= 15:
             break
-        # Luôn bảo đảm giữ ít nhất 3 dòng tiêu đề đầu tiên nếu tài liệu ngắn
         if idx >= 3 and acc_chars >= target_35_chars:
             break
         zone1_lines.append(ln)
@@ -1005,19 +1666,46 @@ def _is_field_or_spec_line(doc_type: str, line_unacc: str) -> bool:
         return False
 
     if doc_type == "ANCHORAGE_REQ":
-        if re.search(r"(?:XIN\s+NEO|DE\s+NGHI\s+NEO|XIN\s+PHEP\s+NEO|ANCHORAGE\s+(?:APPLICATION|REQUEST)|PERMISSION\s+TO\s+ANCHOR)", line_unacc):
+        if re.search(
+            r"(?:XIN\s+(?:VI\s+TRI\s+)?NEO|CHI\s+DINH\s+VI\s+TRI\s+NEO|CHO\s+PHEP\s+TAU\s+NEO|"
+            r"DE\s+NGHI\s+NEO|XIN\s+PHEP\s+NEO|ANCHORAGE\s+(?:APPLICATION|REQUEST)|PERMISSION\s+TO\s+ANCHOR)",
+            line_unacc,
+        ):
             return False
         if re.match(r"^[\-•\*]?\s*(?:ANCHORAGE|VI\s+TRI\s+NEO|NEO\s+DAU)\s*[:\|=]", line_unacc):
             return True
         return False
 
     if doc_type == "BILL_OF_LADING":
-        if any(tok in line_unacc for tok in ("AUTHORIZATION", "AUTHORITY", "UY QUYEN", "DONG DAU", "SHIPPING INSTRUCTION", "LAP VAN DON")):
+        if any(
+            tok in line_unacc
+            for tok in (
+                "AUTHORIZATION",
+                "AUTHORITY",
+                "UY QUYEN",
+                "DONG DAU",
+                "SHIPPING INSTRUCTION",
+                "LAP VAN DON",
+                "BILL OF LADING TYPE",
+            )
+        ):
             return True
         return False
 
     if doc_type in ("ARRIVAL_DRAFT", "ROB"):
-        # Nếu cùng dòng có phân cách bảng/nhãn (:, |, =) KÈM số đo hoặc từ khóa trường dữ liệu -> dòng thông số
+        # Nếu tiêu đề rõ ràng của form ROB / Ship's Stores / Estimated Arrival Draft thì không chặn
+        if any(
+            title_tok in line_unacc
+            for title_tok in (
+                "STORES DECLARATION",
+                "BAN KHAI DU TRU",
+                "DANH MUC DU TRU",
+                "IMO FAL FORM 3",
+                "ESTIMATED ARRIVAL DRAFT",
+                "MON NUOC DU KIEN",
+            )
+        ):
+            return False
         has_delim = bool(re.search(r"[:\|=]", line_unacc))
         has_measurement = bool(
             re.search(
@@ -1028,7 +1716,6 @@ def _is_field_or_spec_line(doc_type: str, line_unacc: str) -> bool:
         )
         if has_delim and has_measurement:
             return True
-        # Dòng kiểu "Arrival Draft: 9.5" / "Arrival Draft | TBA" / "ROB on Arrival | 450"
         if re.search(r"[:\|=]\s*(?:\d|TBA|TBN|NIL|NONE|N/?A\b)", line_unacc):
             return True
         return False
@@ -1036,44 +1723,81 @@ def _is_field_or_spec_line(doc_type: str, line_unacc: str) -> bool:
     return False
 
 
-def _find_keyword_pos(ln_upper: str, ln_unacc: str, kw: str) -> int:
-    """Tìm vị trí từ khóa trong dòng, bắt buộc ranh giới từ cho mã viết tắt ngắn (COC, COE, GOC, SSO, PASSPORT...)."""
-    kw_upper = kw.upper()
+def _find_keyword_pos(ln_upper: str, ln_unacc: str, kw: str, allow_compact_fallback: bool = True) -> int:
+    """
+    Tìm vị trí từ khóa trong dòng:
+    - Bắt buộc ranh giới từ cho mã viết tắt ngắn (COC, COE, GOC, SSO, ROB, PASSPORT...).
+    - Hỗ trợ khôi phục PDF lỗi giãn chữ khoảng trắng tiếng Việt (VD: 'PHI Ế U YÊU C Ầ U CUNG C Ấ P D Ị CH V Ụ').
+    """
+    kw_upper = normalize_extracted_text(kw).upper().strip()
     kw_unacc = strip_accents(kw_upper)
+    if not kw_unacc:
+        return -1
+
     if len(kw_unacc) <= 4 or kw_unacc in ("PASSPORT", "GMDSS", "WATCHKEEPING"):
-        m = re.search(rf"(?:^|[^A-Z0-9]){re.escape(kw_upper)}(?:$|[^A-Z0-9])", ln_upper)
+        # Mã viết tắt ASCII ngắn (GOC, COC, COE, SSO, ROB): chỉ khớp trên ln_upper có dấu
+        # để tránh 'Vận đơn gốc' (khử dấu -> GOC) khớp nhầm từ khóa 'GOC'!
+        m = re.search(rf"(?:^|[^A-Z0-9À-Ỹ]){re.escape(kw_upper)}(?:$|[^A-Z0-9À-Ỹ])", ln_upper)
         if m:
             return m.start()
-        m2 = re.search(rf"(?:^|[^A-Z0-9]){re.escape(kw_unacc)}(?:$|[^A-Z0-9])", ln_unacc)
-        return m2.start() if m2 else -1
+        if len(kw_unacc) > 4:
+            m2 = re.search(rf"(?:^|[^A-Z0-9]){re.escape(kw_unacc)}(?:$|[^A-Z0-9])", ln_unacc)
+            return m2.start() if m2 else -1
+        return -1
+
     pos = ln_upper.find(kw_upper)
     if pos >= 0:
         return pos
-    return ln_unacc.find(kw_unacc)
+    pos2 = ln_unacc.find(kw_unacc)
+    if pos2 >= 0:
+        return pos2
+
+    # Fallback chống lỗi font PDF tách khoảng trắng giữa các ký tự có dấu (chỉ áp dụng cho cụm >= 2 từ & >= 9 ký tự)
+    if allow_compact_fallback and " " in kw_unacc:
+        kw_compact = re.sub(r"\s+", "", kw_unacc)
+        if len(kw_compact) >= 9:
+            ln_compact = re.sub(r"\s+", "", ln_unacc)
+            cpos = ln_compact.find(kw_compact)
+            if cpos >= 0:
+                return cpos
+    return -1
 
 
-def classify_document(
+def classify_document_detailed(
     first_page_text: str,
     original_filename: str,
     full_text: str = "",
     page1_clean: Optional[str] = None,
-) -> Tuple[str, str, str]:
+    keyword_rules_override: Optional[Dict[str, Dict[str, List[str]]]] = None,
+) -> Dict[str, Any]:
     """
-    Phân loại chứng từ theo Vùng Trọng Số (Zone-Weighted Scoring):
-    - Vùng 1 (Tiêu đề Trang 1: 15 dòng đầu hoặc 35% ký tự đầu Trang 1): +100 điểm
-    - Vùng 2 (Tên file gốc): +40 điểm
-    - Vùng 3 (Thân Trang 1, ĐÃ CẮT bỏ Trang 2 & mục đính kèm/đang bổ sung): +10 điểm
-    - Chọn mã có tổng điểm cao nhất nếu >= 30 điểm; dưới 30 điểm -> UNCLASSIFIED.
+    Phân loại chứng từ chi tiết theo Vùng Trọng Số + Dynamic Keyword Rules:
+    - Vùng 1 (Tiêu đề Trang 1): primary +100 điểm, secondary +55 điểm.
+    - Vùng 2 (Tên file gốc): primary +40 điểm, secondary +35 điểm, regex fallback +40 điểm.
+    - Vùng 3 (Thân Trang 1 - đã cắt Trang 2 & mục đính kèm/ghi chú biên soạn): primary +10 điểm, secondary +20 điểm.
+    - Exclude Keywords: Nếu xuất hiện trong Trang 1 (Vùng 1 + Vùng 3) -> loại ứng viên đó (score = 0).
+    Trả về doc_type, method, keyword, top_candidates (Top 5 kèm điểm & từ khóa khớp).
     """
     ext = os.path.splitext(original_filename or "")[1].lower()
     is_excel = ext in (".xlsx", ".xlsm", ".xltx", ".xltm", ".xls")
 
-    # Tuyệt đối KHÔNG quét Trang 2+ (full_text) để phân loại chứng từ
+    rules_map = _get_active_keyword_rules(override_rules=keyword_rules_override)
+    ordered_doc_types = list(_RULE_ORDER_INDEX.keys()) + [
+        dt for dt in rules_map.keys() if dt not in _RULE_ORDER_INDEX
+    ]
+
     page1_src = page1_clean if page1_clean is not None else (first_page_text or "")
     zone1_lines, zone3_lines = _split_page1_zones(page1_src)
 
+    z1_pairs = [(idx, ln.upper(), strip_accents(ln)) for idx, ln in enumerate(zone1_lines)]
+    z3_pairs = [(idx, ln.upper(), strip_accents(ln)) for idx, ln in enumerate(zone3_lines)]
+    all_p1_pairs = z1_pairs + z3_pairs
+
     scores: Dict[str, int] = {}
     best_kw: Dict[str, str] = {}
+    matched_kws_map: Dict[str, List[str]] = {}
+    matched_zones_map: Dict[str, List[str]] = {}
+    excluded_map: Dict[str, str] = {}
     zone1_line_pos: Dict[str, int] = {}
     zone1_char_pos: Dict[str, int] = {}
     has_zone1_hit: Dict[str, bool] = {}
@@ -1083,11 +1807,18 @@ def classify_document(
         dt: str,
         pts: int,
         kw_label: str,
+        zone_tag: str,
         is_content: bool,
         z1_line_idx: int = 99999,
         z1_offset: int = 999999,
     ) -> None:
         scores[dt] = scores.get(dt, 0) + pts
+        kw_list = matched_kws_map.setdefault(dt, [])
+        if kw_label not in kw_list:
+            kw_list.append(kw_label)
+        z_list = matched_zones_map.setdefault(dt, [])
+        if zone_tag not in z_list:
+            z_list.append(zone_tag)
         if is_content:
             has_content_hit[dt] = True
         if z1_line_idx < 99999:
@@ -1100,44 +1831,90 @@ def classify_document(
         elif dt not in best_kw:
             best_kw[dt] = kw_label
 
-    # ---- VÙNG 1: TIÊU ĐỀ TRANG 1 (+100 điểm mỗi loại chứng từ) ----
-    if zone1_lines:
-        z1_pairs = [(idx, ln.upper(), strip_accents(ln)) for idx, ln in enumerate(zone1_lines)]
-        for doc_type, keywords in ANCHOR_KEYWORDS_PRIMARY:
-            best_match: Optional[Tuple[int, int, str]] = None
+    # ---- KIỂM TRA EXCLUDE KEYWORDS TRÊN TRANG 1 (VÙNG 1 + VÙNG 3 ĐÃ CẮT MỤC ĐÍNH KÈM) ----
+    if all_p1_pairs:
+        for dt in ordered_doc_types:
+            excl_list = (rules_map.get(dt) or {}).get("exclude_keywords") or []
+            for ex_kw in excl_list:
+                for _, ln_upper, ln_unacc in all_p1_pairs:
+                    if _find_keyword_pos(ln_upper, ln_unacc, ex_kw) >= 0:
+                        excluded_map[dt] = ex_kw
+                        break
+                if dt in excluded_map:
+                    break
+
+    # ---- VÙNG 1: TIÊU ĐỀ TRANG 1 (Primary +100, Secondary +55) ----
+    if z1_pairs:
+        for dt in ordered_doc_types:
+            cfg = rules_map.get(dt) or {}
+            prim_kws = cfg.get("primary_keywords") or []
+            sec_kws = cfg.get("secondary_keywords") or []
+
+            best_prim: Optional[Tuple[int, int, str]] = None
             for idx, ln_upper, ln_unacc in z1_pairs:
-                if _is_field_or_spec_line(doc_type, ln_unacc):
+                if _is_field_or_spec_line(dt, ln_unacc):
                     continue
-                for kw in keywords:
+                for kw in prim_kws:
                     pos = _find_keyword_pos(ln_upper, ln_unacc, kw)
                     if pos >= 0:
-                        cand_pair = (idx, pos, kw)
-                        if best_match is None or cand_pair[:2] < best_match[:2]:
-                            best_match = cand_pair
-            if best_match is not None:
+                        cand = (idx, pos, kw)
+                        if best_prim is None or cand[:2] < best_prim[:2]:
+                            best_prim = cand
+            if best_prim is not None:
                 _add_score(
-                    doc_type,
+                    dt,
                     100,
-                    best_match[2],
+                    best_prim[2],
+                    "Vùng 1 (Tiêu đề)",
                     is_content=True,
-                    z1_line_idx=best_match[0],
-                    z1_offset=best_match[1],
+                    z1_line_idx=best_prim[0],
+                    z1_offset=best_prim[1],
                 )
 
-        if is_excel and "LIST_OF_CERTS" not in has_zone1_hit:
+            best_sec: Optional[Tuple[int, int, str]] = None
+            for idx, ln_upper, ln_unacc in z1_pairs:
+                if _is_field_or_spec_line(dt, ln_unacc):
+                    continue
+                for kw in sec_kws:
+                    pos = _find_keyword_pos(ln_upper, ln_unacc, kw)
+                    if pos >= 0:
+                        cand = (idx, pos, kw)
+                        if best_sec is None or cand[:2] < best_sec[:2]:
+                            best_sec = cand
+            if best_sec is not None:
+                _add_score(
+                    dt,
+                    55,
+                    best_sec[2],
+                    "Vùng 1 (Phụ)",
+                    is_content=True,
+                    z1_line_idx=best_sec[0],
+                    z1_offset=best_sec[1],
+                )
+
+        # File Excel bảng kê giấy chứng nhận -> ưu tiên tuyệt đối LIST_OF_CERTS hơn SHIPS_CERTS
+        if is_excel:
+            excel_cert_row = None
             for idx, _, ln_unacc in z1_pairs:
                 if "CERT" in ln_unacc or "CHUNG NHAN" in ln_unacc or "PRE ARRIVAL" in ln_unacc:
+                    excel_cert_row = idx
+                    break
+            if excel_cert_row is not None:
+                if "Vùng 1 (Tiêu đề)" not in matched_zones_map.get("LIST_OF_CERTS", []):
                     _add_score(
                         "LIST_OF_CERTS",
                         100,
-                        "Excel Certificate List",
+                        "Excel Certificate Register",
+                        "Vùng 1 (Excel)",
                         is_content=True,
-                        z1_line_idx=idx,
+                        z1_line_idx=excel_cert_row,
                         z1_offset=0,
                     )
-                    break
+                _add_score("LIST_OF_CERTS", 60, "Excel Sheet Priority", "Excel Bonus", is_content=True)
+                if "SHIPS_CERTS" not in excluded_map:
+                    excluded_map["SHIPS_CERTS"] = "Excel Register (LIST_OF_CERTS)"
 
-    # ---- VÙNG 2: TÊN FILE GỐC (+40 điểm mỗi loại chứng từ) ----
+    # ---- VÙNG 2: TÊN FILE GỐC (+40 Primary / Fallback, +35 Secondary) ----
     base_name = os.path.splitext(original_filename or "")[0]
     upper_name = normalize_extracted_text(base_name).upper()
     unaccented_name = strip_accents(normalize_extracted_text(base_name))
@@ -1145,50 +1922,66 @@ def classify_document(
 
     if is_excel and re.search(r"CERT|CHUNG[\s_\-]*NHAN|PRE[\s_\-]*ARRIVAL", unaccented_name):
         if not re.search(r"STOWAGE|MANIFEST|CREW|ROB|DRAFT", unaccented_name):
-            _add_score("LIST_OF_CERTS", 40, f"Filename Excel: {base_name}", is_content=False)
+            _add_score("LIST_OF_CERTS", 40, f"Filename Excel: {base_name}", "Vùng 2 (Tên file)", is_content=False)
             matched_z2.add("LIST_OF_CERTS")
 
-    for doc_type, keywords in ANCHOR_KEYWORDS_PRIMARY:
-        if doc_type in matched_z2:
+    for dt in ordered_doc_types:
+        if dt in matched_z2:
             continue
-        if "LOA_BL_AUTH" in matched_z2 and doc_type in ("LOA", "BILL_OF_LADING"):
+        if "LOA_BL_AUTH" in matched_z2 and dt in ("LOA", "BILL_OF_LADING"):
             continue
-        for kw in keywords:
-            if doc_type == "CREW_DOCS" and strip_accents(kw) in ("COC", "COE", "GOC", "SSO"):
+        cfg = rules_map.get(dt) or {}
+        for kw in cfg.get("primary_keywords") or []:
+            if dt == "CREW_DOCS" and strip_accents(kw) in ("COC", "COE", "GOC", "SSO"):
                 continue
             kw_norm = re.escape(kw.upper()).replace(r"\ ", r"[\s_\-\.]*")
             kw_unacc_norm = re.escape(strip_accents(kw)).replace(r"\ ", r"[\s_\-\.]*")
             if re.search(kw_norm, upper_name, re.IGNORECASE) or re.search(kw_unacc_norm, unaccented_name, re.IGNORECASE):
-                _add_score(doc_type, 40, f"Filename: {kw}", is_content=False)
-                matched_z2.add(doc_type)
+                _add_score(dt, 40, f"Filename: {kw}", "Vùng 2 (Tên file)", is_content=False)
+                matched_z2.add(dt)
+                break
+        if dt in matched_z2:
+            continue
+        for kw in cfg.get("secondary_keywords") or []:
+            if len(strip_accents(kw)) <= 3:
+                continue
+            kw_unacc_norm = re.escape(strip_accents(kw)).replace(r"\ ", r"[\s_\-\.]*")
+            if re.search(kw_unacc_norm, unaccented_name, re.IGNORECASE):
+                _add_score(dt, 35, f"Filename: {kw}", "Vùng 2 (Tên file)", is_content=False)
+                matched_z2.add(dt)
                 break
 
-    for doc_type, pattern in FILENAME_FALLBACK_PATTERNS:
-        if doc_type in matched_z2:
+    for dt, pattern in FILENAME_FALLBACK_PATTERNS:
+        if dt in matched_z2:
             continue
-        if "LOA_BL_AUTH" in matched_z2 and doc_type in ("LOA", "BILL_OF_LADING"):
+        if "LOA_BL_AUTH" in matched_z2 and dt in ("LOA", "BILL_OF_LADING"):
             continue
         m = re.search(pattern, upper_name, re.IGNORECASE) or re.search(pattern, unaccented_name, re.IGNORECASE)
         if m:
-            _add_score(doc_type, 40, f"Filename: {m.group(0)}", is_content=False)
-            matched_z2.add(doc_type)
+            _add_score(dt, 40, f"Filename: {m.group(0)}", "Vùng 2 (Tên file)", is_content=False)
+            matched_z2.add(dt)
 
-    # ---- VÙNG 3: THÂN TRANG 1 (+10 điểm, đã cắt bỏ Trang 2 & mục đính kèm) ----
-    if zone3_lines:
-        z3_pairs = [(idx, ln.upper(), strip_accents(ln)) for idx, ln in enumerate(zone3_lines)]
-        for doc_type, keywords in ANCHOR_KEYWORDS_PRIMARY:
-            # Cầu bến/Hoa tiêu & Xin neo chỉ phân loại khi nằm ở Vùng 1 (Tiêu đề) hoặc Vùng 2 (Tên file)
-            if doc_type in ("BERTH_PILOT_TUG_REQ", "ANCHORAGE_REQ"):
-                continue
+    # ---- VÙNG 3: THÂN TRANG 1 (Primary +10, Secondary +20; đã cắt Trang 2 & mục đính kèm) ----
+    if z3_pairs:
+        for dt in ordered_doc_types:
+            cfg = rules_map.get(dt) or {}
+            prim_kws = cfg.get("primary_keywords") or []
+            sec_kws = cfg.get("secondary_keywords") or []
+
+            # VOYAGE_MEMO có thể có tiêu đề 'V O Y A G E   M E M O' nằm cuối trang 1
             matched_kw_z3: Optional[str] = None
             for _, ln_upper, ln_unacc in z3_pairs:
-                if _is_field_or_spec_line(doc_type, ln_unacc):
+                if _is_field_or_spec_line(dt, ln_unacc):
                     continue
-                for kw in keywords:
-                    # Tránh chữ "vận đơn" hoặc mã đơn ngắn (PASSPORT/COC/COE/GOC/SSO) kích hoạt nhầm trong thân file khác
-                    if doc_type == "BILL_OF_LADING" and strip_accents(kw) == "VAN DON":
+                for kw in prim_kws:
+                    kw_u = strip_accents(kw)
+                    if dt in ("BERTH_PILOT_TUG_REQ", "ANCHORAGE_REQ"):
+                        # Chỉ cho phép cụm cực đặc thù ở thân trang 1 (VD: 'CHỈ ĐỊNH VỊ TRÍ NEO')
+                        if kw_u not in ("CHI DINH VI TRI NEO", "CHO PHEP TAU NEO", "PILOTAGE & TUGBOAT", "TUGBOAT SERVICE ORDER"):
+                            continue
+                    if dt == "BILL_OF_LADING" and kw_u == "VAN DON":
                         continue
-                    if doc_type == "CREW_DOCS" and strip_accents(kw) in ("PASSPORT", "COC", "COE", "GOC", "SSO"):
+                    if dt == "CREW_DOCS" and kw_u in ("PASSPORT", "COC", "COE", "GOC", "SSO"):
                         continue
                     if _find_keyword_pos(ln_upper, ln_unacc, kw) >= 0:
                         matched_kw_z3 = kw
@@ -1196,44 +1989,107 @@ def classify_document(
                 if matched_kw_z3:
                     break
             if matched_kw_z3:
-                _add_score(doc_type, 10, matched_kw_z3, is_content=True)
+                pts_z3 = 40 if dt == "VOYAGE_MEMO" and strip_accents(matched_kw_z3) == "VOYAGE MEMO" else 10
+                _add_score(dt, pts_z3, matched_kw_z3, "Vùng 3 (Thân trang 1)", is_content=True)
+
+            # Secondary keywords trong Vùng 3 (tối đa +20 điểm mỗi loại)
+            matched_sec_z3: Optional[str] = None
+            for _, ln_upper, ln_unacc in z3_pairs:
+                if _is_field_or_spec_line(dt, ln_unacc):
+                    continue
+                for kw in sec_kws:
+                    if dt == "ROB" and strip_accents(kw) == "ROB":
+                        continue
+                    if _find_keyword_pos(ln_upper, ln_unacc, kw) >= 0:
+                        matched_sec_z3 = kw
+                        break
+                if matched_sec_z3:
+                    break
+            if matched_sec_z3:
+                _add_score(dt, 20, matched_sec_z3, "Vùng 3 (Phụ)", is_content=True)
 
         if is_excel and "LIST_OF_CERTS" not in scores:
             for _, _, ln_unacc in z3_pairs:
                 if "CERT" in ln_unacc or "CHUNG NHAN" in ln_unacc or "PRE ARRIVAL" in ln_unacc:
-                    _add_score("LIST_OF_CERTS", 10, "Excel Certificate List", is_content=True)
+                    _add_score("LIST_OF_CERTS", 35, "Excel Certificate List", "Vùng 3 (Excel)", is_content=True)
                     break
 
-    if not scores:
-        return "UNCLASSIFIED", "UNCLASSIFIED", ""
+    # Áp dụng Exclude Keywords: đưa điểm của các loại bị loại trừ về 0 (nhưng vẫn giữ log trong top_candidates)
+    effective_scores: Dict[str, int] = {}
+    for dt, sc in scores.items():
+        if dt in excluded_map:
+            effective_scores[dt] = 0
+        else:
+            effective_scores[dt] = sc
 
-    order_index = {dt: idx for idx, (dt, _) in enumerate(ANCHOR_KEYWORDS_PRIMARY)}
-    best_doc_type = max(
-        scores.keys(),
-        key=lambda dt: (
-            scores[dt],
-            1 if has_zone1_hit.get(dt) else 0,
+    def _rank_key(dt: str) -> Tuple[int, int, int, int, int]:
+        return (
+            effective_scores.get(dt, 0),
+            1 if (has_zone1_hit.get(dt) and dt not in excluded_map) else 0,
             -zone1_line_pos.get(dt, 99999),
             -zone1_char_pos.get(dt, 999999),
-            -order_index.get(dt, 999),
-        ),
+            -_RULE_ORDER_INDEX.get(dt, 999),
+        )
+
+    ranked_dts = sorted(scores.keys(), key=_rank_key, reverse=True)
+    top_candidates = [
+        {
+            "doc_type": dt,
+            "score": effective_scores.get(dt, 0),
+            "raw_score": scores.get(dt, 0),
+            "matched_keywords": matched_kws_map.get(dt, []),
+            "zones": matched_zones_map.get(dt, []),
+            "excluded_by": excluded_map.get(dt, ""),
+        }
+        for dt in ranked_dts[:5]
+    ]
+
+    valid_dts = [dt for dt in ranked_dts if effective_scores.get(dt, 0) >= 30]
+    if not valid_dts:
+        return {
+            "doc_type": "UNCLASSIFIED",
+            "detected_method": "UNCLASSIFIED",
+            "detected_keyword": "",
+            "top_candidates": top_candidates,
+        }
+
+    best_dt = valid_dts[0]
+    method = "ZONE_SCORING" if has_content_hit.get(best_dt) else "FILENAME_FALLBACK"
+    return {
+        "doc_type": best_dt,
+        "detected_method": method,
+        "detected_keyword": best_kw.get(best_dt, best_dt),
+        "top_candidates": top_candidates,
+    }
+
+
+def classify_document(
+    first_page_text: str,
+    original_filename: str,
+    full_text: str = "",
+    page1_clean: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    """Hàm tương thích ngược trả về (doc_type, detected_method, detected_keyword)."""
+    res = classify_document_detailed(
+        first_page_text=first_page_text,
+        original_filename=original_filename,
+        full_text=full_text,
+        page1_clean=page1_clean,
     )
-
-    if scores[best_doc_type] < 30:
-        return "UNCLASSIFIED", "UNCLASSIFIED", ""
-
-    method = "ZONE_SCORING" if has_content_hit.get(best_doc_type) else "FILENAME_FALLBACK"
-    return best_doc_type, method, best_kw.get(best_doc_type, best_doc_type)
+    return res["doc_type"], res["detected_method"], res["detected_keyword"]
 
 
-# ==================== KIỂM TRA TÊN TÀU STRICT 2 NGUỒN + POSITIVE-FIRST ====================
+# ==================== KIỂM TRA TÊN TÀU STRICT 2 NGUỒN + POSITIVE-FIRST + OCR TOLERANCE ====================
 
-# Nguồn A: Chỉ khớp nhãn tên tàu rõ ràng (hỗ trợ nhãn song ngữ kiểu "Tên tàu (Vessel Name) | MV ONE")
+# Nguồn A: Nhãn tên tàu rõ ràng (hỗ trợ song ngữ 2 cột, bảng biểu, mẫu VN/EN/Indo/Malaysia)
 _STRICT_LABEL_VESSEL_RE = re.compile(
     r"(?<!TYPE\s)(?<!LOAI\s)(?<!CHU\s)(?<!MASTER\s)(?<!AGENT\s)(?<!OWNER\s)(?<!PORT\s)(?<!CARGO\s)"
-    r"(?:TEN\s+TAU|VESSEL(?:'S)?\s+NAME|NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)|SHIP(?:'S)?\s+NAME|"
-    r"M\s*/?\s*V\.?\s+NAME|VSL(?:\s+NAME)?)"
-    r"(?:[ \t]*\r?\n?[ \t]*\([^\)\n]{1,40}\))?"
+    r"(?:TEN\s+VA\s+LOAI\s+TAU|TEN\s+TAU|TAU\s*/\s*VESSEL|VESSEL(?:'S)?\s+NAME|"
+    r"NAME\s+AND\s+(?:TYPE|DESCRIPTION)\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)|"
+    r"NAME\s+OF\s+(?:THE\s+)?(?:SHIP|VESSEL)|SHIP(?:'S)?\s+NAME|NAMA\s+KAPAL|"
+    r"M\s*/?\s*V\.?\s+NAME|VSL(?:\s+NAME)?|"
+    r"(?:^|\n)(?:\d+(?:\.\d+)?\s*)?(?:SHIP|VESSEL|TAU)(?=\s*[:\|=]))"
+    r"(?:[ \t]*\r?\n?[ \t]*(?:\([^\)\n]{1,40}\)|/[ \t]*[A-Z ]{2,25}))?"
     r"(?:[ \t]*[:\-–\|=][ \t]*|[ \t]*\r?\n[ \t]*|[ \t]{2,})"
     r"([A-Z0-9][A-Z0-9 \t\.\-\/]{1,45})"
 )
@@ -1247,17 +2103,18 @@ _VESSEL_STOP_LOOKAHEAD = (
     r"XAC\s+NHAN|KY\s+TEN|THONG\s+BAO|XIN\s+THONG\s+BAO|KINH\s+CHUYEN)\b)))"
 )
 
-# Nguồn B1: Tiền tố tàu biển quốc tế (M/V, MV, M.V., M/T, MT) kèm tên viết liền sau khoảng trắng
+# Nguồn B1: Tiền tố tàu biển quốc tế (M/V, MV, M.V., M/T, MT) kèm tên viết liền sau khoảng trắng hoặc dấu chấm
 _STRICT_PREFIX_VESSEL_RE = re.compile(
-    r"(?<![A-Z0-9])(?:M\s*/\s*V\.?|M\.V\.?|MV|M\s*/\s*T\.?|M\.T\.?|MT)[ \t]+"
+    r"(?<![A-Z0-9])(?:M\s*/\s*V\.?|M\.V\.?|MV\.?|M\s*/\s*T\.?|M\.T\.?|MT)[ \t]+"
     r"([A-Z][A-Z0-9 \.\-]{1,35}?)"
     + _VESSEL_STOP_LOOKAHEAD
 )
 
-# Nguồn B2: Ngữ cảnh chỉ huy tàu trực tiếp ("Thuyền trưởng tàu ...", "Master of ...")
+# Nguồn B2: Ngữ cảnh chỉ huy tàu / xin neo trực tiếp ("Thuyền trưởng tàu ...", "Master of ...", "cho tàu ...")
 _CONTEXT_VESSEL_RE = re.compile(
-    r"(?<![A-Z0-9])(?:THUYEN\s+TRUONG\s+TAU|MASTER\s+OF(?:\s+(?:THE\s+)?(?:VESSEL|SHIP))?)[ \t]+"
-    r"((?:(?:M\s*/\s*V\.?|M\.V\.?|MV|M\s*/\s*T\.?|M\.T\.?|MT)[ \t]+)?[A-Z][A-Z0-9 \.\-]{1,35}?)"
+    r"(?<![A-Z0-9])(?:THUYEN\s+TRUONG\s+TAU|MASTER\s+OF(?:\s+(?:THE\s+)?(?:VESSEL|SHIP))?|"
+    r"VI\s+TRI\s+NEO\s+CHO\s+TAU|XIN\s+NEO\s+CHO\s+TAU|DAI\s+LY\s+TAU\s+BIEN\s+CHO\s+TAU)[ \t]+"
+    r"((?:(?:M\s*/\s*V\.?|M\.V\.?|MV\.?|M\s*/\s*T\.?|M\.T\.?|MT)[ \t]+)?[A-Z][A-Z0-9 \.\-]{1,35}?)"
     + _VESSEL_STOP_LOOKAHEAD
 )
 
@@ -1301,9 +2158,8 @@ def _clean_vessel_candidate(raw_val: str) -> str:
 def extract_vessel_candidates(text: str) -> List[str]:
     """
     Trích xuất ứng viên tên tàu CHỈ TỪ 2 NGUỒN CHÍNH XÁC:
-    - Nguồn A: Nhãn tường minh (Tên tàu (Vessel Name), Vessel Name, Name of Ship, Ship's Name...).
-    - Nguồn B: Tiền tố tàu biển (M/V, MV, M/T, MT) hoặc ngữ cảnh (Thuyền trưởng tàu..., Master of...).
-    Tuyệt đối KHÔNG dùng regex bắt lỏng lẻo theo chữ 'Tàu ...' tránh bắt nhầm 'Vung Tau Pilot Station'.
+    - Nguồn A: Nhãn tường minh (Tên tàu (Vessel Name), Tàu / Vessel, Tên và loại tàu, Name of Ship, Nama Kapal, SHIP:...).
+    - Nguồn B: Tiền tố tàu biển (M/V, MV, M/T, MT) hoặc ngữ cảnh (Thuyền trưởng tàu..., Master of..., vị trí neo cho tàu...).
     """
     if not text or not text.strip():
         return []
@@ -1323,11 +2179,9 @@ def extract_vessel_candidates(text: str) -> List[str]:
             seen_norms.add(cn)
             candidates.append(cleaned)
 
-    # Nguồn A: Nhãn tên tàu tường minh (ưu tiên cao nhất)
     for m in _STRICT_LABEL_VESSEL_RE.finditer(upper_lines_txt):
         _add(m.group(1))
 
-    # Nguồn B1: Tiền tố tàu biển hàng hải (M/V, MV, M/T, MT)
     for m in _STRICT_PREFIX_VESSEL_RE.finditer(upper_lines_txt):
         prefix_word = m.group(0).split()[0].rstrip(".")
         if prefix_word == "MT":
@@ -1336,7 +2190,6 @@ def extract_vessel_candidates(text: str) -> List[str]:
                 continue
         _add(m.group(0))
 
-    # Nguồn B2: Ngữ cảnh chỉ huy tàu trực tiếp
     for m in _CONTEXT_VESSEL_RE.finditer(upper_lines_txt):
         _add(m.group(1))
 
@@ -1366,16 +2219,40 @@ def _exact_uppercase_word_in(word: str, raw_text: str) -> bool:
     return bool(re.search(pattern, raw_unacc))
 
 
+def _ocr_fuzzy_key(norm_name: str) -> str:
+    """Chuẩn hóa dung sai OCR nhẹ (0<->O, 1<->I, bỏ khoảng trắng) cho phần chữ, giữ riêng số hiệu cuối."""
+    compact = re.sub(r"\s+", "", norm_name or "").upper()
+    return compact.replace("0", "O").replace("1", "I")
+
+
+def _extract_trailing_number(norm_name: str) -> str:
+    m = re.search(r"(\d+)$", (norm_name or "").strip())
+    return m.group(1) if m else ""
+
+
 def _is_candidate_compatible_with_target(cand_norm: str, target_norm: str) -> bool:
     """
     Xác định ứng viên có khớp với tên tàu mục tiêu hay xung đột:
     - Khớp chính xác sau normalize_vessel_name -> Compatible (True).
-    - Nếu một bên là 'BINH HOA' và bên kia 'BINH HOA 02' hay 'EVER GIVEN' -> Conflict (False).
+    - Khớp sau khi bỏ khoảng trắng (VD: 'ANTRUNG 168' vs 'AN TRUNG 168') -> Compatible (True).
+    - Khớp dung sai OCR nhẹ (0/O, 1/I) khi số hiệu tàu (nếu có) trùng khớp -> Compatible (True).
+    - Nếu 'BINH HOA 01' vs 'BINH HOA 02' hay 'EVER GIVEN' -> Conflict (False).
     """
     if not cand_norm or not target_norm:
         return False
     if cand_norm == target_norm:
         return True
+
+    cand_compact = re.sub(r"\s+", "", cand_norm)
+    target_compact = re.sub(r"\s+", "", target_norm)
+    if cand_compact == target_compact:
+        return True
+
+    # Dung sai OCR nhẹ (0/O, 1/I) chỉ khi số hiệu cuối giống nhau (chặn nhầm 01 vs 02)
+    if len(target_compact) >= 5 and _extract_trailing_number(cand_norm) == _extract_trailing_number(target_norm):
+        if _ocr_fuzzy_key(cand_norm) == _ocr_fuzzy_key(target_norm):
+            return True
+
     noise_words = {"MOTOR", "BULK", "CARRIER", "VESSEL", "SHIP", "LINE", "NO", "THE"}
     if _whole_phrase_in(target_norm, cand_norm):
         remainder = re.sub(rf"\b{re.escape(target_norm)}\b", " ", cand_norm).strip()
@@ -1393,13 +2270,25 @@ def verify_vessel_in_document(
 ) -> Dict[str, Any]:
     """
     Thuật toán Kiểm tra Tên tàu Positive-First + Fail-Closed 3 Trường Hợp:
-    - Trường hợp 1 (Khớp dương tính ưu tiên): Nếu có >= 1 ứng viên từ Nguồn A/B khớp tên tàu mục tiêu -> ĐẠT NGAY LẬP TỨC.
-    - Trường hợp 2 (Sai tàu rõ ràng): Nếu không có ứng viên nào khớp VÀ có ứng viên hợp lệ khác tên tàu mục tiêu -> WRONG_VESSEL.
-    - Trường hợp 3 (Fail-Closed khi Nguồn A/B không trích xuất được): Kiểm tra tên tàu mục tiêu có xuất hiện
-      trong ngữ cảnh hợp lệ (hoặc trong tên file nếu là PDF scan ảnh < 20 ký tự); nếu không -> UNVERIFIED_VESSEL.
+    - Nếu current_vessel_name để trống (VD: chế độ Test Parser tự do của Admin) -> trích xuất tên tàu tìm thấy, không báo lỗi.
+    - Trường hợp 1 (Khớp dương tính ưu tiên): Có >= 1 ứng viên Nguồn A/B khớp tên tàu mục tiêu -> ĐẠT NGAY.
+    - Trường hợp 2 (Sai tàu rõ ràng): Không có ứng viên khớp VÀ có ứng viên hợp lệ khác -> WRONG_VESSEL.
+    - Trường hợp 3 (Fail-Closed): Kiểm tra tên tàu mục tiêu xuất hiện nguyên cụm / bỏ dấu cách / tên file scan; không có -> UNVERIFIED_VESSEL.
     """
     target_norm = normalize_vessel_name(current_vessel_name)
     text_stripped = (full_text or "").strip()
+    candidates = extract_vessel_candidates(text_stripped)
+
+    if not target_norm:
+        return {
+            "detected_vessel_name": candidates[0] if candidates else "",
+            "is_wrong_vessel": 0,
+            "error_code": "",
+            "error_message": "",
+            "target_found_in_text": bool(candidates),
+            "vessel_status": "NOT_CHECKED",
+            "vessel_candidates": candidates,
+        }
 
     norm_full_text = re.sub(r"[^A-Z0-9\s]", " ", strip_accents(normalize_extracted_text(text_stripped)))
     norm_full_text = re.sub(r"\s+", " ", norm_full_text).strip()
@@ -1411,8 +2300,7 @@ def verify_vessel_in_document(
     )
     norm_filename = re.sub(r"\s+", " ", norm_filename).strip()
 
-    target_found_in_filename = _whole_phrase_in(target_norm, norm_filename) if target_norm else False
-    candidates = extract_vessel_candidates(text_stripped)
+    target_found_in_filename = _whole_phrase_in(target_norm, norm_filename)
 
     matching_candidates: List[str] = []
     conflicting_candidates: List[str] = []
@@ -1425,7 +2313,7 @@ def verify_vessel_in_document(
         else:
             conflicting_candidates.append(cand)
 
-    # Trường hợp 1 (Positive-First): Có nhãn/tiền tố khớp đúng tên tàu mục tiêu -> ĐẠT ngay lập tức
+    # Trường hợp 1 (Positive-First)
     if matching_candidates:
         return {
             "detected_vessel_name": matching_candidates[0],
@@ -1433,9 +2321,11 @@ def verify_vessel_in_document(
             "error_code": "",
             "error_message": "",
             "target_found_in_text": True,
+            "vessel_status": "MATCHED",
+            "vessel_candidates": candidates,
         }
 
-    # Trường hợp 2 (Sai tàu rõ ràng): Nguồn A/B trích xuất được tàu khác hợp lệ (không nằm trong blacklist)
+    # Trường hợp 2 (Sai tàu rõ ràng)
     if conflicting_candidates:
         detected = conflicting_candidates[0]
         return {
@@ -1444,10 +2334,12 @@ def verify_vessel_in_document(
             "error_code": "WRONG_VESSEL",
             "error_message": f"Cảnh báo: Nội dung file ghi tàu {detected}, không khớp với tàu {current_vessel_name}!",
             "target_found_in_text": False,
+            "vessel_status": "WRONG_VESSEL",
+            "vessel_candidates": candidates,
         }
 
-    # Trường hợp 3: Nguồn A/B không trích xuất được ứng viên nào -> Kiểm tra dự phòng Fail-Closed
-    effective_raw_chars = raw_char_count if raw_char_count is not None else len(text_stripped)
+    # Trường hợp 3 (Fail-Closed)
+    effective_raw_chars = raw_char_count if raw_char_count is not None else _meaningful_char_count(text_stripped)
     is_scan_pdf = effective_raw_chars < 20
 
     if is_scan_pdf:
@@ -1458,6 +2350,8 @@ def verify_vessel_in_document(
                 "error_code": "",
                 "error_message": "",
                 "target_found_in_text": False,
+                "vessel_status": "MATCHED",
+                "vessel_candidates": candidates,
             }
         return {
             "detected_vessel_name": "",
@@ -1468,13 +2362,19 @@ def verify_vessel_in_document(
                 f"— Vui lòng kiểm tra và xác nhận thủ công"
             ),
             "target_found_in_text": False,
+            "vessel_status": "UNVERIFIED_VESSEL",
+            "vessel_candidates": candidates,
         }
 
-    # Với tên tàu đơn ngắn dễ trùng từ tiếng Anh thông dụng (VD: "ONE"), bắt buộc xuất hiện dạng IN HOA
     if target_norm in _AMBIGUOUS_SINGLE_WORD_VESSELS:
         target_found_in_text = _exact_uppercase_word_in(target_norm, text_stripped)
     else:
-        target_found_in_text = _whole_phrase_in(target_norm, norm_full_text) if target_norm else False
+        target_found_in_text = _whole_phrase_in(target_norm, norm_full_text)
+        if not target_found_in_text and len(re.sub(r"\s+", "", target_norm)) >= 6:
+            target_compact = re.sub(r"\s+", "", target_norm)
+            full_compact = re.sub(r"\s+", "", norm_full_text)
+            if target_compact in full_compact:
+                target_found_in_text = True
 
     if target_found_in_text:
         return {
@@ -1483,6 +2383,8 @@ def verify_vessel_in_document(
             "error_code": "",
             "error_message": "",
             "target_found_in_text": True,
+            "vessel_status": "MATCHED",
+            "vessel_candidates": candidates,
         }
 
     return {
@@ -1494,6 +2396,8 @@ def verify_vessel_in_document(
             f"— Vui lòng kiểm tra và xác nhận thủ công"
         ),
         "target_found_in_text": False,
+        "vessel_status": "UNVERIFIED_VESSEL",
+        "vessel_candidates": candidates,
     }
 
 
@@ -1502,15 +2406,23 @@ def parse_and_validate_file(
     original_filename: str,
     current_vessel_name: str,
     forced_doc_type: str = "",
+    enable_ocr: bool = True,
+    keyword_rules_override: Optional[Dict[str, Dict[str, List[str]]]] = None,
 ) -> Dict[str, Any]:
     """
-    Hàm tổng hợp xử lý 1 file (.pdf, .xlsx, .docx):
-    1. Trích xuất phân tách Trang 1 sạch & Toàn văn bảng biểu (3 trang đầu PDF / Word / Excel).
-    2. Phân loại tự động theo Vùng Trọng Số (+100 Vùng 1, +40 Vùng 2, +10 Vùng 3) hoặc UNCLASSIFIED.
-    3. Kiểm tra chéo tên tàu Strict 2-Source Positive-First & Fail-Closed (WRONG_VESSEL / UNVERIFIED_VESSEL).
+    Hàm tổng hợp xử lý 1 file (.pdf, .xlsx, .docx, .jpg, .jpeg, .png):
+    1. Trích xuất văn bản + bảng biểu + Hybrid OCR (nếu PDF scan < 40 ký tự hoặc file ảnh).
+    2. Phân loại tự động theo Vùng Trọng Số + Dynamic Keyword Rules (kèm Top 5 điểm số).
+    3. Kiểm tra chéo tên tàu Strict 2-Source Positive-First & Fail-Closed + dung sai OCR nhẹ.
     """
+    t0 = time.perf_counter()
     ext = os.path.splitext(original_filename or file_path)[1].lower()
-    parts = extract_document_parts(file_path, ext)
+    parts = extract_document_parts(
+        file_path=file_path,
+        ext=ext,
+        original_filename=original_filename,
+        enable_ocr=enable_ocr,
+    )
     first_page_text = parts["first_page_text"]
     page1_clean = parts["page1_clean"]
     full_text = parts["full_text"]
@@ -1520,13 +2432,19 @@ def parse_and_validate_file(
         doc_type = forced_doc_type
         detected_method = "MANUAL_1CLICK"
         detected_keyword = f"Manual: {forced_doc_type}"
+        top_candidates: List[Dict[str, Any]] = []
     else:
-        doc_type, detected_method, detected_keyword = classify_document(
+        cls_res = classify_document_detailed(
             first_page_text=first_page_text,
             original_filename=original_filename,
             full_text=full_text,
             page1_clean=page1_clean,
+            keyword_rules_override=keyword_rules_override,
         )
+        doc_type = cls_res["doc_type"]
+        detected_method = cls_res["detected_method"]
+        detected_keyword = cls_res["detected_keyword"]
+        top_candidates = cls_res["top_candidates"]
 
     vessel_check = verify_vessel_in_document(
         full_text=full_text or first_page_text,
@@ -1539,7 +2457,7 @@ def parse_and_validate_file(
     error_code = vessel_check["error_code"]
     error_message = vessel_check["error_message"]
 
-    if doc_type == "UNCLASSIFIED":
+    if doc_type == "UNCLASSIFIED" and current_vessel_name:
         if is_wrong_vessel == 1:
             if error_code == "WRONG_VESSEL":
                 error_message = (
@@ -1556,6 +2474,8 @@ def parse_and_validate_file(
 
     preview_source = (first_page_text or full_text or "").strip()
     preview_text = re.sub(r"\n{3,}", "\n\n", preview_source)[:600]
+    inspector_preview = re.sub(r"\n{3,}", "\n\n", (page1_clean or full_text or "").strip())[:3000]
+    elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
 
     return {
         "doc_type": doc_type,
@@ -1565,7 +2485,16 @@ def parse_and_validate_file(
         "is_wrong_vessel": is_wrong_vessel,
         "error_code": error_code,
         "error_message": error_message,
+        "vessel_status": vessel_check.get("vessel_status", "UNVERIFIED_VESSEL"),
+        "vessel_candidates": vessel_check.get("vessel_candidates", []),
         "extracted_count": 0,
         "extracted_codes": [],
         "extracted_text_preview": preview_text,
+        "extracted_text_full_preview": inspector_preview,
+        "ocr_engine": parts.get("ocr_engine", "Text"),
+        "ocr_note": parts.get("ocr_note", ""),
+        "used_ocr": bool(parts.get("used_ocr")),
+        "raw_char_count": raw_char_count,
+        "elapsed_ms": elapsed_ms,
+        "top_candidates": top_candidates,
     }

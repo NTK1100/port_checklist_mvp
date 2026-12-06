@@ -81,20 +81,27 @@ def sanitize_filename(filename: str) -> str:
     return base or "document.pdf"
 
 
+ALLOWED_UPLOAD_EXTS = (".pdf", ".xlsx", ".docx", ".jpg", ".jpeg", ".png")
+
+
 def validate_file_security(raw_filename: str, content: bytes) -> str:
     """
     Kiểm tra bảo mật file tải lên (AppSec):
     1. Sanitize tên file chống Path Traversal.
     2. Giới hạn dung lượng tối đa 15MB/file.
-    3. Kiểm tra Magic Bytes thực tế (%PDF- cho .pdf, PK\\x03\\x04 cho .xlsx và .docx).
+    3. Kiểm tra Magic Bytes thực tế:
+       - .pdf: %PDF-
+       - .xlsx / .docx: PK\\x03\\x04
+       - .jpg / .jpeg: \\xFF\\xD8\\xFF
+       - .png: \\x89PNG\\r\\n\\x1a\\n
     """
     clean_name = sanitize_filename(raw_filename)
     ext = os.path.splitext(clean_name)[1].lower()
 
-    if ext not in (".pdf", ".xlsx", ".docx"):
+    if ext not in ALLOWED_UPLOAD_EXTS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Định dạng file '{clean_name}' không được phép. Chỉ chấp nhận .pdf, .xlsx và .docx.",
+            detail=f"Định dạng file '{clean_name}' không được phép. Chỉ chấp nhận .pdf, .xlsx, .docx, .jpg, .jpeg và .png.",
         )
 
     if len(content) == 0:
@@ -121,6 +128,18 @@ def validate_file_security(raw_filename: str, content: bytes) -> str:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Từ chối bảo mật: File '{clean_name}' không có OpenXML Magic Bytes (PK\\x03\\x04) hợp lệ.",
+            )
+    elif ext in (".jpg", ".jpeg"):
+        if not content.startswith(b"\xff\xd8\xff"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Từ chối bảo mật: File '{clean_name}' không có JPEG Magic Bytes (FF D8 FF) hợp lệ.",
+            )
+    elif ext == ".png":
+        if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Từ chối bảo mật: File '{clean_name}' không có PNG Magic Bytes (89 50 4E 47) hợp lệ.",
             )
 
     return clean_name

@@ -20,6 +20,7 @@ import auth
 import database
 import main
 import gdrive_bridge_client
+import parser_engine
 from generate_samples import SAMPLE_DIR, generate_all_sample_files, create_pdf_file
 from parser_engine import extract_vessel_candidates, normalize_vessel_name, parse_and_validate_file
 
@@ -126,6 +127,7 @@ class TestSGCLUpgrade(unittest.TestCase):
         cls.orig_main_db_path = main.DB_PATH
         cls.orig_main_storage_root = main.STORAGE_ROOT
         cls.orig_gdrive_db = gdrive_bridge_client.DB_PATH
+        cls.orig_parser_db = parser_engine.DEFAULT_DB_PATH
         cls.orig_bridge_fn = main.is_bridge_enabled
         cls.orig_db_bridge_fn = gdrive_bridge_client.is_bridge_enabled
 
@@ -138,6 +140,8 @@ class TestSGCLUpgrade(unittest.TestCase):
         main.DB_PATH = test_db
         main.STORAGE_ROOT = test_storage
         gdrive_bridge_client.DB_PATH = test_db
+        parser_engine.DEFAULT_DB_PATH = test_db
+        parser_engine.invalidate_keyword_rules_cache()
 
         # Khóa cứng bridge disabled trong suốt suite test
         gdrive_bridge_client.is_bridge_enabled = lambda: False
@@ -154,6 +158,8 @@ class TestSGCLUpgrade(unittest.TestCase):
         main.DB_PATH = cls.orig_main_db_path
         main.STORAGE_ROOT = cls.orig_main_storage_root
         gdrive_bridge_client.DB_PATH = cls.orig_gdrive_db
+        parser_engine.DEFAULT_DB_PATH = cls.orig_parser_db
+        parser_engine.invalidate_keyword_rules_cache()
         main.is_bridge_enabled = cls.orig_bridge_fn
         gdrive_bridge_client.is_bridge_enabled = cls.orig_db_bridge_fn
         shutil.rmtree(cls.tmp_root, ignore_errors=True)
@@ -1391,6 +1397,370 @@ class TestSGCLUpgrade(unittest.TestCase):
         self.assertNotRegex(stripped_gs, r"\b(?:import|export|const|let|class)\b")
         self.assertNotIn("=>", stripped_gs)
         self.assertNotIn("`", stripped_gs)
+
+    # -------------------- TEST MỤC 10: GDRIVE_BRIDGE_URL PRIORITY & CONFIG VALIDATION --------------------
+    def test_10_gdrive_bridge_env_priority_and_config_validation(self) -> None:
+        orig_env_path = gdrive_bridge_client.ENV_FILE_PATH
+        orig_url = os.environ.get("GDRIVE_BRIDGE_URL", "")
+        orig_post = gdrive_bridge_client.requests.post
+        orig_main_enabled = main.is_bridge_enabled
+        orig_cli_enabled = gdrive_bridge_client.is_bridge_enabled
+
+        tmp_env = os.path.join(self.tmp_root, "test_priority.env")
+        with open(tmp_env, "w", encoding="utf-8") as ef:
+            ef.write('GDRIVE_BRIDGE_URL="https://script.google.com/macros/s/OLD_STALE_ID/exec"\n')
+            ef.write('BRIDGE_SECRET_KEY="PORTCALL_SECRET_2026"\n')
+
+        try:
+            gdrive_bridge_client.ENV_FILE_PATH = tmp_env
+            os.environ["GDRIVE_BRIDGE_URL"] = "https://script.google.com/macros/s/OLD_STALE_ID/exec"
+
+            # 1) Biến môi trường Render (override_env_url) BẮT BUỘC ưu tiên số 1, ghi đè .env cũ
+            new_render_url = "https://script.google.com/macros/s/NEW_RENDER_PRIORITY_ID/exec"
+            applied = gdrive_bridge_client.enforce_env_bridge_priority(override_env_url=new_render_url)
+            self.assertEqual(applied, new_render_url)
+            self.assertEqual(gdrive_bridge_client.get_bridge_url(), new_render_url)
+            with open(tmp_env, "r", encoding="utf-8") as ef:
+                self.assertIn(new_render_url, ef.read())
+
+            # 2) Test endpoint POST /api/admin/gdrive-config: validate URL format + live PING + giữ nguyên config cũ nếu PING lỗi
+            admin_client = TestClient(main.app)
+            self._login(admin_client, "admin", "Admin@123")
+
+            bad_fmt = admin_client.post(
+                "/api/admin/gdrive-config",
+                json={"bridge_url": "https://example.com/not-apps-script"},
+            )
+            self.assertEqual(bad_fmt.status_code, 400)
+            self.assertEqual(gdrive_bridge_client.get_bridge_url(), new_render_url)
+
+            class _FailResp:
+                status_code = 200
+                text = '{"ok":false,"error":"Unauthorized"}'
+                def json(self):
+                    return {"ok": False, "error": "Unauthorized: Invalid BRIDGE_SECRET_KEY"}
+
+            gdrive_bridge_client.requests.post = lambda *a, **kw: _FailResp()
+            bad_ping = admin_client.post(
+                "/api/admin/gdrive-config",
+                json={"bridge_url": "  https://script.google.com/macros/s/BAD_PING_ID/exec  \n"},
+            )
+            self.assertEqual(bad_ping.status_code, 400)
+            self.assertIn("Unauthorized", bad_ping.json()["detail"])
+            # Config cũ vẫn nguyên vẹn vì PING thất bại
+            self.assertEqual(gdrive_bridge_client.get_bridge_url(), new_render_url)
+
+            class _OkResp:
+                status_code = 200
+                text = '{"ok":true}'
+                def json(self):
+                    return {
+                        "ok": True,
+                        "rootFolderUrl": "https://drive.google.com/drive/folders/new-root",
+                        "drive_owner_email": "owner.test@gmail.com",
+                        "ocrSupported": True,
+                    }
+
+            gdrive_bridge_client.requests.post = lambda *a, **kw: _OkResp()
+            gdrive_bridge_client.is_bridge_enabled = lambda: bool(gdrive_bridge_client.get_bridge_url())
+            main.is_bridge_enabled = lambda: bool(gdrive_bridge_client.get_bridge_url())
+
+            ok_url = "https://script.google.com/macros/s/VERIFIED_OK_ID/exec"
+            ok_res = admin_client.post(
+                "/api/admin/gdrive-config",
+                json={"bridge_url": f"  {ok_url}  "},
+            )
+            self.assertEqual(ok_res.status_code, 200, ok_res.text)
+            self.assertEqual(gdrive_bridge_client.get_bridge_url(), ok_url)
+            self.assertEqual(ok_res.json()["gdrive"]["drive_owner_email"], "owner.test@gmail.com")
+            self.assertTrue(ok_res.json()["gdrive"]["ocr_supported"])
+        finally:
+            gdrive_bridge_client.ENV_FILE_PATH = orig_env_path
+            gdrive_bridge_client.requests.post = orig_post
+            main.is_bridge_enabled = orig_main_enabled
+            gdrive_bridge_client.is_bridge_enabled = orig_cli_enabled
+            os.environ["GDRIVE_BRIDGE_URL"] = orig_url
+            gdrive_bridge_client._last_sync_info["drive_owner_email"] = ""
+
+    # -------------------- TEST MỤC 11: IMAGE UPLOAD MAGIC BYTES & HYBRID OCR 1C --------------------
+    def test_11_image_upload_magic_bytes_and_hybrid_ocr_pipeline(self) -> None:
+        from PIL import Image
+
+        # 1) Kiểm tra Magic Bytes JPEG & PNG (chấp nhận file thật, từ chối file giả mạo)
+        png_buf = io.BytesIO()
+        Image.new("RGB", (200, 100), color=(255, 255, 255)).save(png_buf, format="PNG")
+        valid_png = png_buf.getvalue()
+
+        jpg_buf = io.BytesIO()
+        Image.new("RGB", (200, 100), color=(255, 255, 255)).save(jpg_buf, format="JPEG")
+        valid_jpg = jpg_buf.getvalue()
+
+        self.assertEqual(auth.validate_file_security("scan_noa.png", valid_png), "scan_noa.png")
+        self.assertEqual(auth.validate_file_security("scan_noa.jpg", valid_jpg), "scan_noa.jpg")
+        with self.assertRaises(Exception):
+            auth.validate_file_security("fake.jpg", b"NOT_A_JPEG_BYTES")
+        with self.assertRaises(Exception):
+            auth.validate_file_security("fake.png", b"NOT_A_PNG_BYTES")
+
+        # 2) Tạo PDF scan 4 trang (0 text) -> kiểm chứng Hybrid OCR Tầng 1 cắt tối đa 2 trang & phân loại NOA đúng tàu
+        four_page_scan = os.path.join(self.tmp_root, "scan_4pages.pdf")
+        doc4 = fitz.open()
+        for _ in range(4):
+            p = doc4.new_page(width=400, height=400)
+            p.draw_rect(fitz.Rect(20, 20, 380, 380), color=(0.4, 0.4, 0.4))
+        doc4.save(four_page_scan)
+        doc4.close()
+
+        captured_pages = []
+
+        def _fake_drive_ocr(file_bytes: bytes, filename: str, mime_type: str = "application/pdf", timeout: int = 40):
+            if mime_type == "application/pdf":
+                sliced = fitz.open(stream=file_bytes, filetype="pdf")
+                captured_pages.append(len(sliced))
+                sliced.close()
+            return {
+                "ok": True,
+                "engine": "Google Drive OCR",
+                "apiVersion": "v3",
+                "text": "GIẤY BÁO TÀU ĐẾN\nARRIVAL NOTICE\nTàu / Vessel: M/V SPRING HONOR\nIMO: 9649524",
+            }
+
+        orig_cli_enabled = gdrive_bridge_client.is_bridge_enabled
+        orig_ocr_fn = gdrive_bridge_client.ocr_extract_via_gdrive
+        orig_tess_fn = parser_engine._run_tesseract_fallback
+        try:
+            gdrive_bridge_client.is_bridge_enabled = lambda: True
+            gdrive_bridge_client.ocr_extract_via_gdrive = _fake_drive_ocr
+
+            res_t1 = parse_and_validate_file(four_page_scan, "scan_4pages.pdf", "MV SPRING HONOR", enable_ocr=True)
+            self.assertEqual(captured_pages, [2], "PDF scan phải được cắt tối đa 2 trang trước khi gửi Google Drive OCR")
+            self.assertEqual(res_t1["ocr_engine"], "Google Drive OCR")
+            self.assertEqual(res_t1["doc_type"], "NOA")
+            self.assertEqual(res_t1["is_wrong_vessel"], 0)
+            self.assertEqual(res_t1["vessel_status"], "MATCHED")
+
+            # 3) Giả lập Tầng 1 lỗi -> tự động Fallback xuống Tầng 2 (Tesseract OCR)
+            gdrive_bridge_client.ocr_extract_via_gdrive = lambda *a, **kw: {"ok": False, "error": "Drive API disabled"}
+            parser_engine._run_tesseract_fallback = lambda fp, ext: (
+                "SURAT PERSETUJUAN BERLAYAR\nPORT CLEARANCE\nShip Name: MV. AN TRUNG 168",
+                "",
+            )
+            res_t2 = parse_and_validate_file(four_page_scan, "scan_clearance.pdf", "MV AN TRUNG 168", enable_ocr=True)
+            self.assertEqual(res_t2["ocr_engine"], "Tesseract OCR")
+            self.assertEqual(res_t2["doc_type"], "LAST_PORT_CLEARANCE")
+            self.assertEqual(res_t2["is_wrong_vessel"], 0)
+
+            # 4) Upload ảnh PNG thực tế vào 1 tàu qua API & kiểm tra download ?inline=true trả về image/png
+            client = TestClient(main.app)
+            self._login(client, "sgcl_member", "Sgcl@123")
+            v_id = client.get("/api/vessels").json()["vessels"][0]["id"]
+            v_name = client.get(f"/api/vessels/{v_id}").json()["vessel_name"]
+            parser_engine._run_tesseract_fallback = lambda fp, ext: (
+                f"CARGO PLAN\nVessel Name: {v_name}\nHOLD NO : 01",
+                "",
+            )
+            up_img = client.post(
+                f"/api/vessels/{v_id}/upload",
+                files={"files": ("cargo_photo.png", valid_png, "image/png")},
+                data={"replace_existing": "false"},
+            )
+            self.assertEqual(up_img.status_code, 200, up_img.text)
+            pf = up_img.json()["processed_files"][0]
+            self.assertEqual(pf["doc_type"], "STOWAGE_PLAN")
+            self.assertEqual(pf["ext"], ".png")
+            dl = client.get(f"/api/files/{pf['id']}/download?inline=true")
+            self.assertEqual(dl.status_code, 200)
+            self.assertEqual(dl.headers.get("content-type"), "image/png")
+            self.assertIn("inline", dl.headers.get("content-disposition", "").lower())
+        finally:
+            gdrive_bridge_client.is_bridge_enabled = orig_cli_enabled
+            gdrive_bridge_client.ocr_extract_via_gdrive = orig_ocr_fn
+            parser_engine._run_tesseract_fallback = orig_tess_fn
+
+    # -------------------- TEST MỤC 12: DYNAMIC KEYWORD RULES & PARSER INSPECTOR (ADMIN ONLY) --------------------
+    def test_12_dynamic_keyword_rules_and_admin_parser_inspector(self) -> None:
+        sgcl_client = TestClient(main.app)
+        self._login(sgcl_client, "sgcl_member", "Sgcl@123")
+        # SGCL không được phép truy cập API quản trị từ khóa hoặc Test Parser
+        self.assertEqual(sgcl_client.get("/api/admin/keywords").status_code, 403)
+        self.assertEqual(
+            sgcl_client.post(
+                "/api/admin/parser-test",
+                files={"file": ("x.pdf", _create_blank_scan_pdf_bytes(), "application/pdf")},
+            ).status_code,
+            403,
+        )
+
+        admin_client = TestClient(main.app)
+        self._login(admin_client, "admin", "Admin@123")
+
+        # 1) Lấy 21 bộ từ khóa mặc định — đảm bảo VN_DECLARATION vẫn được giữ nguyên trong cả 2 checklist!
+        self.assertIn("VN_DECLARATION", database.LOADING_PORT_CODES)
+        self.assertIn("VN_DECLARATION", database.DISCHARGING_PORT_CODES)
+        kw_res = admin_client.get("/api/admin/keywords")
+        self.assertEqual(kw_res.status_code, 200)
+        rules = kw_res.json()["rules"]
+        self.assertEqual(len(rules), 21)
+        vn_rule = next(r for r in rules if r["doc_type"] == "VN_DECLARATION")
+
+        # 2) Tạo PDF có từ khóa đặc thù chưa tồn tại trong mặc định
+        custom_pdf_path = os.path.join(self.tmp_root, "custom_vn_decl.pdf")
+        create_pdf_file(
+            custom_pdf_path,
+            title="SGCL SPECIAL FORM Z999",
+            subtitle="Vessel Name: MV SPRING HONOR",
+            lines=["Vessel Name: MV SPRING HONOR", "Custom maritime payload Z999"],
+        )
+        with open(custom_pdf_path, "rb") as fh:
+            custom_pdf_bytes = fh.read()
+
+        # Trước khi thêm từ khóa -> UNCLASSIFIED
+        t_before = admin_client.post(
+            "/api/admin/parser-test",
+            files={"file": ("custom_form.pdf", custom_pdf_bytes, "application/pdf")},
+            data={"vessel_name": "MV SPRING HONOR"},
+        )
+        self.assertEqual(t_before.status_code, 200, t_before.text)
+        self.assertEqual(t_before.json()["doc_type"], "UNCLASSIFIED")
+        self.assertEqual(t_before.json()["vessel_status"], "MATCHED")
+
+        # 3) Admin thêm từ khóa động 'SGCL SPECIAL FORM Z999' vào VN_DECLARATION -> hiệu lực NGAY không cần restart
+        upd = admin_client.put(
+            "/api/admin/keywords/VN_DECLARATION",
+            json={
+                "primary_keywords": vn_rule["primary_keywords"] + ["SGCL SPECIAL FORM Z999"],
+                "secondary_keywords": vn_rule["secondary_keywords"],
+                "exclude_keywords": vn_rule["exclude_keywords"],
+            },
+        )
+        self.assertEqual(upd.status_code, 200, upd.text)
+        self.assertTrue(upd.json()["rule"]["is_customized"])
+
+        t_after = admin_client.post(
+            "/api/admin/parser-test",
+            files={"file": ("custom_form.pdf", custom_pdf_bytes, "application/pdf")},
+            data={"vessel_name": "MV SPRING HONOR"},
+        )
+        self.assertEqual(t_after.status_code, 200)
+        body_after = t_after.json()
+        self.assertEqual(body_after["doc_type"], "VN_DECLARATION")
+        self.assertGreaterEqual(body_after["top_candidates"][0]["score"], 100)
+        self.assertIn("SGCL SPECIAL FORM Z999", body_after["top_candidates"][0]["matched_keywords"])
+        self.assertIn("SGCL SPECIAL FORM Z999", body_after["extracted_text_preview"])
+
+        # 4) Thêm 'CUSTOM MARITIME PAYLOAD Z999' vào exclude_keywords -> loại trừ ngay
+        admin_client.put(
+            "/api/admin/keywords/VN_DECLARATION",
+            json={
+                "primary_keywords": vn_rule["primary_keywords"] + ["SGCL SPECIAL FORM Z999"],
+                "secondary_keywords": vn_rule["secondary_keywords"],
+                "exclude_keywords": vn_rule["exclude_keywords"] + ["CUSTOM MARITIME PAYLOAD Z999"],
+            },
+        )
+        t_excl = admin_client.post(
+            "/api/admin/parser-test",
+            files={"file": ("custom_form.pdf", custom_pdf_bytes, "application/pdf")},
+            data={"vessel_name": "MV SPRING HONOR"},
+        )
+        self.assertEqual(t_excl.json()["doc_type"], "UNCLASSIFIED")
+
+        # 5) Khôi phục mặc định
+        rst = admin_client.post("/api/admin/keywords/VN_DECLARATION/reset")
+        self.assertEqual(rst.status_code, 200)
+        self.assertFalse(rst.json()["rule"]["is_customized"])
+
+    # -------------------- TEST MỤC 13: RECYCLE BIN / THÙNG RÁC + RBAC + 30-DAY AUTO PURGE --------------------
+    def test_13_recycle_bin_soft_delete_restore_permanent_delete_and_rbac(self) -> None:
+        sgcl_client = TestClient(main.app)
+        self._login(sgcl_client, "sgcl_member", "Sgcl@123")
+        admin_client = TestClient(main.app)
+        self._login(admin_client, "admin", "Admin@123")
+
+        eta_iso = (datetime.now(timezone.utc) + timedelta(hours=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        created = sgcl_client.post(
+            "/api/vessels/batch",
+            json={
+                "vessels": [
+                    {
+                        "vessel_name": "MV TRASH TEST 01",
+                        "eta": eta_iso,
+                        "vessel_type": "BULK_CARRIER",
+                        "port_operation": "LOADING_PORT",
+                        "port_name": "Cảng Phú Mỹ",
+                    }
+                ]
+            },
+        ).json()["created_vessels"][0]
+        vid = created["id"]
+
+        # Upload 1 chứng từ hợp lệ vào tàu
+        sim = sgcl_client.post(f"/api/vessels/{vid}/simulate-sample", json={"filenames": ["01_loa_appointment.pdf"]})
+        self.assertEqual(sim.status_code, 200)
+        fid = sim.json()["processed_files"][0]["id"]
+
+        # 1) Soft Delete file -> biến mất khỏi checklist tàu, xuất hiện trong /api/trash với còn 30 ngày
+        del_f = sgcl_client.delete(f"/api/files/{fid}")
+        self.assertEqual(del_f.status_code, 200)
+        self.assertEqual(del_f.json()["vessel"]["completed_checklist_count"], 0)
+
+        tr1 = sgcl_client.get("/api/trash").json()
+        self.assertTrue(any(f["id"] == fid and f["days_remaining"] == 30 for f in tr1["files"]))
+
+        # SGCL bị chặn 403 khi cố xóa vĩnh viễn file hoặc dọn sạch thùng rác
+        self.assertEqual(sgcl_client.delete(f"/api/trash/files/{fid}").status_code, 403)
+        self.assertEqual(sgcl_client.delete("/api/trash/empty").status_code, 403)
+
+        # SGCL ĐƯỢC PHÉP khôi phục file từ Thùng rác
+        rst_f = sgcl_client.post(f"/api/trash/files/{fid}/restore")
+        self.assertEqual(rst_f.status_code, 200, rst_f.text)
+        self.assertEqual(rst_f.json()["vessel"]["completed_checklist_count"], 1)
+
+        # 2) Soft Delete toàn bộ tàu -> ẩn khỏi /api/vessels, vào /api/trash -> SGCL khôi phục lại nguyên vẹn
+        del_v = sgcl_client.delete(f"/api/vessels/{vid}")
+        self.assertEqual(del_v.status_code, 200)
+        active_ids = [v["id"] for v in sgcl_client.get("/api/vessels").json()["vessels"]]
+        self.assertNotIn(vid, active_ids)
+        self.assertTrue(any(v["id"] == vid for v in sgcl_client.get("/api/trash").json()["vessels"]))
+        self.assertEqual(sgcl_client.delete(f"/api/trash/vessels/{vid}").status_code, 403)
+
+        rst_v = sgcl_client.post(f"/api/trash/vessels/{vid}/restore")
+        self.assertEqual(rst_v.status_code, 200, rst_v.text)
+        self.assertEqual(rst_v.json()["vessel"]["completed_checklist_count"], 1)
+        self.assertIn(vid, [v["id"] for v in sgcl_client.get("/api/vessels").json()["vessels"]])
+
+        # 3) Soft Delete lại rồi ADMIN xóa vĩnh viễn -> xóa hẳn khỏi SQLite & Thùng rác
+        sgcl_client.delete(f"/api/vessels/{vid}")
+        perm_v = admin_client.delete(f"/api/trash/vessels/{vid}")
+        self.assertEqual(perm_v.status_code, 200)
+        self.assertFalse(any(v["id"] == vid for v in admin_client.get("/api/trash").json()["vessels"]))
+
+        # 4) Kiểm tra Audit Logs ghi đầy đủ SOFT_DELETE, RESTORE_TRASH, PERMANENT_DELETE
+        actions = {log["action"] for log in admin_client.get("/api/audit-logs").json()["logs"]}
+        self.assertIn("SOFT_DELETE", actions)
+        self.assertIn("RESTORE_TRASH", actions)
+        self.assertIn("PERMANENT_DELETE", actions)
+
+        # 5) Kiểm tra tự động dọn mục quá hạn 30 ngày (deleted_at = 31 ngày trước)
+        v_exp = sgcl_client.post(
+            "/api/vessels/batch",
+            json={"vessels": [{"vessel_name": "MV EXPIRED TRASH", "eta": eta_iso, "vessel_type": "BULK_CARRIER"}]},
+        ).json()["created_vessels"][0]
+        sgcl_client.delete(f"/api/vessels/{v_exp['id']}")
+        old_ts = (datetime.now(timezone.utc) - timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn = database.get_connection()
+        conn.execute("UPDATE vessels SET deleted_at = ? WHERE id = ?", (old_ts, v_exp["id"]))
+        conn.commit()
+        conn.close()
+
+        tr_after_purge = admin_client.get("/api/trash").json()
+        self.assertFalse(any(v["id"] == v_exp["id"] for v in tr_after_purge["vessels"]))
+
+        # 6) Kiểm tra google_drive_bridge.gs có đủ action mới (OCR_EXTRACT, RESTORE_FROM_TRASH, PERMANENT_DELETE)
+        gs_path = os.path.join(os.path.dirname(main.__file__), "google_drive_bridge.gs")
+        with open(gs_path, "r", encoding="utf-8") as gsf:
+            gs_code = gsf.read()
+        for act in ("OCR_EXTRACT", "RESTORE_FROM_TRASH", "PERMANENT_DELETE", "Drive.Files.create", "Drive.Files.insert"):
+            self.assertIn(act, gs_code)
 
 
 if __name__ == "__main__":

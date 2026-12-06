@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import base64
@@ -12,63 +13,40 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE_PATH = os.path.join(BASE_DIR, ".env")
 DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
 
+GDRIVE_EXEC_URL_RE = re.compile(r"^https://script\.google\.com/macros/s/[^/\s]+/exec$")
+
+# Ghi nhận biến môi trường thực sự từ OS/Render TRƯỚC khi đọc .env cục bộ
+_PROCESS_ENV_BRIDGE_URL: str = (os.environ.get("GDRIVE_BRIDGE_URL") or "").strip()
+_PROCESS_ENV_BRIDGE_SECRET: str = (os.environ.get("BRIDGE_SECRET_KEY") or "").strip()
+
 _last_sync_info: Dict[str, Any] = {
     "last_sync_at": None,
     "last_sync_status": "IDLE",
     "last_error": "",
     "root_folder_url": "",
     "drive_owner_email": "",
+    "ocr_supported": None,
+    "config_source": "ENV" if _PROCESS_ENV_BRIDGE_URL else "DOTENV",
 }
 _db_sync_blocked: bool = False
 
 
-def _load_dotenv_if_exists() -> None:
-    """Đọc file .env cục bộ nếu có (không ghi đè biến môi trường hệ thống trên Render)."""
-    if not os.path.exists(ENV_FILE_PATH):
-        return
-    try:
-        with open(ENV_FILE_PATH, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip().strip('"').strip("'")
-                if k and k not in os.environ:
-                    os.environ[k] = v
-    except Exception:
-        pass
+def validate_bridge_url(bridge_url: str) -> str:
+    """Làm sạch và kiểm tra chặt định dạng URL Web App của Google Apps Script."""
+    clean = (bridge_url or "").strip()
+    if not clean:
+        return ""
+    if not GDRIVE_EXEC_URL_RE.match(clean):
+        raise ValueError(
+            "Định dạng URL Google Apps Script không hợp lệ. "
+            "URL bắt buộc phải có dạng: https://script.google.com/macros/s/<DEPLOYMENT_ID>/exec"
+        )
+    return clean
 
 
-_load_dotenv_if_exists()
-
-
-def get_bridge_url() -> str:
-    return (os.environ.get("GDRIVE_BRIDGE_URL") or "").strip()
-
-
-def get_bridge_secret() -> str:
-    return (os.environ.get("BRIDGE_SECRET_KEY") or "PORTCALL_SECRET_2026").strip()
-
-
-def is_bridge_enabled() -> bool:
-    url = get_bridge_url()
-    return bool(url and url.startswith("https://script.google.com/"))
-
-
-def set_bridge_config(bridge_url: str, secret_key: Optional[str] = None) -> None:
-    """Cho phép Admin cập nhật GDRIVE_BRIDGE_URL trên giao diện và lưu vào .env (BRIDGE_SECRET_KEY xử lý ngầm)."""
-    prev_url = get_bridge_url()
-    clean_url = (bridge_url or "").strip()
-    clean_secret = (secret_key or get_bridge_secret() or "PORTCALL_SECRET_2026").strip()
-    if clean_url != prev_url or not clean_url:
-        _last_sync_info["drive_owner_email"] = ""
-        _last_sync_info["root_folder_url"] = ""
-    os.environ["GDRIVE_BRIDGE_URL"] = clean_url
-    os.environ["BRIDGE_SECRET_KEY"] = clean_secret
-
-    env_lines = []
+def _write_env_file(clean_url: str, clean_secret: str) -> None:
+    """Ghi đồng bộ GDRIVE_BRIDGE_URL và BRIDGE_SECRET_KEY xuống file .env cục bộ."""
+    env_lines: List[str] = []
     existing_keys = set()
     if os.path.exists(ENV_FILE_PATH):
         try:
@@ -98,6 +76,164 @@ def set_bridge_config(bridge_url: str, secret_key: Optional[str] = None) -> None
         pass
 
 
+def _load_dotenv_if_exists() -> None:
+    """Đọc file .env cục bộ nếu có — TUYỆT ĐỐI không ghi đè biến môi trường hệ thống (Render)."""
+    if not os.path.exists(ENV_FILE_PATH):
+        return
+    try:
+        with open(ENV_FILE_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+
+_load_dotenv_if_exists()
+
+
+def enforce_env_bridge_priority(override_env_url: Optional[str] = None) -> str:
+    """
+    Cơ chế ưu tiên số 1 cho biến môi trường GDRIVE_BRIDGE_URL lúc khởi động (Render / Docker):
+    - Nếu biến môi trường GDRIVE_BRIDGE_URL (lúc khởi động process hoặc truyền vào) hợp lệ và khác rỗng:
+      ghi đè đồng bộ xuống os.environ và file .env cục bộ, khởi tạo lại trạng thái client.
+    - Tuyệt đối không để cấu hình cũ trong .env hoặc port_checklist_backup.db ghi đè ngược lại biến môi trường.
+    """
+    candidate = (override_env_url if override_env_url is not None else _PROCESS_ENV_BRIDGE_URL).strip()
+    if candidate:
+        try:
+            valid_url = validate_bridge_url(candidate)
+        except ValueError:
+            valid_url = candidate if candidate.startswith("https://script.google.com/") else ""
+        if valid_url:
+            prev_url = (os.environ.get("GDRIVE_BRIDGE_URL") or "").strip()
+            os.environ["GDRIVE_BRIDGE_URL"] = valid_url
+            if _PROCESS_ENV_BRIDGE_SECRET:
+                os.environ["BRIDGE_SECRET_KEY"] = _PROCESS_ENV_BRIDGE_SECRET
+            _last_sync_info["config_source"] = "ENV"
+            if prev_url != valid_url:
+                _last_sync_info["drive_owner_email"] = ""
+                _last_sync_info["root_folder_url"] = ""
+                _last_sync_info["last_error"] = ""
+            _write_env_file(valid_url, get_bridge_secret())
+            return valid_url
+    return get_bridge_url()
+
+
+def get_bridge_url() -> str:
+    return (os.environ.get("GDRIVE_BRIDGE_URL") or "").strip()
+
+
+def get_bridge_secret() -> str:
+    return (os.environ.get("BRIDGE_SECRET_KEY") or "PORTCALL_SECRET_2026").strip()
+
+
+def is_bridge_enabled() -> bool:
+    url = get_bridge_url()
+    return bool(url and GDRIVE_EXEC_URL_RE.match(url))
+
+
+def test_bridge_url_live(
+    bridge_url: str,
+    secret_key: Optional[str] = None,
+    timeout: int = 20,
+) -> Dict[str, Any]:
+    """Kiểm tra kết nối PING trực tiếp tới 1 URL Google Apps Script trước khi lưu cấu hình."""
+    try:
+        clean_url = validate_bridge_url(bridge_url)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    if not clean_url:
+        return {"ok": True, "local_mode": True}
+
+    clean_secret = (secret_key or get_bridge_secret() or "PORTCALL_SECRET_2026").strip()
+    try:
+        resp = requests.post(
+            clean_url,
+            data=json.dumps({"action": "PING", "secretKey": clean_secret}),
+            headers={"Content-Type": "application/json"},
+            timeout=timeout,
+            allow_redirects=True,
+        )
+        if resp.status_code != 200:
+            return {
+                "ok": False,
+                "error": f"Google Apps Script trả về HTTP {resp.status_code}. Vui lòng kiểm tra quyền truy cập Web App (Anyone).",
+            }
+        try:
+            data = resp.json()
+        except Exception:
+            snippet = (resp.text or "")[:180].strip()
+            if "accounts.google.com" in snippet or "<html" in snippet.lower():
+                return {
+                    "ok": False,
+                    "error": "Google Apps Script trả về trang HTML đăng nhập thay vì JSON. Hãy Deploy Web App ở chế độ Execute as: Me & Who has access: Anyone.",
+                }
+            return {
+                "ok": False,
+                "error": f"Phản hồi từ Google Apps Script không phải JSON hợp lệ: {snippet or 'empty body'}",
+            }
+
+        if not data.get("ok"):
+            return {
+                "ok": False,
+                "error": data.get("error") or "Google Apps Script từ chối kết nối (ok=false).",
+            }
+        return data
+    except requests.exceptions.Timeout:
+        return {"ok": False, "error": f"Hết thời gian chờ ({timeout}s) khi kết nối tới Google Apps Script."}
+    except Exception as exc:
+        return {"ok": False, "error": f"Lỗi mạng khi kết nối Google Apps Script: {exc}"}
+
+
+def set_bridge_config(
+    bridge_url: str,
+    secret_key: Optional[str] = None,
+    ping_result: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Cập nhật GDRIVE_BRIDGE_URL ngay trong bộ nhớ (không cần restart server) và lưu đồng bộ xuống .env."""
+    global _db_sync_blocked
+    prev_url = get_bridge_url()
+    clean_url = validate_bridge_url(bridge_url)
+    clean_secret = (secret_key or get_bridge_secret() or "PORTCALL_SECRET_2026").strip()
+
+    if clean_url != prev_url or not clean_url:
+        _last_sync_info["drive_owner_email"] = ""
+        _last_sync_info["root_folder_url"] = ""
+        _last_sync_info["ocr_supported"] = None
+
+    os.environ["GDRIVE_BRIDGE_URL"] = clean_url
+    os.environ["BRIDGE_SECRET_KEY"] = clean_secret
+    _last_sync_info["config_source"] = "ADMIN_UI" if clean_url else "LOCAL"
+    _db_sync_blocked = False
+
+    if ping_result and ping_result.get("ok"):
+        _last_sync_info["last_sync_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _last_sync_info["last_sync_status"] = "OK"
+        _last_sync_info["last_error"] = ""
+        if ping_result.get("rootFolderUrl"):
+            _last_sync_info["root_folder_url"] = ping_result["rootFolderUrl"]
+        owner_email = str(
+            ping_result.get("drive_owner_email") or ping_result.get("driveOwnerEmail") or ""
+        ).strip()
+        if owner_email:
+            _last_sync_info["drive_owner_email"] = owner_email
+        if "ocrSupported" in ping_result:
+            _last_sync_info["ocr_supported"] = bool(ping_result.get("ocrSupported"))
+    elif not clean_url:
+        _last_sync_info["last_sync_status"] = "IDLE"
+        _last_sync_info["last_error"] = ""
+
+    _write_env_file(clean_url, clean_secret)
+
+
 def get_bridge_status() -> Dict[str, Any]:
     """Trả về trạng thái kết nối Google Drive Cloud (Tuyệt đối không lộ BRIDGE_SECRET_KEY ra UI)."""
     url = get_bridge_url()
@@ -117,10 +253,16 @@ def get_bridge_status() -> Dict[str, Any]:
         "last_sync_error": _last_sync_info["last_error"],
         "root_folder_url": _last_sync_info["root_folder_url"],
         "drive_owner_email": _last_sync_info["drive_owner_email"],
+        "ocr_supported": _last_sync_info["ocr_supported"],
+        "config_source": _last_sync_info["config_source"],
     }
 
 
-def _call_bridge(payload: Dict[str, Any], timeout: int = 45) -> Dict[str, Any]:
+def _call_bridge(
+    payload: Dict[str, Any],
+    timeout: int = 45,
+    track_sync_status: bool = True,
+) -> Dict[str, Any]:
     """Gửi HTTP POST tới Google Apps Script Web App Bridge (tự động theo dõi 302 Redirect của Google)."""
     url = get_bridge_url()
     if not url:
@@ -139,28 +281,42 @@ def _call_bridge(payload: Dict[str, Any], timeout: int = 45) -> Dict[str, Any]:
         )
         if resp.status_code != 200:
             err_msg = f"HTTP {resp.status_code} từ Google Apps Script Bridge"
-            _last_sync_info["last_sync_status"] = "ERROR"
-            _last_sync_info["last_error"] = err_msg
+            if track_sync_status:
+                _last_sync_info["last_sync_status"] = "ERROR"
+                _last_sync_info["last_error"] = err_msg
             return {"ok": False, "error": err_msg}
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except Exception:
+            err_msg = "Phản hồi từ Google Apps Script không phải JSON hợp lệ (kiểm tra quyền Anyone)."
+            if track_sync_status:
+                _last_sync_info["last_sync_status"] = "ERROR"
+                _last_sync_info["last_error"] = err_msg
+            return {"ok": False, "error": err_msg}
+
         if data.get("ok"):
-            _last_sync_info["last_sync_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            _last_sync_info["last_sync_status"] = "OK"
-            _last_sync_info["last_error"] = ""
+            if track_sync_status:
+                _last_sync_info["last_sync_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                _last_sync_info["last_sync_status"] = "OK"
+                _last_sync_info["last_error"] = ""
             if data.get("rootFolderUrl"):
                 _last_sync_info["root_folder_url"] = data["rootFolderUrl"]
             owner_email = str(data.get("drive_owner_email") or data.get("driveOwnerEmail") or "").strip()
             if owner_email:
                 _last_sync_info["drive_owner_email"] = owner_email
+            if "ocrSupported" in data:
+                _last_sync_info["ocr_supported"] = bool(data.get("ocrSupported"))
         else:
-            _last_sync_info["last_sync_status"] = "ERROR"
-            _last_sync_info["last_error"] = data.get("error", "Unknown error")
+            if track_sync_status:
+                _last_sync_info["last_sync_status"] = "ERROR"
+                _last_sync_info["last_error"] = data.get("error", "Unknown error")
         return data
     except Exception as exc:
         err_str = str(exc)
-        _last_sync_info["last_sync_status"] = "ERROR"
-        _last_sync_info["last_error"] = err_str
+        if track_sync_status:
+            _last_sync_info["last_sync_status"] = "ERROR"
+            _last_sync_info["last_error"] = err_str
         print(f"[GDriveBridge] Lỗi kết nối Bridge ({payload.get('action')}): {err_str}")
         return {"ok": False, "error": err_str}
 
@@ -561,3 +717,93 @@ def download_doc_from_gdrive_if_missing(gdrive_file_id: str, dest_abs_path: str)
     except Exception as exc:
         print(f"[GDriveBridge] Lỗi tải file từ Drive: {exc}")
         return False
+
+
+def ocr_extract_via_gdrive(
+    file_bytes: bytes,
+    filename: str,
+    mime_type: str = "application/pdf",
+    timeout: int = 40,
+) -> Dict[str, Any]:
+    """
+    Hybrid OCR Tầng 1 (Cloud Primary): Gửi file PDF (đã cắt tối đa 2 trang) hoặc ảnh chụp
+    sang Google Apps Script action OCR_EXTRACT để Google Drive chạy OCR tiếng Việt/Anh.
+    """
+    if not is_bridge_enabled() or not file_bytes:
+        return {"ok": False, "error": "Google Drive Bridge chưa được kích hoạt."}
+    try:
+        b64_data = base64.b64encode(file_bytes).decode("ascii")
+        res = _call_bridge(
+            {
+                "action": "OCR_EXTRACT",
+                "fileName": filename,
+                "filename": filename,
+                "mimeType": mime_type,
+                "mime_type": mime_type,
+                "fileBase64": b64_data,
+                "file_base64": b64_data,
+            },
+            timeout=timeout,
+            track_sync_status=False,
+        )
+        return res
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def bg_restore_vessel_folder_and_sync(
+    gdrive_folder_id: str,
+    child_file_ids: Optional[List[str]] = None,
+) -> None:
+    """BackgroundTask: Khôi phục thư mục tàu (và các file đã trash riêng lẻ) từ Thùng rác Drive rồi đồng bộ DB."""
+    if not is_bridge_enabled():
+        return
+    clean_child_ids = [fid for fid in (child_file_ids or []) if fid]
+    if gdrive_folder_id or clean_child_ids:
+        _call_bridge(
+            {
+                "action": "RESTORE_FROM_TRASH",
+                "itemType": "FOLDER",
+                "folderId": gdrive_folder_id or "",
+                "fileIds": clean_child_ids,
+            },
+            timeout=30,
+        )
+    sync_db_to_gdrive()
+
+
+def bg_restore_doc_and_sync(gdrive_file_id: str, vessel_folder_id: str = "") -> None:
+    """BackgroundTask: Khôi phục 1 file chứng từ từ Thùng rác Drive rồi đồng bộ DB."""
+    if not is_bridge_enabled():
+        return
+    if gdrive_file_id:
+        payload: Dict[str, Any] = {
+            "action": "RESTORE_FROM_TRASH",
+            "itemType": "FILE",
+            "fileId": gdrive_file_id,
+        }
+        if vessel_folder_id:
+            payload["folderId"] = vessel_folder_id
+        _call_bridge(payload, timeout=30)
+    sync_db_to_gdrive()
+
+
+def bg_permanent_delete_and_sync(
+    folder_ids: Optional[List[str]] = None,
+    file_ids: Optional[List[str]] = None,
+) -> None:
+    """BackgroundTask: Xóa vĩnh viễn file/thư mục trên Google Drive (v3 delete / v2 remove) rồi đồng bộ DB."""
+    if not is_bridge_enabled():
+        return
+    clean_folders = [fid for fid in (folder_ids or []) if fid]
+    clean_files = [fid for fid in (file_ids or []) if fid]
+    if clean_folders or clean_files:
+        _call_bridge(
+            {
+                "action": "PERMANENT_DELETE",
+                "folderIds": clean_folders,
+                "fileIds": clean_files,
+            },
+            timeout=35,
+        )
+    sync_db_to_gdrive()

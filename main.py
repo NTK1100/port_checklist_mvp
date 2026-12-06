@@ -39,6 +39,7 @@ from pydantic import BaseModel
 from auth import (
     COOKIE_NAME,
     TOKEN_TTL_SECONDS,
+    ALLOWED_UPLOAD_EXTS,
     hash_password,
     verify_password,
     create_session_token,
@@ -70,6 +71,7 @@ from database import (
     format_timestamp_tz,
     sanitize_sub_folder,
     SUPPLEMENTARY_SUBFOLDER,
+    TRASH_RETENTION_DAYS,
     STANDARD_PRE_ARRIVAL_CODES,
     ALL_STANDARD_DOC_CODES,
     LOADING_PORT_CODES,
@@ -78,6 +80,20 @@ from database import (
     VESSEL_TYPES,
     DOC_TYPE_INFO,
     update_vessel_alarm,
+    soft_delete_vessel,
+    soft_delete_file,
+    soft_clear_vessel_files,
+    purge_expired_trash,
+    get_trash_contents,
+    restore_vessel_from_trash,
+    restore_file_from_trash,
+    permanently_delete_vessel,
+    permanently_delete_file,
+    empty_trash,
+    get_all_keyword_rules,
+    update_keyword_rule,
+    reset_keyword_rule,
+    reset_all_keyword_rules,
     STORAGE_ROOT,
     DB_PATH,
 )
@@ -95,6 +111,9 @@ from gdrive_bridge_client import (
     is_bridge_enabled,
     get_bridge_status,
     set_bridge_config,
+    enforce_env_bridge_priority,
+    validate_bridge_url,
+    test_bridge_url_live,
     ping_bridge,
     load_db_from_gdrive,
     load_db_from_gdrive_detailed,
@@ -108,6 +127,9 @@ from gdrive_bridge_client import (
     bg_clear_vessel_folder_and_sync,
     bg_delete_vessel_folder_and_sync,
     bg_batch_delete_vessel_folders_and_sync,
+    bg_restore_vessel_folder_and_sync,
+    bg_restore_doc_and_sync,
+    bg_permanent_delete_and_sync,
     fetch_vessel_folder_from_gdrive,
     rename_doc_on_gdrive_sync,
     download_doc_from_gdrive_if_missing,
@@ -229,6 +251,12 @@ class GDriveSyncDirectionRequest(BaseModel):
     direction: Optional[str] = "PUSH"
 
 
+class KeywordRuleUpdateRequest(BaseModel):
+    primary_keywords: List[str] = []
+    secondary_keywords: List[str] = []
+    exclude_keywords: List[str] = []
+
+
 def _mime_for_ext(ext: str) -> str:
     ext = (ext or "").lower()
     if ext == ".pdf":
@@ -237,6 +265,10 @@ def _mime_for_ext(ext: str) -> str:
         return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     if ext == ".xlsx":
         return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".png":
+        return "image/png"
     return "application/octet-stream"
 
 
@@ -284,17 +316,28 @@ def _now_str_tz(tz_offset: float) -> str:
 def on_startup() -> None:
     """
     Khi server khởi động:
-    1. Ưu tiên gọi LOAD_DB kéo port_checklist_backup.db từ thư mục ẩn trên Google Drive về trước.
-    2. Khởi tạo/migrate schema bảng DB sang 3 loại tàu & 10 chứng từ Pre-Arrival mới (tuyệt đối không ghi đè dữ liệu thật).
-    3. Sinh bộ file mẫu trong sample_files_for_demo/.
-    4. CHỈ KHI NÀO trên Google Drive chưa từng có file DB ('NOT_FOUND' hoặc 'DISABLED') VÀ DB local đang trống (0 tàu)
-       thì mới khởi tạo 3 tàu mẫu ban đầu. Tuyệt đối không ghi đè dữ liệu mẫu lên dữ liệu thật của người dùng.
+    1. BẮT BUỘC ưu tiên biến môi trường GDRIVE_BRIDGE_URL làm nguồn số 1 (đồng bộ xuống .env, không cho DB backup ghi đè).
+    2. Nếu Bridge đang bật, gọi LOAD_DB kéo port_checklist_backup.db từ Google Drive về rồi tái xác nhận ưu tiên ENV.
+    3. Khởi tạo/migrate schema bảng DB (bao gồm Thùng rác deleted_at/deleted_by & bảng keyword_rules).
+    4. Tự dọn các mục trong Thùng rác quá hạn 30 ngày & sinh bộ file mẫu.
+    5. Chỉ seed dữ liệu mẫu khi chưa có DB trên Drive và tổng số tàu trong DB bằng 0.
     """
+    enforce_env_bridge_priority()
+
     db_restore_state = "DISABLED"
     if is_bridge_enabled():
         db_restore_state = load_db_from_gdrive_detailed(DB_PATH)
+        enforce_env_bridge_priority()
+        st = get_bridge_status()
+        if not st.get("drive_owner_email"):
+            ping_bridge()
 
     init_db()
+    try:
+        purge_expired_trash(TRASH_RETENTION_DAYS)
+    except Exception as exc:
+        print(f"[Startup] Cảnh báo dọn thùng rác hết hạn: {exc}")
+
     try:
         generate_all_sample_files()
     except Exception as exc:
@@ -568,31 +611,47 @@ def api_save_gdrive_config(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
 ):
-    set_bridge_config(payload.bridge_url, payload.secret_key)
-    if not is_bridge_enabled():
+    raw_url = (payload.bridge_url or "").strip()
+    try:
+        clean_url = validate_bridge_url(raw_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not clean_url:
+        set_bridge_config("", payload.secret_key)
+        log_audit_event(
+            username=current_user["username"],
+            role=current_user["role"],
+            action="USER_MGMT",
+            details="Chuyển cấu hình lưu trữ về chế độ cục bộ (Local Storage)",
+        )
         return {
             "message": "Đã chuyển về chế độ lưu trữ cục bộ (Local Storage).",
             "gdrive": get_bridge_status(),
         }
 
-    ping_res = ping_bridge()
+    ping_res = test_bridge_url_live(clean_url, payload.secret_key, timeout=20)
     if not ping_res.get("ok"):
         raise HTTPException(
             status_code=400,
             detail=f"Không thể kết nối tới Google Apps Script Bridge: {ping_res.get('error')}",
         )
 
+    set_bridge_config(clean_url, payload.secret_key, ping_result=ping_res)
+    st = get_bridge_status()
+    owner_hint = f" (Chủ sở hữu Drive: {st['drive_owner_email']})" if st.get("drive_owner_email") else ""
+
     log_audit_event(
         username=current_user["username"],
         role=current_user["role"],
         action="USER_MGMT",
-        details="Kết nối và kích hoạt Google Drive Bridge thành công",
+        details=f"Kết nối và kích hoạt Google Drive Bridge thành công{owner_hint}",
     )
     background_tasks.add_task(sync_db_to_gdrive)
 
     return {
-        "message": "Đã kết nối Google Drive Bridge và kích hoạt đồng bộ 2 chiều!",
-        "gdrive": get_bridge_status(),
+        "message": f"Đã kết nối Google Drive Bridge thành công{owner_hint}!",
+        "gdrive": st,
         "ping": {"status": "ok", **ping_res},
     }
 
@@ -715,7 +774,7 @@ def _process_and_store_single_file(
                 """
                 SELECT id, stored_filename, file_path, gdrive_file_id, sub_folder
                 FROM uploaded_files
-                WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0
+                WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL
                 ORDER BY id ASC
                 """,
                 (vessel_id, doc_type, ext),
@@ -864,14 +923,21 @@ def get_system_config(current_user: Dict[str, Any] = Depends(require_roles("ADMI
 @app.get("/api/vessels")
 def list_vessels(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
     vessels = get_all_vessels()
+    trash_info = get_trash_contents()
     stats = {
         "total": len(vessels),
         "red": sum(1 for v in vessels if v["status_color"] == "RED"),
         "orange": sum(1 for v in vessels if v["status_color"] == "ORANGE"),
         "green": sum(1 for v in vessels if v["status_color"] == "GREEN"),
         "total_files": sum(len(v.get("files", [])) for v in vessels),
+        "trash_count": trash_info["total_count"],
     }
-    return {"vessels": vessels, "stats": stats, "gdrive_status": get_bridge_status()}
+    return {
+        "vessels": vessels,
+        "stats": stats,
+        "trash_count": trash_info["total_count"],
+        "gdrive_status": get_bridge_status(),
+    }
 
 
 # ---------- STATIC BATCH ROUTES REGISTERED BEFORE /{vessel_id} ----------
@@ -934,46 +1000,38 @@ def batch_delete_vessels(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
-    """Xóa hàng loạt nhiều tàu đã tích chọn trên cả Web, ổ cứng và Google Drive."""
+    """Đưa hàng loạt tàu đã tích chọn vào Thùng rác (Soft Delete đồng bộ Google Drive Trash)."""
     if not payload.vessel_ids:
         raise HTTPException(status_code=400, detail="Chưa chọn tàu nào để xóa.")
 
     deleted_names: List[str] = []
     drive_folders: List[Dict[str, str]] = []
 
-    conn = get_connection()
-    cursor = conn.cursor()
-
     for vid in payload.vessel_ids:
-        v = get_vessel_detail(vid)
-        if not v:
+        res = soft_delete_vessel(vid, deleted_by=current_user["username"])
+        if not res:
             continue
-        folder_meta = get_vessel_folder_meta_internal(vid)
-        abs_folder = get_vessel_storage_abs_path(vid)
-        if abs_folder and os.path.exists(abs_folder):
-            shutil.rmtree(abs_folder, ignore_errors=True)
-
-        cursor.execute("DELETE FROM uploaded_files WHERE vessel_id = ?", (vid,))
-        cursor.execute("DELETE FROM checklist_items WHERE vessel_id = ?", (vid,))
-        cursor.execute("DELETE FROM vessels WHERE id = ?", (vid,))
-        deleted_names.append(v["vessel_name"])
-        drive_folders.append(folder_meta)
-
-    conn.commit()
-    conn.close()
+        deleted_names.append(res["vessel_name"])
+        drive_folders.append(
+            {
+                "gdrive_folder_id": res["gdrive_folder_id"],
+                "folder_name": res["folder_name"],
+            }
+        )
 
     if deleted_names:
         log_audit_event(
             username=current_user["username"],
             role=current_user["role"],
-            action="DELETE_FILE",
-            details=f"Xóa hàng loạt {len(deleted_names)} tàu: {', '.join(deleted_names[:10])}",
+            action="SOFT_DELETE",
+            details=f"Chuyển {len(deleted_names)} tàu vào Thùng rác: {', '.join(deleted_names[:10])}",
         )
         background_tasks.add_task(bg_batch_delete_vessel_folders_and_sync, drive_folders)
 
     return {
-        "message": f"Đã xóa {len(deleted_names)} tàu đã chọn.",
+        "message": f"Đã chuyển {len(deleted_names)} tàu vào Thùng rác (có thể khôi phục trong 30 ngày).",
         "deleted_count": len(deleted_names),
+        "trash_count": get_trash_contents()["total_count"],
     }
 
 
@@ -1836,6 +1894,7 @@ def update_vessel_alarm_endpoint(
 @app.get("/api/files/{file_id}/download")
 def download_file_by_id(
     file_id: int,
+    inline: bool = Query(False),
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
     rec = get_file_record_internal(file_id)
@@ -1852,7 +1911,14 @@ def download_file_by_id(
     if not os.path.exists(abs_file):
         raise HTTPException(status_code=404, detail="File chứng từ không tồn tại trên bộ nhớ đệm.")
 
-    media_type = _mime_for_ext(rec.get("file_ext") or "")
+    ext = (rec.get("file_ext") or "").lower()
+    media_type = _mime_for_ext(ext)
+    if inline:
+        return FileResponse(
+            path=abs_file,
+            media_type=media_type,
+            headers={"Content-Disposition": f'inline; filename="{rec["stored_filename"]}"'},
+        )
     return FileResponse(
         path=abs_file,
         filename=rec["stored_filename"],
@@ -2309,36 +2375,26 @@ def delete_vessel(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
-    vessel = get_vessel_detail(vessel_id)
-    if not vessel:
+    res = soft_delete_vessel(vessel_id, deleted_by=current_user["username"])
+    if not res:
         raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
-
-    folder_meta = get_vessel_folder_meta_internal(vessel_id)
-    abs_folder = get_vessel_storage_abs_path(vessel_id)
-    if abs_folder and os.path.exists(abs_folder):
-        shutil.rmtree(abs_folder, ignore_errors=True)
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM uploaded_files WHERE vessel_id = ?", (vessel_id,))
-    cursor.execute("DELETE FROM checklist_items WHERE vessel_id = ?", (vessel_id,))
-    cursor.execute("DELETE FROM vessels WHERE id = ?", (vessel_id,))
-    conn.commit()
-    conn.close()
 
     log_audit_event(
         username=current_user["username"],
         role=current_user["role"],
-        action="DELETE_FILE",
-        details=f"Xóa tàu {vessel['vessel_name']} và toàn bộ chứng từ liên quan",
+        action="SOFT_DELETE",
+        details=f"Chuyển tàu {res['vessel_name']} ({res['file_count']} chứng từ) vào Thùng rác",
     )
     background_tasks.add_task(
         bg_delete_vessel_folder_and_sync,
-        folder_meta["gdrive_folder_id"],
-        folder_meta["folder_name"],
+        res["gdrive_folder_id"],
+        res["folder_name"],
     )
 
-    return {"message": f"Đã xóa tàu {vessel['vessel_name']}."}
+    return {
+        "message": f"Đã chuyển tàu {res['vessel_name']} vào Thùng rác (lưu giữ 30 ngày).",
+        "trash_count": get_trash_contents()["total_count"],
+    }
 
 
 @app.delete("/api/vessels/{vessel_id}/clear-files")
@@ -2347,35 +2403,16 @@ def clear_vessel_files(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
-    vessel = get_vessel_detail(vessel_id)
-    if not vessel:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
-
     folder_meta = get_vessel_folder_meta_internal(vessel_id)
-    abs_folder = get_vessel_storage_abs_path(vessel_id)
-    if abs_folder and os.path.exists(abs_folder):
-        for fname in os.listdir(abs_folder):
-            fpath = os.path.join(abs_folder, fname)
-            if os.path.isfile(fpath):
-                try:
-                    os.remove(fpath)
-                except Exception:
-                    pass
-            elif os.path.isdir(fpath):
-                shutil.rmtree(fpath, ignore_errors=True)
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM uploaded_files WHERE vessel_id = ?", (vessel_id,))
-    cursor.execute("UPDATE checklist_items SET is_manual_verified = 0 WHERE vessel_id = ?", (vessel_id,))
-    conn.commit()
-    conn.close()
+    res = soft_clear_vessel_files(vessel_id, deleted_by=current_user["username"])
+    if not res:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tàu.")
 
     log_audit_event(
         username=current_user["username"],
         role=current_user["role"],
-        action="DELETE_FILE",
-        details=f"Làm trống toàn bộ hồ sơ của tàu {vessel['vessel_name']}",
+        action="SOFT_DELETE",
+        details=f"Chuyển toàn bộ {res['trashed_count']} hồ sơ của tàu {res['vessel_name']} vào Thùng rác",
     )
 
     updated_vessel = recalculate_vessel_status(vessel_id)
@@ -2386,8 +2423,9 @@ def clear_vessel_files(
     )
 
     return {
-        "message": f"Đã làm trống hồ sơ tàu {vessel['vessel_name']}.",
+        "message": f"Đã chuyển {res['trashed_count']} hồ sơ của tàu {res['vessel_name']} vào Thùng rác.",
         "vessel": updated_vessel,
+        "trash_count": get_trash_contents()["total_count"],
     }
 
 
@@ -2417,7 +2455,7 @@ def verify_checklist_item_manual(
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT * FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? ORDER BY id ASC",
+        "SELECT * FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND deleted_at IS NULL ORDER BY id ASC",
         (vessel_id, target_type),
     )
     row_files = [dict(r) for r in cursor.fetchall()]
@@ -2434,7 +2472,7 @@ def verify_checklist_item_manual(
         cursor.execute(
             """
             SELECT COUNT(*) AS cnt FROM uploaded_files
-            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
+            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL AND id != ?
             """,
             (vessel_id, target_type, ext, pf["id"]),
         )
@@ -2747,7 +2785,7 @@ def manual_classify_and_confirm_file(
             """
             SELECT id, stored_filename, gdrive_file_id, sub_folder
             FROM uploaded_files
-            WHERE vessel_id = ? AND doc_type = 'SUPPLEMENTARY' AND LOWER(stored_filename) = LOWER(?) AND id != ?
+            WHERE vessel_id = ? AND doc_type = 'SUPPLEMENTARY' AND LOWER(stored_filename) = LOWER(?) AND deleted_at IS NULL AND id != ?
             """,
             (vessel_id, exact_orig_name, file_id),
         )
@@ -2793,7 +2831,7 @@ def manual_classify_and_confirm_file(
             """
             SELECT id, stored_filename, gdrive_file_id, sub_folder
             FROM uploaded_files
-            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
+            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL AND id != ?
             ORDER BY id ASC
             """,
             (vessel_id, new_doc_type, ext, file_id),
@@ -2947,7 +2985,7 @@ def replace_existing_same_ext_file(
         """
         SELECT id, stored_filename, gdrive_file_id, sub_folder
         FROM uploaded_files
-        WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND id != ?
+        WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND deleted_at IS NULL AND id != ?
         """,
         (vessel_id, doc_type, ext, file_id),
     )
@@ -3020,40 +3058,16 @@ def delete_uploaded_file(
     background_tasks: BackgroundTasks,
     current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
 ):
-    rec = get_file_record_internal(file_id)
+    rec = soft_delete_file(file_id, deleted_by=current_user["username"])
     if not rec:
         raise HTTPException(status_code=404, detail="Không tìm thấy chứng từ cần xóa.")
 
     vessel_id = rec["vessel_id"]
-    doc_type = rec["doc_type"]
-    abs_file = rec.get("abs_file_path")
-    if abs_file and os.path.exists(abs_file):
-        try:
-            os.remove(abs_file)
-        except Exception:
-            pass
-
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (file_id,))
-    cursor.execute(
-        "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0",
-        (vessel_id, doc_type),
-    )
-    rem = cursor.fetchone()
-    if not rem or rem["cnt"] == 0:
-        cursor.execute(
-            "UPDATE checklist_items SET is_manual_verified = 0 WHERE vessel_id = ? AND doc_type = ?",
-            (vessel_id, doc_type),
-        )
-    conn.commit()
-    conn.close()
-
     log_audit_event(
         username=current_user["username"],
         role=current_user["role"],
-        action="DELETE_FILE",
-        details=f"Xóa chứng từ '{rec['stored_filename']}' (gốc: '{rec['original_filename']}') khỏi tàu {rec.get('vessel_name', '')}",
+        action="SOFT_DELETE",
+        details=f"Chuyển chứng từ '{rec['stored_filename']}' (gốc: '{rec['original_filename']}') của tàu {rec.get('vessel_name', '')} vào Thùng rác",
     )
 
     updated_vessel = recalculate_vessel_status(vessel_id)
@@ -3066,8 +3080,9 @@ def delete_uploaded_file(
     )
 
     return {
-        "message": f"Đã gỡ chứng từ '{rec['stored_filename']}'.",
+        "message": f"Đã chuyển chứng từ '{rec['stored_filename']}' vào Thùng rác (có thể khôi phục trong 30 ngày).",
         "vessel": updated_vessel,
+        "trash_count": get_trash_contents()["total_count"],
     }
 
 
@@ -3086,21 +3101,11 @@ def batch_delete_files(
     drive_delete_list: List[Dict[str, str]] = []
     deleted_names = []
 
-    conn = get_connection()
-    cursor = conn.cursor()
-
     for fid in payload.file_ids:
-        rec = get_file_record_internal(fid)
+        rec = soft_delete_file(fid, deleted_by=current_user["username"])
         if not rec:
             continue
         affected_vessel_ids.add(rec["vessel_id"])
-        abs_file = rec.get("abs_file_path")
-        if abs_file and os.path.exists(abs_file):
-            try:
-                os.remove(abs_file)
-            except Exception:
-                pass
-        cursor.execute("DELETE FROM uploaded_files WHERE id = ?", (fid,))
         deleted_names.append(rec["stored_filename"])
         drive_delete_list.append(
             {
@@ -3111,24 +3116,23 @@ def batch_delete_files(
             }
         )
 
-    conn.commit()
-    conn.close()
-
     updated_vessel = None
     for vid in affected_vessel_ids:
         updated_vessel = recalculate_vessel_status(vid)
 
-    log_audit_event(
-        username=current_user["username"],
-        role=current_user["role"],
-        action="DELETE_FILE",
-        details=f"Gỡ hàng loạt {len(deleted_names)} chứng từ: {', '.join(deleted_names[:5])}",
-    )
-    background_tasks.add_task(bg_batch_delete_docs_and_sync, drive_delete_list)
+    if deleted_names:
+        log_audit_event(
+            username=current_user["username"],
+            role=current_user["role"],
+            action="SOFT_DELETE",
+            details=f"Chuyển hàng loạt {len(deleted_names)} chứng từ vào Thùng rác: {', '.join(deleted_names[:5])}",
+        )
+        background_tasks.add_task(bg_batch_delete_docs_and_sync, drive_delete_list)
 
     return {
-        "message": f"Đã gỡ {len(deleted_names)} chứng từ đã chọn trên Web và Google Drive.",
+        "message": f"Đã chuyển {len(deleted_names)} chứng từ vào Thùng rác (có thể khôi phục trong 30 ngày).",
         "vessel": updated_vessel,
+        "trash_count": get_trash_contents()["total_count"],
     }
 
 
@@ -3199,7 +3203,7 @@ def batch_confirm_files(
                 cursor.execute(
                     """
                     SELECT COUNT(*) AS cnt FROM uploaded_files
-                    WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND id != ?
+                    WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL AND id != ?
                     """,
                     (vid, target_doc_type, ext, fid),
                 )
@@ -3253,7 +3257,7 @@ def batch_confirm_files(
             )
         if old_doc_type in ALL_STANDARD_DOC_CODES and old_doc_type != target_doc_type:
             cursor.execute(
-                "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0",
+                "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL",
                 (vid, old_doc_type),
             )
             if (cursor.fetchone()["cnt"] or 0) == 0:
@@ -3334,7 +3338,7 @@ def sync_vessel_with_gdrive_two_way(
 
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM uploaded_files WHERE vessel_id = ?", (vessel_id,))
+    cursor.execute("SELECT * FROM uploaded_files WHERE vessel_id = ? AND deleted_at IS NULL", (vessel_id,))
     local_rows = [dict(r) for r in cursor.fetchall()]
     conn.close()
 
@@ -3366,7 +3370,7 @@ def sync_vessel_with_gdrive_two_way(
     for df in drive_files:
         df_id = df.get("fileId") or ""
         ext_df = os.path.splitext(df.get("fileName") or "")[1].lower()
-        if df_id and ext_df in (".pdf", ".xlsx", ".docx"):
+        if df_id and ext_df in ALLOWED_UPLOAD_EXTS:
             drive_file_map[df_id] = df
 
     imported_count = 0
@@ -3374,34 +3378,12 @@ def sync_vessel_with_gdrive_two_way(
     deleted_from_drive = 0
     renamed_on_drive_count = 0
 
-    # 1. Phát hiện file đã từng đồng bộ Drive nhưng bị XÓA / ĐƯA VÀO THÙNG RÁC trực tiếp trên Google Drive
+    # 1. Phát hiện file đã từng đồng bộ Drive nhưng bị XÓA / ĐƯA VÀO THÙNG RÁC trực tiếp trên Google Drive -> Soft Delete đồng bộ Thùng rác
     remaining_local_rows = []
     for lr in local_rows:
         gid = lr.get("gdrive_file_id") or ""
         if gid and gid not in drive_file_map:
-            old_sub = sanitize_sub_folder(lr.get("sub_folder") or "")
-            old_dir = os.path.join(abs_vessel_folder, old_sub) if old_sub else abs_vessel_folder
-            old_path = os.path.join(old_dir, os.path.basename(lr["stored_filename"]))
-            if os.path.exists(old_path):
-                try:
-                    os.remove(old_path)
-                except Exception:
-                    pass
-            conn = get_connection()
-            conn.execute("DELETE FROM uploaded_files WHERE id = ?", (lr["id"],))
-            old_dt = lr.get("doc_type") or ""
-            if old_dt in ALL_STANDARD_DOC_CODES:
-                rem = conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0",
-                    (vessel_id, old_dt),
-                ).fetchone()
-                if not rem or rem["cnt"] == 0:
-                    conn.execute(
-                        "UPDATE checklist_items SET is_manual_verified = 0 WHERE vessel_id = ? AND doc_type = ?",
-                        (vessel_id, old_dt),
-                    )
-            conn.commit()
-            conn.close()
+            soft_delete_file(lr["id"], deleted_by="gdrive_sync")
             deleted_from_drive += 1
         else:
             remaining_local_rows.append(lr)
@@ -3478,7 +3460,7 @@ def sync_vessel_with_gdrive_two_way(
         df_sub = sanitize_sub_folder(df.get("subFolderName") or "")
         ext = os.path.splitext(df_name)[1].lower()
 
-        if ext not in (".pdf", ".xlsx", ".docx"):
+        if ext not in ALLOWED_UPLOAD_EXTS:
             continue
 
         if df_id in local_by_gid:
@@ -3536,7 +3518,7 @@ def sync_vessel_with_gdrive_two_way(
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT * FROM uploaded_files WHERE vessel_id = ? AND is_wrong_vessel = 0 AND doc_type != 'UNCLASSIFIED'",
+        "SELECT * FROM uploaded_files WHERE vessel_id = ? AND is_wrong_vessel = 0 AND doc_type != 'UNCLASSIFIED' AND deleted_at IS NULL",
         (vessel_id,),
     )
     valid_local_files = [dict(r) for r in cursor.fetchall()]
@@ -3598,6 +3580,307 @@ def sync_vessel_with_gdrive_two_way(
         "deleted_from_drive": deleted_from_drive,
         "renamed_on_drive": renamed_on_drive_count,
         "vessel": updated_vessel,
+    }
+
+
+# ==================== RECYCLE BIN / THÙNG RÁC API (OPTION 2A: SOFT DELETE + DRIVE SYNC) ====================
+
+@app.get("/api/trash")
+def api_get_trash(current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL"))):
+    return get_trash_contents()
+
+
+@app.post("/api/trash/vessels/{vessel_id}/restore")
+def api_restore_vessel_from_trash(
+    vessel_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
+):
+    res = restore_vessel_from_trash(vessel_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tàu trong Thùng rác.")
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="RESTORE_TRASH",
+        details=f"Khôi phục tàu {res['vessel_name']} ({res['restored_file_count']} chứng từ) từ Thùng rác",
+    )
+    background_tasks.add_task(
+        bg_restore_vessel_folder_and_sync,
+        res["gdrive_folder_id"],
+        res["restored_gdrive_file_ids"],
+    )
+
+    return {
+        "message": f"Đã khôi phục tàu {res['vessel_name']} và đồng bộ Google Drive.",
+        "vessel": res["vessel"],
+        "trash": get_trash_contents(),
+    }
+
+
+@app.post("/api/trash/files/{file_id}/restore")
+def api_restore_file_from_trash(
+    file_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "SGCL")),
+):
+    res = restore_file_from_trash(file_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chứng từ trong Thùng rác.")
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="RESTORE_TRASH",
+        details=f"Khôi phục chứng từ '{res['stored_filename']}' cho tàu {res['vessel_name']} từ Thùng rác",
+    )
+    background_tasks.add_task(
+        bg_restore_doc_and_sync,
+        res["gdrive_file_id"],
+        res["vessel_gdrive_folder_id"] if res["parent_vessel_restored"] else "",
+    )
+
+    return {
+        "message": f"Đã khôi phục chứng từ '{res['stored_filename']}' thành công.",
+        "vessel": res["vessel"],
+        "trash": get_trash_contents(),
+    }
+
+
+@app.delete("/api/trash/vessels/{vessel_id}")
+def api_permanently_delete_vessel(
+    vessel_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    res = permanently_delete_vessel(vessel_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tàu trong Thùng rác.")
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="PERMANENT_DELETE",
+        details=f"Admin '{current_user['username']}' xóa vĩnh viễn tàu {res['vessel_name']} khỏi Thùng rác",
+    )
+    background_tasks.add_task(
+        bg_permanent_delete_and_sync,
+        [res["gdrive_folder_id"]] if res.get("gdrive_folder_id") else [],
+        res.get("gdrive_file_ids") or [],
+    )
+
+    return {
+        "message": f"Đã xóa vĩnh viễn tàu {res['vessel_name']}.",
+        "trash": get_trash_contents(),
+    }
+
+
+@app.delete("/api/trash/files/{file_id}")
+def api_permanently_delete_file(
+    file_id: int,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    res = permanently_delete_file(file_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Không tìm thấy chứng từ trong Thùng rác.")
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="PERMANENT_DELETE",
+        details=f"Admin '{current_user['username']}' xóa vĩnh viễn chứng từ '{res['stored_filename']}' (tàu {res['vessel_name']})",
+    )
+    background_tasks.add_task(
+        bg_permanent_delete_and_sync,
+        [],
+        [res["gdrive_file_id"]] if res.get("gdrive_file_id") else [],
+    )
+
+    return {
+        "message": f"Đã xóa vĩnh viễn chứng từ '{res['stored_filename']}'.",
+        "trash": get_trash_contents(),
+    }
+
+
+@app.delete("/api/trash/empty")
+def api_empty_trash(
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    res = empty_trash()
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="PERMANENT_DELETE",
+        details=(
+            f"Admin '{current_user['username']}' dọn sạch Thùng rác "
+            f"({res['deleted_vessels']} tàu, {res['deleted_files']} chứng từ)"
+        ),
+    )
+    background_tasks.add_task(
+        bg_permanent_delete_and_sync,
+        res["gdrive_folder_ids"],
+        res["gdrive_file_ids"],
+    )
+    return {
+        "message": f"Đã dọn sạch Thùng rác ({res['deleted_vessels']} tàu, {res['deleted_files']} chứng từ).",
+        "trash": get_trash_contents(),
+    }
+
+
+# ==================== ADMIN KEYWORD RULES & PARSER INSPECTOR API ====================
+
+@app.get("/api/admin/keywords")
+def api_get_keyword_rules(current_user: Dict[str, Any] = Depends(require_roles("ADMIN"))):
+    return {"rules": get_all_keyword_rules()}
+
+
+@app.put("/api/admin/keywords/{doc_type}")
+def api_update_keyword_rule(
+    doc_type: str,
+    payload: KeywordRuleUpdateRequest,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    try:
+        updated = update_keyword_rule(
+            doc_type=doc_type,
+            primary_keywords=payload.primary_keywords,
+            secondary_keywords=payload.secondary_keywords,
+            exclude_keywords=payload.exclude_keywords,
+            updated_by=current_user["username"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="USER_MGMT",
+        details=(
+            f"Cập nhật bộ từ khóa nhận diện cho {updated['doc_type']} "
+            f"(Chính: {len(updated['primary_keywords'])}, Phụ: {len(updated['secondary_keywords'])}, Loại trừ: {len(updated['exclude_keywords'])})"
+        ),
+    )
+    background_tasks.add_task(sync_db_to_gdrive)
+    return {
+        "message": f"Đã lưu bộ từ khóa cho {updated['doc_type']} (có hiệu lực ngay lập tức).",
+        "rule": updated,
+        "rules": get_all_keyword_rules(),
+    }
+
+
+@app.post("/api/admin/keywords/{doc_type}/reset")
+def api_reset_keyword_rule(
+    doc_type: str,
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    try:
+        reset_item = reset_keyword_rule(doc_type, updated_by=current_user["username"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="USER_MGMT",
+        details=f"Khôi phục bộ từ khóa mặc định cho {reset_item['doc_type']}",
+    )
+    background_tasks.add_task(sync_db_to_gdrive)
+    return {
+        "message": f"Đã khôi phục từ khóa mặc định cho {reset_item['doc_type']}.",
+        "rule": reset_item,
+        "rules": get_all_keyword_rules(),
+    }
+
+
+@app.post("/api/admin/keywords/reset-all")
+def api_reset_all_keyword_rules(
+    background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    rules = reset_all_keyword_rules(updated_by=current_user["username"])
+    log_audit_event(
+        username=current_user["username"],
+        role=current_user["role"],
+        action="USER_MGMT",
+        details="Khôi phục toàn bộ 21 bộ từ khóa nhận diện về mặc định",
+    )
+    background_tasks.add_task(sync_db_to_gdrive)
+    return {
+        "message": "Đã khôi phục toàn bộ 21 bộ từ khóa về mặc định.",
+        "rules": rules,
+    }
+
+
+@app.post("/api/admin/parser-test")
+async def api_admin_parser_test(
+    file: UploadFile = File(...),
+    vessel_name: str = Form(""),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN")),
+):
+    """Công cụ Test nhận diện file (Parser Inspector) dành riêng cho Admin — không lưu file vào hồ sơ tàu."""
+    content = await file.read()
+    clean_name = validate_file_security(file.filename or "test.pdf", content)
+    ext = os.path.splitext(clean_name)[1].lower()
+    tmp_dir = os.path.join(STORAGE_ROOT, "__parser_inspector_tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    tmp_path = os.path.join(tmp_dir, f"__test_{datetime.now(timezone.utc).strftime('%H%M%S%f')}_{clean_name}")
+
+    try:
+        with open(tmp_path, "wb") as f_out:
+            f_out.write(content)
+        parsed = parse_and_validate_file(
+            file_path=tmp_path,
+            original_filename=clean_name,
+            current_vessel_name=(vessel_name or "").strip(),
+            enable_ocr=True,
+        )
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+    doc_info = DOC_TYPE_INFO.get(parsed["doc_type"], {})
+    enriched_candidates = []
+    for cand in parsed.get("top_candidates") or []:
+        c_info = DOC_TYPE_INFO.get(cand["doc_type"], {})
+        enriched_candidates.append(
+            {
+                **cand,
+                "doc_name": c_info.get("vn_name", cand["doc_type"]),
+                "doc_name_en": c_info.get("en_name", cand["doc_type"]),
+            }
+        )
+
+    return {
+        "filename": clean_name,
+        "file_ext": ext,
+        "file_size": len(content),
+        "ocr_engine": parsed.get("ocr_engine", "Text"),
+        "ocr_note": parsed.get("ocr_note", ""),
+        "used_ocr": parsed.get("used_ocr", False),
+        "elapsed_ms": parsed.get("elapsed_ms", 0),
+        "raw_char_count": parsed.get("raw_char_count", 0),
+        "doc_type": parsed["doc_type"],
+        "doc_type_name": doc_info.get("vn_name", parsed["doc_type"]),
+        "doc_type_en_name": doc_info.get("en_name", parsed["doc_type"]),
+        "detected_method": parsed["detected_method"],
+        "detected_keyword": parsed["detected_keyword"],
+        "top_candidates": enriched_candidates,
+        "target_vessel_name": (vessel_name or "").strip(),
+        "detected_vessel_name": parsed["detected_vessel_name"],
+        "vessel_candidates": parsed.get("vessel_candidates", []),
+        "vessel_status": parsed.get("vessel_status", "NOT_CHECKED"),
+        "is_wrong_vessel": parsed["is_wrong_vessel"],
+        "error_code": parsed["error_code"],
+        "error_message": parsed["error_message"],
+        "extracted_text_preview": parsed.get("extracted_text_full_preview") or parsed.get("extracted_text_preview") or "",
     }
 
 

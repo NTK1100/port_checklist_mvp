@@ -273,6 +273,20 @@
           <button
             type="button"
             x-show="canEdit()"
+            @click="switchTab('trash')"
+            class="px-2 py-1 rounded-md text-xs font-medium transition whitespace-nowrap inline-flex items-center gap-1"
+            :class="activeTab === 'trash' ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-900'"
+          >
+            <span x-text="t('navTrash')"></span>
+            <span
+              x-show="trashCount > 0"
+              class="min-w-[16px] h-4 px-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-mono-code text-[10px] font-bold inline-flex items-center justify-center"
+              x-text="trashCount"
+            ></span>
+          </button>
+          <button
+            type="button"
+            x-show="canEdit()"
             @click="switchTab('audit')"
             class="px-2 py-1 rounded-md text-xs font-medium transition whitespace-nowrap"
             :class="activeTab === 'audit' ? 'bg-slate-100 text-slate-900 font-semibold' : 'text-slate-500 hover:text-slate-900'"
@@ -580,6 +594,21 @@
             >
               <span x-text="t('navUsers')"></span>
               <span class="font-mono-code text-[10px] opacity-75">ADMIN</span>
+            </button>
+            <button
+              type="button"
+              x-show="canEdit()"
+              @click="switchTab('trash')"
+              class="w-full h-10 px-3 rounded-lg flex items-center justify-between font-medium transition"
+              :class="activeTab === 'trash' ? 'bg-slate-900 text-white' : 'bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 enterprise-border'"
+            >
+              <span x-text="t('navTrash')"></span>
+              <span
+                x-show="trashCount > 0"
+                class="px-1.5 py-0.5 rounded-full font-mono-code text-[10px] font-bold"
+                :class="activeTab === 'trash' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'"
+                x-text="trashCount"
+              ></span>
             </button>
             <button
               type="button"
@@ -1430,7 +1459,7 @@
                 type="file"
                 x-ref="fileInput"
                 multiple
-                accept=".pdf,.xlsx,.docx"
+                accept=".pdf,.xlsx,.docx,.jpg,.jpeg,.png"
                 class="hidden"
                 @change="handleFileSelect($event)"
               />
@@ -1439,7 +1468,7 @@
               </svg>
               <span class="text-xs font-medium text-slate-600 leading-snug break-words min-w-0">
                 <span x-text="t('dropzoneText')">Kéo thả chứng từ</span>
-                (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>)
+                (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>, <span class="font-mono-code">.jpg</span>, <span class="font-mono-code">.png</span>)
                 <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')">hoặc Chọn file tải lên</span>
               </span>
             </div>
@@ -1589,11 +1618,12 @@
                                 @change="toggleFileSelection(f.id)"
                                 class="w-3.5 h-3.5 mt-0.5 rounded accent-slate-900 cursor-pointer shrink-0"
                               />
-                              <span class="text-[11px] mt-0.5 shrink-0" aria-hidden="true">📄</span>
+                              <span class="text-[11px] mt-0.5 shrink-0" aria-hidden="true" x-text="isImageFile(f) ? '🖼' : '📄'"></span>
                               <div class="min-w-0 flex-1 leading-tight">
                                 <a
                                   :href="f.download_url"
                                   target="_blank"
+                                  @click="if (isImageFile(f)) { $event.preventDefault(); openImagePreview(f); }"
                                   class="font-mono-code text-[11px] font-semibold text-slate-900 hover:text-blue-600 hover:underline wrap-anywhere block"
                                   :title="f.stored_filename + ' (' + f.original_filename + ')'"
                                   x-text="f.stored_filename"
@@ -1649,6 +1679,7 @@
                                 <a
                                   :href="pf.download_url"
                                   target="_blank"
+                                  @click="if (isImageFile(pf)) { $event.preventDefault(); openImagePreview(pf); }"
                                   class="font-mono-code text-[11px] font-semibold text-amber-950 hover:underline wrap-anywhere block"
                                   :title="pf.error_message"
                                   x-text="pf.original_filename"
@@ -2011,8 +2042,9 @@
                           <a
                             :href="f.download_url"
                             target="_blank"
+                            @click="if (isImageFile(f)) { $event.preventDefault(); openImagePreview(f); }"
                             class="font-mono-code text-[11px] font-semibold text-slate-900 hover:text-blue-600 hover:underline wrap-anywhere block"
-                            x-text="f.stored_filename"
+                            x-text="(isImageFile(f) ? '🖼 ' : '') + f.stored_filename"
                           ></a>
                           <div
                             class="text-[10px] text-slate-500 font-mono-code wrap-anywhere mt-0.5"
@@ -2063,6 +2095,7 @@
                           <a
                             :href="pf.download_url"
                             target="_blank"
+                            @click="if (isImageFile(pf)) { $event.preventDefault(); openImagePreview(pf); }"
                             class="font-mono-code text-[11px] font-semibold text-amber-950 hover:underline wrap-anywhere block"
                             :title="pf.error_message"
                             x-text="'⚠ ' + pf.original_filename"
@@ -2253,10 +2286,40 @@
     </div>
 
     <!-- ========================================================================= -->
-    <!-- VIEW 3A: QUẢN LÝ USER & GOOGLE DRIVE CLOUD (ADMIN ONLY)                   -->
+    <!-- VIEW 3A: QUẢN LÝ USER, CLOUD, TỪ KHÓA & TEST PARSER (ADMIN ONLY)          -->
     <!-- ========================================================================= -->
     <div x-show="activeTab === 'users' && currentUser?.role === 'ADMIN'" class="flex-1 p-3 sm:p-6 overflow-y-auto">
       <div class="max-w-5xl mx-auto space-y-4 sm:space-y-5">
+        <!-- Admin Sub-Navigation Pills -->
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-white rounded-xl enterprise-border p-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              @click="switchAdminSubTab('cloud')"
+              class="h-8 px-3 rounded-lg text-xs font-semibold transition"
+              :class="adminSubTab === 'cloud' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+              x-text="t('adminSubCloud')"
+            ></button>
+            <button
+              type="button"
+              @click="switchAdminSubTab('keywords')"
+              class="h-8 px-3 rounded-lg text-xs font-semibold transition"
+              :class="adminSubTab === 'keywords' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+              x-text="t('adminSubKeywords')"
+            ></button>
+            <button
+              type="button"
+              @click="switchAdminSubTab('parser')"
+              class="h-8 px-3 rounded-lg text-xs font-semibold transition"
+              :class="adminSubTab === 'parser' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'"
+              x-text="t('adminSubParser')"
+            ></button>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-500 font-mono-code text-[10px] font-semibold">ADMIN CONSOLE</span>
+        </div>
+
+        <!-- SUB-TAB 1: USERS & GOOGLE DRIVE CLOUD -->
+        <div x-show="adminSubTab === 'cloud'" class="space-y-4 sm:space-y-5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 class="text-sm font-bold text-slate-900" x-text="t('usersTitle')"></h2>
@@ -2391,7 +2454,7 @@
             <div class="md:col-span-10">
               <label class="block font-medium text-slate-700 mb-1">Google Apps Script Web App URL (<span class="font-mono-code">GDRIVE_BRIDGE_URL</span>)</label>
               <input
-                type="url"
+                type="text"
                 x-model="gdriveForm.bridge_url"
                 placeholder="https://script.google.com/macros/s/.../exec"
                 class="w-full h-8 px-2.5 rounded-md enterprise-border font-mono-code text-xs focus:outline-none focus:border-slate-900"
@@ -2401,7 +2464,7 @@
               <button
                 type="submit"
                 :disabled="isLoading"
-                class="w-full h-8 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
+                class="w-full h-8 rounded-md bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-medium transition"
                 x-text="t('saveConnect')"
               ></button>
             </div>
@@ -2413,6 +2476,507 @@
               <strong class="text-slate-700" x-text="gdriveStatus.last_sync_at ? formatDisplayTime(gdriveStatus.last_sync_at, true) : '—'"></strong>
             </span>
             <span x-show="gdriveStatus.last_sync_error" class="text-red-600" x-text="'Error: ' + gdriveStatus.last_sync_error"></span>
+          </div>
+        </div>
+        </div>
+
+        <!-- SUB-TAB 2: QUẢN LÝ TỪ KHÓA NHẬN DIỆN ĐỘNG (21 LOẠI CHỨNG TỪ) -->
+        <div x-cloak x-show="adminSubTab === 'keywords'" class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold text-slate-900" x-text="t('kwTitle')"></h2>
+              <p class="text-xs text-slate-500" x-text="t('kwSubtitle')"></p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                @click="loadKeywordRules()"
+                :disabled="isLoading"
+                class="h-8 px-3 rounded-lg enterprise-border bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
+                x-text="t('refresh')"
+              ></button>
+              <button
+                type="button"
+                @click="resetAllKeywordRules()"
+                :disabled="isLoading"
+                class="h-8 px-3 rounded-lg enterprise-border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 transition"
+                x-text="t('kwResetAllBtn')"
+              ></button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <!-- Left: 21 Doc Types List -->
+            <div class="lg:col-span-4 bg-white rounded-xl enterprise-border overflow-hidden flex flex-col max-h-[640px]">
+              <div class="p-2.5 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+                <input
+                  type="text"
+                  x-model="kwSearchQuery"
+                  :placeholder="t('kwSearchPlaceholder')"
+                  class="w-full h-8 px-2.5 rounded-md enterprise-border bg-white text-xs focus:outline-none focus:border-slate-900"
+                />
+              </div>
+              <div class="flex-1 overflow-y-auto divide-y divide-[#E2E8F0]">
+                <template x-for="rule in filteredKeywordRules()" :key="rule.doc_type">
+                  <button
+                    type="button"
+                    @click="selectKeywordRule(rule.doc_type)"
+                    class="w-full text-left px-3 py-2.5 transition flex items-start justify-between gap-2"
+                    :class="selectedKwDocType === rule.doc_type ? 'bg-slate-900 text-white' : 'hover:bg-slate-50 text-slate-800'"
+                  >
+                    <div class="min-w-0">
+                      <div class="font-mono-code text-[11px] font-bold flex items-center gap-1.5">
+                        <span x-text="rule.doc_type"></span>
+                        <span
+                          x-show="rule.is_customized"
+                          class="px-1 py-0.2 rounded text-[9px] font-semibold"
+                          :class="selectedKwDocType === rule.doc_type ? 'bg-amber-400 text-slate-950' : 'bg-amber-100 text-amber-800'"
+                          x-text="t('kwCustomBadge')"
+                        ></span>
+                      </div>
+                      <div
+                        class="text-[11px] truncate mt-0.5"
+                        :class="selectedKwDocType === rule.doc_type ? 'text-slate-300' : 'text-slate-500'"
+                        x-text="lang === 'en' ? rule.doc_name_en : rule.doc_name"
+                      ></div>
+                    </div>
+                    <span
+                      class="font-mono-code text-[10px] shrink-0 mt-0.5"
+                      :class="selectedKwDocType === rule.doc_type ? 'text-slate-300' : 'text-slate-400'"
+                      x-text="(rule.primary_keywords?.length || 0) + '/' + (rule.secondary_keywords?.length || 0) + '/' + (rule.exclude_keywords?.length || 0)"
+                    ></span>
+                  </button>
+                </template>
+              </div>
+            </div>
+
+            <!-- Right: 3-Group Keyword Editor -->
+            <div class="lg:col-span-8 bg-white rounded-xl enterprise-border p-4 sm:p-5 space-y-4">
+              <div class="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono-code text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white" x-text="kwEditForm.doc_type || '—'"></span>
+                    <h3 class="text-sm font-bold text-slate-900 truncate" x-text="activeKwRuleMeta() ? (lang === 'en' ? activeKwRuleMeta().doc_name_en : activeKwRuleMeta().doc_name) : ''"></h3>
+                  </div>
+                  <p class="text-[11px] text-slate-500 mt-1" x-show="activeKwRuleMeta()?.updated_at">
+                    <span x-text="t('kwUpdatedByLabel')"></span>:
+                    <strong class="font-mono-code text-slate-700" x-text="activeKwRuleMeta()?.updated_by || 'system'"></strong>
+                    · <span class="font-mono-code" x-text="formatDisplayTime(activeKwRuleMeta()?.updated_at, true)"></span>
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    @click="resetSelectedKeywordRule()"
+                    :disabled="isLoading || !kwEditForm.doc_type"
+                    class="h-8 px-2.5 rounded-lg enterprise-border bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
+                    x-text="t('kwResetOneBtn')"
+                  ></button>
+                  <button
+                    type="button"
+                    @click="saveSelectedKeywordRule()"
+                    :disabled="isLoading || !kwEditForm.doc_type"
+                    class="h-8 px-3.5 rounded-lg bg-[#10B981] hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-semibold transition"
+                    x-text="t('kwSaveBtn')"
+                  ></button>
+                </div>
+              </div>
+
+              <!-- Group 1: Primary Keywords -->
+              <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-bold text-slate-800" x-text="t('kwGroupPrimary')"></label>
+                  <span class="text-[10px] font-mono-code text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">+100 Vùng 1</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5 min-h-[36px] p-2 rounded-lg bg-[#F8FAFC] enterprise-border">
+                  <template x-for="(kw, idx) in kwEditForm.primary_keywords" :key="'p-' + idx + '-' + kw">
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-300 text-[11px] font-mono-code text-slate-800">
+                      <span x-text="kw"></span>
+                      <button type="button" @click="removeKwChip('primary_keywords', idx)" class="text-slate-400 hover:text-red-600 font-bold ml-0.5">×</button>
+                    </span>
+                  </template>
+                  <span x-show="kwEditForm.primary_keywords.length === 0" class="text-[11px] text-slate-400 italic" x-text="t('kwEmptyHint')"></span>
+                </div>
+                <div class="flex gap-2">
+                  <input
+                    type="text"
+                    x-model="kwNewInputs.primary"
+                    @keydown.enter.prevent="addKwChip('primary_keywords', 'primary')"
+                    :placeholder="t('kwAddPlaceholder')"
+                    class="flex-1 h-8 px-2.5 rounded-md enterprise-border text-xs font-mono-code focus:outline-none focus:border-slate-900"
+                  />
+                  <button
+                    type="button"
+                    @click="addKwChip('primary_keywords', 'primary')"
+                    class="h-8 px-3 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
+                    x-text="t('kwAddBtn')"
+                  ></button>
+                </div>
+              </div>
+
+              <!-- Group 2: Secondary Keywords -->
+              <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-bold text-slate-800" x-text="t('kwGroupSecondary')"></label>
+                  <span class="text-[10px] font-mono-code text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">+55 / +35 / +20</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5 min-h-[36px] p-2 rounded-lg bg-[#F8FAFC] enterprise-border">
+                  <template x-for="(kw, idx) in kwEditForm.secondary_keywords" :key="'s-' + idx + '-' + kw">
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[11px] font-mono-code text-blue-900">
+                      <span x-text="kw"></span>
+                      <button type="button" @click="removeKwChip('secondary_keywords', idx)" class="text-blue-400 hover:text-red-600 font-bold ml-0.5">×</button>
+                    </span>
+                  </template>
+                  <span x-show="kwEditForm.secondary_keywords.length === 0" class="text-[11px] text-slate-400 italic" x-text="t('kwEmptyHint')"></span>
+                </div>
+                <div class="flex gap-2">
+                  <input
+                    type="text"
+                    x-model="kwNewInputs.secondary"
+                    @keydown.enter.prevent="addKwChip('secondary_keywords', 'secondary')"
+                    :placeholder="t('kwAddPlaceholder')"
+                    class="flex-1 h-8 px-2.5 rounded-md enterprise-border text-xs font-mono-code focus:outline-none focus:border-slate-900"
+                  />
+                  <button
+                    type="button"
+                    @click="addKwChip('secondary_keywords', 'secondary')"
+                    class="h-8 px-3 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
+                    x-text="t('kwAddBtn')"
+                  ></button>
+                </div>
+              </div>
+
+              <!-- Group 3: Exclude Keywords -->
+              <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <label class="text-xs font-bold text-slate-800" x-text="t('kwGroupExclude')"></label>
+                  <span class="text-[10px] font-mono-code text-red-700 bg-red-50 border border-red-200 px-1.5 py-0.5 rounded">EXCLUDE</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5 min-h-[36px] p-2 rounded-lg bg-red-50/40 border border-red-200">
+                  <template x-for="(kw, idx) in kwEditForm.exclude_keywords" :key="'e-' + idx + '-' + kw">
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-red-300 text-[11px] font-mono-code text-red-800">
+                      <span x-text="kw"></span>
+                      <button type="button" @click="removeKwChip('exclude_keywords', idx)" class="text-red-400 hover:text-red-700 font-bold ml-0.5">×</button>
+                    </span>
+                  </template>
+                  <span x-show="kwEditForm.exclude_keywords.length === 0" class="text-[11px] text-slate-400 italic" x-text="t('kwEmptyHint')"></span>
+                </div>
+                <div class="flex gap-2">
+                  <input
+                    type="text"
+                    x-model="kwNewInputs.exclude"
+                    @keydown.enter.prevent="addKwChip('exclude_keywords', 'exclude')"
+                    :placeholder="t('kwAddExcludePlaceholder')"
+                    class="flex-1 h-8 px-2.5 rounded-md enterprise-border text-xs font-mono-code focus:outline-none focus:border-slate-900"
+                  />
+                  <button
+                    type="button"
+                    @click="addKwChip('exclude_keywords', 'exclude')"
+                    class="h-8 px-3 rounded-md bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium transition"
+                    x-text="t('kwAddBtn')"
+                  ></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 3: PARSER INSPECTOR ("TEST NHẬN DIỆN FILE" - ADMIN ONLY) -->
+        <div x-cloak x-show="adminSubTab === 'parser'" class="space-y-4">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900" x-text="t('piTitle')"></h2>
+            <p class="text-xs text-slate-500" x-text="t('piSubtitle')"></p>
+          </div>
+
+          <div class="bg-white rounded-xl enterprise-border p-4 sm:p-5 space-y-4">
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
+              <div class="md:col-span-5">
+                <label class="block font-medium text-slate-700 mb-1" x-text="t('piTargetVesselLabel')"></label>
+                <input
+                  type="text"
+                  x-model="parserTestVessel"
+                  :placeholder="t('piTargetVesselPlaceholder')"
+                  class="w-full h-9 px-3 rounded-lg enterprise-border font-mono-code text-xs focus:outline-none focus:border-slate-900"
+                />
+              </div>
+              <div class="md:col-span-5">
+                <label class="block font-medium text-slate-700 mb-1" x-text="t('piFileLabel')"></label>
+                <div
+                  @click="$refs.parserTestInput.click()"
+                  @dragover.prevent="parserTestDragging = true"
+                  @dragleave.prevent="parserTestDragging = false"
+                  @drop.prevent="handleParserTestDrop($event)"
+                  class="h-9 px-3 rounded-lg border border-dashed border-slate-300 hover:border-slate-600 flex items-center justify-between gap-2 cursor-pointer transition"
+                  :class="parserTestDragging ? 'dropzone-hover' : 'bg-[#F8FAFC]'"
+                >
+                  <input
+                    type="file"
+                    x-ref="parserTestInput"
+                    accept=".pdf,.xlsx,.docx,.jpg,.jpeg,.png"
+                    class="hidden"
+                    @change="handleParserTestSelect($event)"
+                  />
+                  <span class="truncate font-mono-code text-xs text-slate-700" x-text="parserTestFile ? parserTestFile.name : t('piDropHint')"></span>
+                  <span class="text-[11px] font-semibold text-slate-900 underline shrink-0" x-text="t('piChooseBtn')"></span>
+                </div>
+              </div>
+              <div class="md:col-span-2 flex items-end">
+                <button
+                  type="button"
+                  @click="runParserTest()"
+                  :disabled="isLoading || !parserTestFile"
+                  class="w-full h-9 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-semibold transition"
+                  x-text="t('piRunBtn')"
+                ></button>
+              </div>
+            </div>
+
+            <!-- Parser Test Result Display -->
+            <div x-show="parserTestResult" class="space-y-4 pt-3 border-t border-[#E2E8F0] text-xs">
+              <!-- Summary Cards -->
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div class="p-3 rounded-lg bg-[#F8FAFC] enterprise-border space-y-1">
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('piEngineCard')"></div>
+                  <div class="font-mono-code text-xs font-bold text-slate-900" x-text="parserTestResult?.ocr_engine || '—'"></div>
+                  <div class="text-[11px] text-slate-500 font-mono-code">
+                    <span x-text="(parserTestResult?.elapsed_ms ?? 0) + ' ms'"></span> ·
+                    <span x-text="(parserTestResult?.raw_char_count ?? 0) + ' chars'"></span>
+                  </div>
+                  <div x-show="parserTestResult?.ocr_note" class="text-[10px] text-amber-700 break-words" x-text="parserTestResult?.ocr_note"></div>
+                </div>
+
+                <div class="p-3 rounded-lg bg-[#F8FAFC] enterprise-border space-y-1">
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('piDocTypeCard')"></div>
+                  <div class="font-mono-code text-xs font-bold" :class="parserTestResult?.doc_type === 'UNCLASSIFIED' ? 'text-amber-700' : 'text-emerald-700'" x-text="parserTestResult?.doc_type || '—'"></div>
+                  <div class="text-[11px] text-slate-700 break-words" x-text="lang === 'en' ? (parserTestResult?.doc_type_en_name || '') : (parserTestResult?.doc_type_name || '')"></div>
+                  <div class="text-[10px] font-mono-code text-slate-500" x-text="(parserTestResult?.detected_method || '') + (parserTestResult?.detected_keyword ? ' · ' + parserTestResult.detected_keyword : '')"></div>
+                </div>
+
+                <div class="p-3 rounded-lg bg-[#F8FAFC] enterprise-border space-y-1">
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('piVesselCard')"></div>
+                  <div class="font-mono-code text-xs font-bold"
+                    :class="{
+                      'text-emerald-700': parserTestResult?.vessel_status === 'MATCHED',
+                      'text-red-600': parserTestResult?.vessel_status === 'WRONG_VESSEL',
+                      'text-amber-700': parserTestResult?.vessel_status === 'UNVERIFIED_VESSEL',
+                      'text-slate-700': parserTestResult?.vessel_status === 'NOT_CHECKED'
+                    }"
+                    x-text="formatParserVesselStatus(parserTestResult)"
+                  ></div>
+                  <div class="text-[11px] text-slate-700 font-mono-code">
+                    <span x-text="t('piExtractedVessel')"></span>: <strong x-text="parserTestResult?.detected_vessel_name || '—'"></strong>
+                  </div>
+                  <div x-show="parserTestResult?.error_message" class="text-[10px] text-red-600 break-words" x-text="parserTestResult?.error_message"></div>
+                </div>
+              </div>
+
+              <!-- Top 5 Scoring Breakdown -->
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500" x-text="t('piTop5Header')"></div>
+                <div class="rounded-lg enterprise-border overflow-x-auto">
+                  <table class="w-full min-w-[540px] text-left border-collapse text-xs">
+                    <thead>
+                      <tr class="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[10px] font-semibold text-slate-500 uppercase">
+                        <th class="py-2 px-3 w-40" x-text="t('colCode')"></th>
+                        <th class="py-2 px-3 w-20" x-text="t('piScoreCol')"></th>
+                        <th class="py-2 px-3" x-text="t('piMatchedKwsCol')"></th>
+                        <th class="py-2 px-3 w-44" x-text="t('piZonesCol')"></th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-[#E2E8F0]">
+                      <template x-for="cand in (parserTestResult?.top_candidates || [])" :key="cand.doc_type">
+                        <tr :class="cand.excluded_by ? 'bg-red-50/40 text-slate-400' : ''">
+                          <td class="py-2 px-3 font-mono-code font-bold text-slate-800" x-text="cand.doc_type"></td>
+                          <td class="py-2 px-3 font-mono-code font-bold" :class="cand.score >= 30 ? 'text-emerald-700' : 'text-slate-400'" x-text="cand.score"></td>
+                          <td class="py-2 px-3">
+                            <div class="flex flex-wrap gap-1">
+                              <template x-for="mk in (cand.matched_keywords || [])" :key="mk">
+                                <span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono-code text-[10px] text-slate-700" x-text="mk"></span>
+                              </template>
+                            </div>
+                            <div x-show="cand.excluded_by" class="text-[10px] text-red-600 font-medium mt-1" x-text="'✕ Excluded by: ' + cand.excluded_by"></div>
+                          </td>
+                          <td class="py-2 px-3 text-[11px] text-slate-600" x-text="(cand.zones || []).join(', ')"></td>
+                        </tr>
+                      </template>
+                      <tr x-show="!parserTestResult?.top_candidates || parserTestResult.top_candidates.length === 0">
+                        <td colspan="4" class="py-4 text-center text-slate-400" x-text="t('piNoCandidates')"></td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Extracted / OCR Raw Text Preview -->
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-500" x-text="t('piPreviewHeader')"></div>
+                <pre
+                  class="p-3 rounded-lg bg-slate-950 text-slate-100 font-mono-code text-[11px] leading-relaxed max-h-64 overflow-y-auto whitespace-pre-wrap break-words"
+                  x-text="parserTestResult?.extracted_text_preview || t('piNoTextExtracted')"
+                ></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========================================================================= -->
+    <!-- VIEW 3C: THÙNG RÁC / RECYCLE BIN (ADMIN + SGCL KHÔI PHỤC; ADMIN XÓA CỨNG) -->
+    <!-- ========================================================================= -->
+    <div x-cloak x-show="activeTab === 'trash' && canEdit()" class="flex-1 p-3 sm:p-6 overflow-y-auto">
+      <div class="max-w-5xl mx-auto space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900" x-text="t('trashTitle')"></h2>
+            <p class="text-xs text-slate-500" x-text="t('trashSubtitle')"></p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              @click="loadTrash()"
+              :disabled="isLoading"
+              class="h-8 px-3 rounded-lg bg-white enterprise-border hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
+              x-text="t('refresh')"
+            ></button>
+            <button
+              type="button"
+              x-show="currentUser?.role === 'ADMIN' && trashCount > 0"
+              @click="openTrashConfirmModal('empty', null, t('trashEmptyAllLabel'))"
+              :disabled="isLoading"
+              class="h-8 px-3 rounded-lg bg-[#EF4444] hover:bg-red-600 text-white text-xs font-semibold transition"
+              x-text="t('trashEmptyBtn')"
+            ></button>
+          </div>
+        </div>
+
+        <!-- Section 1: Tàu đã xóa -->
+        <div class="bg-white rounded-xl enterprise-border overflow-hidden">
+          <div class="px-4 py-3 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between">
+            <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wider">
+              <span x-text="t('trashVesselsHeader')"></span>
+              (<span class="font-mono-code" x-text="trashData.vessels.length"></span>)
+            </h3>
+            <span class="text-[11px] text-slate-500" x-text="t('trashRetentionBadge')"></span>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[680px] text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-[#E2E8F0] text-[11px] font-semibold text-slate-500 uppercase">
+                  <th class="py-2.5 px-4" x-text="t('vesselNameLabel')"></th>
+                  <th class="py-2.5 px-4 w-32" x-text="t('trashDeletedByCol')"></th>
+                  <th class="py-2.5 px-4 w-44"><span x-text="t('trashDeletedAtCol')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)</th>
+                  <th class="py-2.5 px-4 w-28" x-text="t('trashRemainingCol')"></th>
+                  <th class="py-2.5 px-4 w-48 text-right" x-text="t('actions')"></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#E2E8F0]">
+                <template x-for="tv in trashData.vessels" :key="'tv-' + tv.id">
+                  <tr class="hover:bg-slate-50/70">
+                    <td class="py-3 px-4">
+                      <div class="font-bold text-slate-900" x-text="tv.vessel_name"></div>
+                      <div class="text-[11px] text-slate-500">
+                        <span x-text="lang === 'en' ? tv.port_operation_en_label : tv.port_operation_label"></span>
+                        · <span x-text="tv.port_name || '—'"></span>
+                        · <span class="font-mono-code" x-text="tv.file_count + ' ' + t('fileUnit')"></span>
+                      </div>
+                    </td>
+                    <td class="py-3 px-4 font-mono-code text-slate-700" x-text="tv.deleted_by"></td>
+                    <td class="py-3 px-4 font-mono-code text-slate-500" x-text="formatDisplayTime(tv.deleted_at, true)"></td>
+                    <td class="py-3 px-4">
+                      <span class="px-2 py-0.5 rounded font-mono-code text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200" x-text="tv.days_remaining + ' ' + t('trashDaysLeft')"></span>
+                    </td>
+                    <td class="py-3 px-4 text-right">
+                      <div class="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          @click="restoreTrashVessel(tv.id)"
+                          :disabled="isLoading"
+                          class="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 font-semibold transition whitespace-nowrap"
+                          x-text="t('trashRestoreBtn')"
+                        ></button>
+                        <button
+                          type="button"
+                          x-show="currentUser?.role === 'ADMIN'"
+                          @click="openTrashConfirmModal('vessel', tv.id, tv.vessel_name)"
+                          :disabled="isLoading"
+                          class="px-2.5 py-1 rounded-md bg-white border border-red-200 hover:bg-red-50 text-[#EF4444] font-semibold transition whitespace-nowrap"
+                          x-text="t('trashPermDeleteBtn')"
+                        ></button>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+                <tr x-show="trashData.vessels.length === 0">
+                  <td colspan="5" class="py-6 text-center text-slate-400" x-text="t('trashNoVessels')"></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Section 2: Chứng từ đã xóa -->
+        <div class="bg-white rounded-xl enterprise-border overflow-hidden">
+          <div class="px-4 py-3 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between">
+            <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wider">
+              <span x-text="t('trashFilesHeader')"></span>
+              (<span class="font-mono-code" x-text="trashData.files.length"></span>)
+            </h3>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[680px] text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-[#E2E8F0] text-[11px] font-semibold text-slate-500 uppercase">
+                  <th class="py-2.5 px-4" x-text="t('trashFileNameCol')"></th>
+                  <th class="py-2.5 px-4 w-40" x-text="t('vesselNameLabel')"></th>
+                  <th class="py-2.5 px-4 w-28" x-text="t('trashDeletedByCol')"></th>
+                  <th class="py-2.5 px-4 w-40"><span x-text="t('trashDeletedAtCol')"></span> (<span class="font-mono-code" x-text="tzLabel()"></span>)</th>
+                  <th class="py-2.5 px-4 w-28" x-text="t('trashRemainingCol')"></th>
+                  <th class="py-2.5 px-4 w-48 text-right" x-text="t('actions')"></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#E2E8F0]">
+                <template x-for="tf in trashData.files" :key="'tf-' + tf.id">
+                  <tr class="hover:bg-slate-50/70">
+                    <td class="py-3 px-4">
+                      <div class="font-mono-code font-bold text-slate-900 break-all" x-text="tf.stored_filename"></div>
+                      <div class="text-[11px] text-slate-500">
+                        <span class="font-mono-code px-1 py-0.5 rounded bg-slate-100 text-slate-700 mr-1" x-text="tf.doc_type"></span>
+                        <span x-text="tf.original_filename"></span>
+                      </div>
+                    </td>
+                    <td class="py-3 px-4 font-semibold text-slate-800" x-text="tf.vessel_name"></td>
+                    <td class="py-3 px-4 font-mono-code text-slate-700" x-text="tf.deleted_by"></td>
+                    <td class="py-3 px-4 font-mono-code text-slate-500" x-text="formatDisplayTime(tf.deleted_at, true)"></td>
+                    <td class="py-3 px-4">
+                      <span class="px-2 py-0.5 rounded font-mono-code text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200" x-text="tf.days_remaining + ' ' + t('trashDaysLeft')"></span>
+                    </td>
+                    <td class="py-3 px-4 text-right">
+                      <div class="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          @click="restoreTrashFile(tf.id)"
+                          :disabled="isLoading"
+                          class="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 font-semibold transition whitespace-nowrap"
+                          x-text="t('trashRestoreBtn')"
+                        ></button>
+                        <button
+                          type="button"
+                          x-show="currentUser?.role === 'ADMIN'"
+                          @click="openTrashConfirmModal('file', tf.id, tf.stored_filename)"
+                          :disabled="isLoading"
+                          class="px-2.5 py-1 rounded-md bg-white border border-red-200 hover:bg-red-50 text-[#EF4444] font-semibold transition whitespace-nowrap"
+                          x-text="t('trashPermDeleteBtn')"
+                        ></button>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+                <tr x-show="trashData.files.length === 0">
+                  <td colspan="6" class="py-6 text-center text-slate-400" x-text="t('trashNoFiles')"></td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -2459,9 +3023,9 @@
                       :class="{
                         'bg-slate-100 text-slate-700 border-slate-200': log.action === 'LOGIN',
                         'bg-blue-50 text-blue-700 border-blue-200': log.action === 'CREATE_VESSEL',
-                        'bg-emerald-50 text-emerald-700 border-emerald-200': log.action === 'UPLOAD_FILE',
-                        'bg-red-50 text-red-700 border-red-200': log.action === 'DELETE_FILE' || log.action === 'DELETE_USER',
-                        'bg-amber-50 text-amber-800 border-amber-200': log.action === 'USER_MGMT'
+                        'bg-emerald-50 text-emerald-700 border-emerald-200': log.action === 'UPLOAD_FILE' || log.action === 'RESTORE_TRASH',
+                        'bg-red-50 text-red-700 border-red-200': log.action === 'DELETE_FILE' || log.action === 'DELETE_USER' || log.action === 'PERMANENT_DELETE',
+                        'bg-amber-50 text-amber-800 border-amber-200': log.action === 'USER_MGMT' || log.action === 'SOFT_DELETE'
                       }"
                       x-text="log.action"
                     ></span>
@@ -2529,6 +3093,87 @@
           class="h-9 px-3.5 rounded-md bg-[#EF4444] hover:bg-red-600 disabled:opacity-60 text-white text-xs font-semibold transition flex items-center gap-1.5"
           x-text="t('deleteUserConfirmBtn')"
         ></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================= -->
+  <!-- MODAL: XÁC NHẬN XÓA VĨNH VIỄN TRONG THÙNG RÁC (ADMIN ONLY)                -->
+  <!-- ========================================================================= -->
+  <div
+    x-cloak
+    x-show="trashConfirmTarget"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-3 sm:p-4"
+  >
+    <div
+      @click.away="if (!isLoading) trashConfirmTarget = null"
+      class="bg-white rounded-xl enterprise-border shadow-xl w-full max-w-[95vw] sm:max-w-md p-4 sm:p-5 space-y-4"
+    >
+      <div class="flex items-start justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <div class="w-8 h-8 rounded-lg bg-red-50 border border-red-200 text-[#EF4444] flex items-center justify-center font-bold shrink-0">!</div>
+          <h3 class="text-sm font-bold text-slate-900 break-words" x-text="t('trashConfirmTitle')"></h3>
+        </div>
+        <button type="button" :disabled="isLoading" @click="trashConfirmTarget = null" class="text-slate-400 hover:text-slate-900 text-sm">✕</button>
+      </div>
+      <div class="rounded-lg bg-red-50/70 border border-red-200 p-3 text-xs text-slate-700 leading-relaxed">
+        <span x-text="t('trashConfirmPrefix')"></span>
+        <strong class="font-mono-code text-slate-900 break-all" x-text="trashConfirmTarget?.label || ''"></strong>
+        <span x-text="t('trashConfirmSuffix')"></span>
+      </div>
+      <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
+        <button
+          type="button"
+          :disabled="isLoading"
+          @click="trashConfirmTarget = null"
+          class="h-9 px-3 rounded-md enterprise-border bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 transition"
+          x-text="t('btnCancel')"
+        ></button>
+        <button
+          type="button"
+          :disabled="isLoading"
+          @click="executeTrashPermanentDelete()"
+          class="h-9 px-3.5 rounded-md bg-[#EF4444] hover:bg-red-600 disabled:opacity-60 text-white text-xs font-semibold transition"
+          x-text="t('trashPermDeleteBtn')"
+        ></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================= -->
+  <!-- MODAL: XEM TRƯỚC ẢNH CHỤP CHỨNG TỪ (.JPG / .JPEG / .PNG)                  -->
+  <!-- ========================================================================= -->
+  <div
+    x-cloak
+    x-show="imagePreviewFile"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 backdrop-blur-sm p-3 sm:p-6"
+  >
+    <div
+      @click.away="imagePreviewFile = null"
+      class="bg-white rounded-xl enterprise-border shadow-2xl max-w-[95vw] sm:max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden"
+    >
+      <div class="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2 shrink-0">
+        <div class="min-w-0">
+          <div class="font-mono-code text-xs font-bold text-slate-900 truncate" x-text="imagePreviewFile?.stored_filename || imagePreviewFile?.original_filename || ''"></div>
+          <div class="text-[11px] text-slate-500 truncate" x-text="imagePreviewFile?.original_filename || ''"></div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <a
+            :href="imagePreviewFile?.download_url || '#'"
+            target="_blank"
+            class="h-8 px-3 rounded-md enterprise-border bg-white hover:bg-slate-100 text-xs font-medium text-slate-800 inline-flex items-center"
+            x-text="t('imgDownloadBtn')"
+          ></a>
+          <button type="button" @click="imagePreviewFile = null" class="w-8 h-8 rounded-md enterprise-border bg-white text-slate-500 hover:text-slate-900 flex items-center justify-center text-xs">✕</button>
+        </div>
+      </div>
+      <div class="flex-1 overflow-auto bg-slate-900/95 p-3 flex items-center justify-center min-h-[300px]">
+        <img
+          x-show="imagePreviewFile"
+          :src="imagePreviewFile ? (imagePreviewFile.download_url + '?inline=true') : ''"
+          :alt="imagePreviewFile?.stored_filename || ''"
+          class="max-w-full max-h-[76vh] object-contain rounded shadow-lg bg-white"
+        />
       </div>
     </div>
   </div>
@@ -3264,6 +3909,68 @@
         deleteUserCancelBtn: 'Hủy',
         deleteUserWarnPrefix: 'Bạn sắp xóa vĩnh viễn tài khoản ',
         deleteUserWarnSuffix: '. Hồ sơ chứng từ đã tải lên và lịch sử hoạt động (Audit Logs) liên quan vẫn được giữ nguyên.',
+        navTrash: 'Thùng rác',
+        imgDownloadBtn: 'Tải ảnh gốc',
+        adminSubCloud: '👥 Tài khoản & Cloud Drive',
+        adminSubKeywords: '🔑 Quản lý Từ khóa (21 loại)',
+        adminSubParser: '🧪 Test Parser (Inspector)',
+        kwTitle: 'Quản lý Bộ Từ khóa Nhận diện Chứng từ (21 loại)',
+        kwSubtitle: 'Chỉnh sửa từ khóa Chính (Tiêu đề), Phụ (Nội dung/Tên file) và Loại trừ — áp dụng ngay không cần khởi động lại Server',
+        kwResetAllBtn: '↺ Khôi phục mặc định tất cả',
+        kwSearchPlaceholder: 'Tìm mã hoặc tên chứng từ...',
+        kwCustomBadge: 'Tùy chỉnh',
+        kwUpdatedByLabel: 'Cập nhật gần nhất',
+        kwResetOneBtn: '↺ Khôi phục mặc định',
+        kwSaveBtn: '✓ Lưu bộ từ khóa',
+        kwGroupPrimary: '1. Từ khóa Chính (Tiêu đề Trang 1)',
+        kwGroupSecondary: '2. Từ khóa Phụ (Nội dung & Tên file)',
+        kwGroupExclude: '3. Từ khóa Loại trừ (Chặn nhận diện nhầm)',
+        kwEmptyHint: 'Chưa có từ khóa nào.',
+        kwAddPlaceholder: 'Nhập từ khóa mới rồi bấm Enter...',
+        kwAddExcludePlaceholder: 'Nhập cụm từ cần loại trừ rồi bấm Enter...',
+        kwAddBtn: '+ Thêm',
+        piTitle: 'Công cụ Test Nhận diện File (Parser Inspector)',
+        piSubtitle: 'Tải thử 1 file bất kỳ (.pdf, .docx, .xlsx, .jpg, .png) để xem Engine OCR, bảng điểm Top 5, từ khóa khớp và kiểm tra tên tàu',
+        piTargetVesselLabel: 'Tên tàu kiểm tra chéo (tùy chọn)',
+        piTargetVesselPlaceholder: 'VD: MV SPRING HONOR (để trống nếu chỉ trích xuất)',
+        piFileLabel: 'Chọn hoặc kéo thả file cần test',
+        piDropHint: 'Kéo thả file .pdf / .docx / .xlsx / .jpg / .png...',
+        piChooseBtn: 'Chọn file',
+        piRunBtn: 'Chạy Test Parser',
+        piEngineCard: 'Engine trích xuất / OCR',
+        piDocTypeCard: 'Loại chứng từ nhận diện',
+        piVesselCard: 'Đối chiếu tên tàu',
+        piExtractedVessel: 'Tên tàu đọc được',
+        piTop5Header: 'Bảng chấm điểm Top 5 ứng viên',
+        piScoreCol: 'Điểm',
+        piMatchedKwsCol: 'Từ khóa đã khớp / Loại trừ',
+        piZonesCol: 'Vùng khớp',
+        piNoCandidates: 'Không có ứng viên chứng từ nào khớp từ khóa.',
+        piPreviewHeader: 'Nội dung văn bản trích xuất / kết quả OCR (Preview)',
+        piNoTextExtracted: '(Không trích xuất được ký tự văn bản nào)',
+        piVesselMatched: '✓ Đúng tàu',
+        piVesselWrong: '✕ Sai tên tàu',
+        piVesselUnverified: '⚠ Chưa xác minh được tên tàu',
+        piVesselNotChecked: '— Chế độ tự do (không đối chiếu)',
+        trashTitle: 'Thùng rác (Recycle Bin — Đồng bộ 2 chiều Google Drive)',
+        trashSubtitle: 'Tàu và chứng từ đã xóa được giữ an toàn 30 ngày. Thành viên SGCL & Admin có thể khôi phục; chỉ Admin mới được xóa vĩnh viễn.',
+        trashEmptyBtn: '✕ Dọn sạch Thùng rác',
+        trashEmptyAllLabel: 'TOÀN BỘ THÙNG RÁC',
+        trashVesselsHeader: 'Tàu đã xóa',
+        trashFilesHeader: 'Chứng từ đã xóa',
+        trashRetentionBadge: 'Tự động xóa sau 30 ngày',
+        trashDeletedByCol: 'Người xóa',
+        trashDeletedAtCol: 'Thời điểm xóa',
+        trashRemainingCol: 'Còn lại',
+        trashDaysLeft: 'ngày',
+        trashRestoreBtn: '↺ Khôi phục',
+        trashPermDeleteBtn: '✕ Xóa vĩnh viễn',
+        trashNoVessels: 'Không có tàu nào trong Thùng rác.',
+        trashNoFiles: 'Không có chứng từ riêng lẻ nào trong Thùng rác.',
+        trashFileNameCol: 'Chứng từ',
+        trashConfirmTitle: 'Xác nhận xóa vĩnh viễn',
+        trashConfirmPrefix: 'Thao tác này KHÔNG thể hoàn tác và sẽ xóa vĩnh viễn ',
+        trashConfirmSuffix: ' khỏi hệ thống lẫn Google Drive. Bạn chắc chắn muốn tiếp tục?',
       },
       en: {
         loginSubtitle: 'SGCL Maritime Port-Call Document Checklist',
@@ -3454,6 +4161,68 @@
         deleteUserCancelBtn: 'Cancel',
         deleteUserWarnPrefix: 'You are about to permanently delete account ',
         deleteUserWarnSuffix: '. Previously uploaded documents and related activity history (Audit Logs) will remain preserved.',
+        navTrash: 'Recycle Bin',
+        imgDownloadBtn: 'Download Original',
+        adminSubCloud: '👥 Users & Cloud Drive',
+        adminSubKeywords: '🔑 Keyword Rules (21 Docs)',
+        adminSubParser: '🧪 Test Parser (Inspector)',
+        kwTitle: 'Dynamic Document Classification Keyword Rules (21 Types)',
+        kwSubtitle: 'Edit Primary (Title), Secondary (Body/Filename), and Exclude keywords — applied live without server restart',
+        kwResetAllBtn: '↺ Reset All Defaults',
+        kwSearchPlaceholder: 'Search doc code or title...',
+        kwCustomBadge: 'Custom',
+        kwUpdatedByLabel: 'Last updated',
+        kwResetOneBtn: '↺ Reset Default',
+        kwSaveBtn: '✓ Save Rules',
+        kwGroupPrimary: '1. Primary Keywords (Page 1 Title)',
+        kwGroupSecondary: '2. Secondary Keywords (Content & Filename)',
+        kwGroupExclude: '3. Exclude Keywords (Anti-Misclassification)',
+        kwEmptyHint: 'No keywords configured.',
+        kwAddPlaceholder: 'Type keyword and press Enter...',
+        kwAddExcludePlaceholder: 'Type exclusion phrase and press Enter...',
+        kwAddBtn: '+ Add',
+        piTitle: 'Parser Inspector (Test File Recognition)',
+        piSubtitle: 'Drop any file (.pdf, .docx, .xlsx, .jpg, .png) to inspect OCR engine, Top 5 scoring, matched keywords, and vessel verification',
+        piTargetVesselLabel: 'Target Vessel Name (optional)',
+        piTargetVesselPlaceholder: 'e.g. MV SPRING HONOR (leave blank for extract-only)',
+        piFileLabel: 'Select or drag a file to test',
+        piDropHint: 'Drop .pdf / .docx / .xlsx / .jpg / .png file...',
+        piChooseBtn: 'Browse',
+        piRunBtn: 'Run Parser Test',
+        piEngineCard: 'Extraction / OCR Engine',
+        piDocTypeCard: 'Predicted Document Type',
+        piVesselCard: 'Vessel Name Verification',
+        piExtractedVessel: 'Detected Vessel',
+        piTop5Header: 'Top 5 Scoring Candidates',
+        piScoreCol: 'Score',
+        piMatchedKwsCol: 'Matched / Excluded Keywords',
+        piZonesCol: 'Matched Zones',
+        piNoCandidates: 'No candidate document types matched any keywords.',
+        piPreviewHeader: 'Extracted / OCR Text Preview',
+        piNoTextExtracted: '(No text extracted)',
+        piVesselMatched: '✓ Vessel Matched',
+        piVesselWrong: '✕ Wrong Vessel',
+        piVesselUnverified: '⚠ Unverified Vessel',
+        piVesselNotChecked: '— Extract-Only Mode',
+        trashTitle: 'Recycle Bin (2-Way Google Drive Trash Sync)',
+        trashSubtitle: 'Soft-deleted vessels and documents are kept safely for 30 days. SGCL & Admin can restore; only Admin can permanently delete.',
+        trashEmptyBtn: '✕ Empty Recycle Bin',
+        trashEmptyAllLabel: 'ENTIRE RECYCLE BIN',
+        trashVesselsHeader: 'Deleted Vessels',
+        trashFilesHeader: 'Deleted Documents',
+        trashRetentionBadge: 'Auto-purged after 30 days',
+        trashDeletedByCol: 'Deleted By',
+        trashDeletedAtCol: 'Deleted At',
+        trashRemainingCol: 'Remaining',
+        trashDaysLeft: 'days',
+        trashRestoreBtn: '↺ Restore',
+        trashPermDeleteBtn: '✕ Delete Permanently',
+        trashNoVessels: 'No deleted vessels in Recycle Bin.',
+        trashNoFiles: 'No individual deleted documents in Recycle Bin.',
+        trashFileNameCol: 'Document',
+        trashConfirmTitle: 'Confirm Permanent Deletion',
+        trashConfirmPrefix: 'This action CANNOT be undone and will permanently remove ',
+        trashConfirmSuffix: ' from the database and Google Drive. Are you sure?',
       }
     };
 
@@ -3533,8 +4302,22 @@
         tzOffset: (savedTz !== null && !isNaN(parseFloat(savedTz))) ? parseFloat(savedTz) : 7,
 
         activeTab: 'vessels',
+        adminSubTab: 'cloud',
         vessels: [],
-        stats: { total: 0, red: 0, orange: 0, green: 0, total_files: 0 },
+        stats: { total: 0, red: 0, orange: 0, green: 0, total_files: 0, trash_count: 0 },
+        trashCount: 0,
+        trashData: { vessels: [], files: [], total_count: 0, retention_days: 30 },
+        trashConfirmTarget: null,
+        imagePreviewFile: null,
+        keywordRules: [],
+        kwSearchQuery: '',
+        selectedKwDocType: 'LOA',
+        kwEditForm: { doc_type: '', primary_keywords: [], secondary_keywords: [], exclude_keywords: [] },
+        kwNewInputs: { primary: '', secondary: '', exclude: '' },
+        parserTestVessel: '',
+        parserTestFile: null,
+        parserTestDragging: false,
+        parserTestResult: null,
         sampleFiles: [],
         standardDocCodes: Object.keys(DOC_TYPE_LABELS),
         selectedVesselId: null,
@@ -4196,6 +4979,13 @@
           this.vessels = [];
           this.usersList = [];
           this.auditLogs = [];
+          this.trashCount = 0;
+          this.trashData = { vessels: [], files: [], total_count: 0, retention_days: 30 };
+          this.trashConfirmTarget = null;
+          this.imagePreviewFile = null;
+          this.keywordRules = [];
+          this.parserTestResult = null;
+          this.parserTestFile = null;
           this.selectedVesselId = null;
           this.selectedFileIds = [];
           this.selectedVesselIds = [];
@@ -4208,13 +4998,24 @@
           this.activeTab = tab;
           this.mobileMenuOpen = false;
           if (tab === 'users' && this.currentUser?.role === 'ADMIN') {
-            await Promise.all([this.loadUsers(), this.loadGdriveStatus()]);
+            await Promise.all([this.loadUsers(), this.loadGdriveStatus(true, true), this.loadKeywordRules()]);
+          } else if (tab === 'trash' && this.canEdit()) {
+            await this.loadTrash();
           } else if (tab === 'audit' && this.canEdit()) {
             await this.loadAuditLogs();
           } else if (tab === 'vessels') {
             this.mobileView = 'list';
             await this.fetchVessels(true);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId, true);
+          }
+        },
+
+        async switchAdminSubTab(sub) {
+          this.adminSubTab = sub;
+          if (sub === 'cloud') {
+            await Promise.all([this.loadUsers(), this.loadGdriveStatus(true, true)]);
+          } else if (sub === 'keywords' && this.keywordRules.length === 0) {
+            await this.loadKeywordRules();
           }
         },
 
@@ -4266,14 +5067,14 @@
           }
         },
 
-        async loadGdriveStatus(forceRefresh = false) {
+        async loadGdriveStatus(forceRefresh = false, silent = false) {
           try {
             const url = forceRefresh ? '/api/gdrive/status?refresh=true' : '/api/gdrive/status';
             const res = await fetch(url, { credentials: 'same-origin' });
             if (res.ok) {
               this.gdriveStatus = await res.json();
               this.gdriveForm.bridge_url = this.gdriveStatus.bridge_url || '';
-              if (forceRefresh) {
+              if (forceRefresh && !silent) {
                 this.showToast(
                   this.gdriveStatus.drive_owner_email
                     ? ((this.lang === 'en' ? 'Connected Drive owner: ' : 'Đã xác nhận chủ sở hữu Drive: ') + this.gdriveStatus.drive_owner_email)
@@ -4286,17 +5087,31 @@
         },
 
         async saveGdriveConfig() {
+          const cleanUrl = (this.gdriveForm.bridge_url || '').trim();
+          this.gdriveForm.bridge_url = cleanUrl;
+          if (cleanUrl && !/^https:\/\/script\.google\.com\/macros\/s\/[^/\s]+\/exec$/.test(cleanUrl)) {
+            this.showToast(
+              this.lang === 'en'
+                ? 'Invalid URL format. Must match https://script.google.com/macros/s/<ID>/exec'
+                : 'Định dạng URL không hợp lệ. Phải có dạng https://script.google.com/macros/s/<ID>/exec',
+              'error'
+            );
+            return;
+          }
           this.isLoading = true;
           try {
             const res = await fetch('/api/admin/gdrive-config', {
               method: 'POST',
               credentials: 'same-origin',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ bridge_url: (this.gdriveForm.bridge_url || '').trim() })
+              body: JSON.stringify({ bridge_url: cleanUrl })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Error');
-            if (data.gdrive) this.gdriveStatus = data.gdrive;
+            if (!res.ok) throw new Error(data.detail || 'Error saving Google Drive configuration');
+            if (data.gdrive) {
+              this.gdriveStatus = data.gdrive;
+              this.gdriveForm.bridge_url = data.gdrive.bridge_url || '';
+            }
             this.showToast(data.message, 'success');
           } catch (err) {
             this.showToast(err.message, 'error');
@@ -4337,7 +5152,8 @@
           if (res.ok) {
             const data = await res.json();
             this.vessels = data.vessels || [];
-            this.stats = data.stats || { total: 0, red: 0, orange: 0, green: 0, total_files: 0 };
+            this.stats = data.stats || { total: 0, red: 0, orange: 0, green: 0, total_files: 0, trash_count: 0 };
+            this.trashCount = Number(data.trash_count ?? this.stats.trash_count ?? 0);
             if (data.gdrive_status) this.gdriveStatus = data.gdrive_status;
 
             const existingIds = new Set(this.vessels.map(v => v.id));
@@ -5136,6 +5952,296 @@
             const data = await res.json();
             this.auditLogs = data.logs || [];
           }
+        },
+
+        // ==================== IMAGE PREVIEW HELPERS ====================
+        isImageFile(fileObj) {
+          if (!fileObj) return false;
+          const ext = String(fileObj.file_ext || '').toLowerCase();
+          if (['.jpg', '.jpeg', '.png'].includes(ext)) return true;
+          const fname = String(fileObj.stored_filename || fileObj.original_filename || '').toLowerCase();
+          return fname.endsWith('.jpg') || fname.endsWith('.jpeg') || fname.endsWith('.png');
+        },
+
+        openImagePreview(fileObj) {
+          if (!fileObj) return;
+          this.imagePreviewFile = fileObj;
+        },
+
+        // ==================== RECYCLE BIN / THÙNG RÁC (OPTION 2A) ====================
+        async loadTrash() {
+          try {
+            const res = await fetch('/api/trash', { credentials: 'same-origin' });
+            if (res.ok) {
+              const data = await res.json();
+              this.trashData = data;
+              this.trashCount = Number(data.total_count || 0);
+            }
+          } catch (e) {}
+        },
+
+        async restoreTrashVessel(vesselId) {
+          this.isLoading = true;
+          try {
+            const res = await fetch(`/api/trash/vessels/${vesselId}/restore`, {
+              method: 'POST',
+              credentials: 'same-origin'
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Restore failed');
+            if (data.trash) {
+              this.trashData = data.trash;
+              this.trashCount = Number(data.trash.total_count || 0);
+            } else {
+              await this.loadTrash();
+            }
+            await this.fetchVessels(true);
+            this.showToast(data.message, 'success');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        async restoreTrashFile(fileId) {
+          this.isLoading = true;
+          try {
+            const res = await fetch(`/api/trash/files/${fileId}/restore`, {
+              method: 'POST',
+              credentials: 'same-origin'
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Restore failed');
+            if (data.trash) {
+              this.trashData = data.trash;
+              this.trashCount = Number(data.trash.total_count || 0);
+            } else {
+              await this.loadTrash();
+            }
+            await this.fetchVessels(true);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId, false);
+            this.showToast(data.message, 'success');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        openTrashConfirmModal(kind, id, label) {
+          if (this.currentUser?.role !== 'ADMIN') return;
+          this.trashConfirmTarget = { kind, id, label };
+        },
+
+        async executeTrashPermanentDelete() {
+          if (!this.trashConfirmTarget || this.currentUser?.role !== 'ADMIN') return;
+          const { kind, id } = this.trashConfirmTarget;
+          let url = '/api/trash/empty';
+          if (kind === 'vessel') url = `/api/trash/vessels/${id}`;
+          else if (kind === 'file') url = `/api/trash/files/${id}`;
+
+          this.isLoading = true;
+          try {
+            const res = await fetch(url, { method: 'DELETE', credentials: 'same-origin' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Permanent delete failed');
+            if (data.trash) {
+              this.trashData = data.trash;
+              this.trashCount = Number(data.trash.total_count || 0);
+            } else {
+              await this.loadTrash();
+            }
+            this.trashConfirmTarget = null;
+            this.showToast(data.message, 'info');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        // ==================== ADMIN: DYNAMIC KEYWORD MANAGER ====================
+        async loadKeywordRules() {
+          if (this.currentUser?.role !== 'ADMIN') return;
+          try {
+            const res = await fetch('/api/admin/keywords', { credentials: 'same-origin' });
+            if (res.ok) {
+              const data = await res.json();
+              this.keywordRules = data.rules || [];
+              if (this.keywordRules.length > 0) {
+                const exists = this.keywordRules.some(r => r.doc_type === this.selectedKwDocType);
+                this.selectKeywordRule(exists ? this.selectedKwDocType : this.keywordRules[0].doc_type);
+              }
+            }
+          } catch (e) {}
+        },
+
+        filteredKeywordRules() {
+          const q = this.normalizeSearchText(this.kwSearchQuery);
+          if (!q) return this.keywordRules;
+          return this.keywordRules.filter(r => {
+            const hay = this.normalizeSearchText(`${r.doc_type} ${r.doc_name} ${r.doc_name_en}`);
+            return hay.includes(q);
+          });
+        },
+
+        selectKeywordRule(docType) {
+          this.selectedKwDocType = docType;
+          const found = this.keywordRules.find(r => r.doc_type === docType);
+          if (found) {
+            this.kwEditForm = {
+              doc_type: found.doc_type,
+              primary_keywords: [...(found.primary_keywords || [])],
+              secondary_keywords: [...(found.secondary_keywords || [])],
+              exclude_keywords: [...(found.exclude_keywords || [])],
+            };
+          }
+          this.kwNewInputs = { primary: '', secondary: '', exclude: '' };
+        },
+
+        activeKwRuleMeta() {
+          return this.keywordRules.find(r => r.doc_type === this.selectedKwDocType) || null;
+        },
+
+        addKwChip(listField, inputKey) {
+          const raw = (this.kwNewInputs[inputKey] || '').trim();
+          if (!raw) return;
+          const parts = raw.split(',').map(s => s.trim()).filter(Boolean);
+          const list = this.kwEditForm[listField] || [];
+          for (const item of parts) {
+            if (!list.some(x => x.toUpperCase() === item.toUpperCase())) {
+              list.push(item);
+            }
+          }
+          this.kwEditForm[listField] = [...list];
+          this.kwNewInputs[inputKey] = '';
+        },
+
+        removeKwChip(listField, idx) {
+          const list = [...(this.kwEditForm[listField] || [])];
+          list.splice(idx, 1);
+          this.kwEditForm[listField] = list;
+        },
+
+        async saveSelectedKeywordRule() {
+          const code = this.kwEditForm.doc_type;
+          if (!code) return;
+          this.isLoading = true;
+          try {
+            const res = await fetch(`/api/admin/keywords/${encodeURIComponent(code)}`, {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                primary_keywords: this.kwEditForm.primary_keywords,
+                secondary_keywords: this.kwEditForm.secondary_keywords,
+                exclude_keywords: this.kwEditForm.exclude_keywords,
+              })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Save keyword rules failed');
+            if (Array.isArray(data.rules)) {
+              this.keywordRules = data.rules;
+              this.selectKeywordRule(code);
+            }
+            this.showToast(data.message, 'success');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        async resetSelectedKeywordRule() {
+          const code = this.kwEditForm.doc_type;
+          if (!code) return;
+          this.isLoading = true;
+          try {
+            const res = await fetch(`/api/admin/keywords/${encodeURIComponent(code)}/reset`, {
+              method: 'POST',
+              credentials: 'same-origin'
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Reset failed');
+            if (Array.isArray(data.rules)) {
+              this.keywordRules = data.rules;
+              this.selectKeywordRule(code);
+            }
+            this.showToast(data.message, 'info');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        async resetAllKeywordRules() {
+          this.isLoading = true;
+          try {
+            const res = await fetch('/api/admin/keywords/reset-all', {
+              method: 'POST',
+              credentials: 'same-origin'
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Reset all failed');
+            if (Array.isArray(data.rules)) {
+              this.keywordRules = data.rules;
+              if (this.selectedKwDocType) this.selectKeywordRule(this.selectedKwDocType);
+            }
+            this.showToast(data.message, 'info');
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        // ==================== ADMIN: PARSER INSPECTOR ("TEST NHẬN DIỆN FILE") ====================
+        handleParserTestSelect(event) {
+          const files = event.target.files;
+          if (files && files.length > 0) {
+            this.parserTestFile = files[0];
+          }
+          event.target.value = '';
+        },
+
+        handleParserTestDrop(event) {
+          this.parserTestDragging = false;
+          const files = event.dataTransfer?.files;
+          if (files && files.length > 0) {
+            this.parserTestFile = files[0];
+          }
+        },
+
+        async runParserTest() {
+          if (!this.parserTestFile) return;
+          const formData = new FormData();
+          formData.append('file', this.parserTestFile);
+          formData.append('vessel_name', (this.parserTestVessel || '').trim());
+          this.isLoading = true;
+          try {
+            const res = await fetch('/api/admin/parser-test', {
+              method: 'POST',
+              credentials: 'same-origin',
+              body: formData
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || 'Parser test failed');
+            this.parserTestResult = data;
+          } catch (err) {
+            this.showToast(err.message, 'error');
+          } finally {
+            this.isLoading = false;
+          }
+        },
+
+        formatParserVesselStatus(res) {
+          if (!res) return '—';
+          if (res.vessel_status === 'MATCHED') return this.t('piVesselMatched');
+          if (res.vessel_status === 'WRONG_VESSEL') return this.t('piVesselWrong');
+          if (res.vessel_status === 'UNVERIFIED_VESSEL') return this.t('piVesselUnverified');
+          return this.t('piVesselNotChecked');
         }
       };
     }

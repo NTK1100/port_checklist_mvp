@@ -1,17 +1,23 @@
 import os
 import re
 import json
+import shutil
 import sqlite3
 from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 
 from auth import hash_password
-from parser_engine import sanitize_token
+from parser_engine import (
+    sanitize_token,
+    get_default_keyword_rules,
+    invalidate_keyword_rules_cache,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
 STORAGE_ROOT = os.path.join(BASE_DIR, "storage")
 SUPPLEMENTARY_SUBFOLDER = "Hồ sơ bổ sung"
+TRASH_RETENTION_DAYS = 30
 
 # ==================== BỘ CHECKLIST ĐỘNG LOADING / DISCHARGING + KIỂM DỊCH (21 MÃ) ====================
 
@@ -610,7 +616,9 @@ def init_db() -> None:
             is_agricultural INTEGER DEFAULT 0,
             is_animal_product INTEGER DEFAULT 0,
             alert_before_hours REAL DEFAULT 24.0,
-            alert_enabled INTEGER DEFAULT 1
+            alert_enabled INTEGER DEFAULT 1,
+            deleted_at TEXT DEFAULT NULL,
+            deleted_by TEXT DEFAULT NULL
         )
     """)
 
@@ -657,7 +665,20 @@ def init_db() -> None:
             gdrive_view_url TEXT DEFAULT '',
             sync_status TEXT DEFAULT 'LOCAL',
             sub_folder TEXT DEFAULT '',
+            deleted_at TEXT DEFAULT NULL,
+            deleted_by TEXT DEFAULT NULL,
             FOREIGN KEY (vessel_id) REFERENCES vessels(id) ON DELETE CASCADE
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS keyword_rules (
+            doc_type TEXT PRIMARY KEY,
+            primary_keywords TEXT NOT NULL DEFAULT '[]',
+            secondary_keywords TEXT NOT NULL DEFAULT '[]',
+            exclude_keywords TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL,
+            updated_by TEXT DEFAULT 'system'
         )
     """)
 
@@ -676,6 +697,8 @@ def init_db() -> None:
         ("is_animal_product", "INTEGER DEFAULT 0"),
         ("alert_before_hours", "REAL DEFAULT 24.0"),
         ("alert_enabled", "INTEGER DEFAULT 1"),
+        ("deleted_at", "TEXT DEFAULT NULL"),
+        ("deleted_by", "TEXT DEFAULT NULL"),
     ]
     for col_name, col_def in vessel_migrations:
         if col_name not in vessel_cols:
@@ -694,6 +717,8 @@ def init_db() -> None:
         ("gdrive_view_url", "TEXT DEFAULT ''"),
         ("sync_status", "TEXT DEFAULT 'LOCAL'"),
         ("sub_folder", "TEXT DEFAULT ''"),
+        ("deleted_at", "TEXT DEFAULT NULL"),
+        ("deleted_by", "TEXT DEFAULT NULL"),
     ]
     for col_name, col_def in file_migrations:
         if col_name not in existing_cols:
@@ -712,8 +737,36 @@ def init_db() -> None:
                 (u["username"], u["full_name"], hash_password(u["password"]), u["role"], now_str),
             )
 
+    # Seed / đồng bộ bảng từ khóa động keyword_rules (bảo toàn 100% quy tắc do Admin tự chỉnh)
+    default_kw_rules = get_default_keyword_rules()
+    for doc_code in ALL_STANDARD_DOC_CODES:
+        cfg = default_kw_rules.get(doc_code, {"primary_keywords": [], "secondary_keywords": [], "exclude_keywords": []})
+        p_json = json.dumps(cfg["primary_keywords"], ensure_ascii=False)
+        s_json = json.dumps(cfg["secondary_keywords"], ensure_ascii=False)
+        e_json = json.dumps(cfg["exclude_keywords"], ensure_ascii=False)
+        cursor.execute("SELECT updated_by FROM keyword_rules WHERE doc_type = ?", (doc_code,))
+        existing_kr = cursor.fetchone()
+        if not existing_kr:
+            cursor.execute(
+                """
+                INSERT INTO keyword_rules (doc_type, primary_keywords, secondary_keywords, exclude_keywords, updated_at, updated_by)
+                VALUES (?, ?, ?, ?, ?, 'system')
+                """,
+                (doc_code, p_json, s_json, e_json, now_str),
+            )
+        elif (existing_kr["updated_by"] or "system") == "system":
+            cursor.execute(
+                """
+                UPDATE keyword_rules
+                SET primary_keywords = ?, secondary_keywords = ?, exclude_keywords = ?
+                WHERE doc_type = ? AND updated_by = 'system'
+                """,
+                (p_json, s_json, e_json, doc_code),
+            )
+
     conn.commit()
     conn.close()
+    invalidate_keyword_rules_cache()
 
     _migrate_legacy_data_if_needed()
 
@@ -844,18 +897,21 @@ def get_vessel_folder_meta_internal(vessel_id: int) -> Dict[str, str]:
     }
 
 
-def get_file_record_internal(file_id: int) -> Optional[Dict[str, Any]]:
+def get_file_record_internal(file_id: int, include_deleted: bool = False) -> Optional[Dict[str, Any]]:
     """Lấy bản ghi file đầy đủ kèm đường dẫn vật lý (có hỗ trợ sub_folder Hồ sơ bổ sung)."""
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM uploaded_files WHERE id = ?", (file_id,))
+    if include_deleted:
+        cursor.execute("SELECT * FROM uploaded_files WHERE id = ?", (file_id,))
+    else:
+        cursor.execute("SELECT * FROM uploaded_files WHERE id = ? AND deleted_at IS NULL", (file_id,))
     row = cursor.fetchone()
     if not row:
         conn.close()
         return None
     f_dict = dict(row)
     cursor.execute(
-        "SELECT storage_folder, vessel_name, voyage_no, eta_date, gdrive_folder_id FROM vessels WHERE id = ?",
+        "SELECT storage_folder, vessel_name, voyage_no, eta_date, gdrive_folder_id, deleted_at FROM vessels WHERE id = ?",
         (f_dict["vessel_id"],),
     )
     v_row = cursor.fetchone()
@@ -872,6 +928,8 @@ def get_file_record_internal(file_id: int) -> Optional[Dict[str, Any]]:
             )
         f_dict["vessel_name"] = v_row["vessel_name"]
         f_dict["voyage_no"] = v_row["voyage_no"]
+        f_dict["vessel_gdrive_folder_id"] = v_row["gdrive_folder_id"] or ""
+        f_dict["vessel_deleted_at"] = v_row["deleted_at"]
         f_dict["vessel_folder_name"] = v_row["storage_folder"].replace("./storage/", "").strip("/") or (
             f"{v_row['eta_date']}_{sanitize_token(v_row['vessel_name'])}"
         )
@@ -993,7 +1051,7 @@ def update_vessel_info(
     """
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM vessels WHERE id = ?", (vessel_id,))
+    cursor.execute("SELECT * FROM vessels WHERE id = ? AND deleted_at IS NULL", (vessel_id,))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -1093,7 +1151,7 @@ def update_vessel_alarm(
     """Cập nhật nhanh cấu hình cảnh báo trước giờ tàu cập cảng (ETA Alarm)."""
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, alert_before_hours, alert_enabled FROM vessels WHERE id = ?", (vessel_id,))
+    cursor.execute("SELECT id, alert_before_hours, alert_enabled FROM vessels WHERE id = ? AND deleted_at IS NULL", (vessel_id,))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -1131,13 +1189,13 @@ def get_next_sequence_number(
         cursor.execute(
             """
             SELECT COUNT(*) AS cnt FROM uploaded_files
-            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0
+            WHERE vessel_id = ? AND doc_type = ? AND LOWER(file_ext) = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL
             """,
             (vessel_id, doc_type, ext_norm),
         )
     else:
         cursor.execute(
-            "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0",
+            "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL",
             (vessel_id, doc_type),
         )
     row = cursor.fetchone()
@@ -1158,13 +1216,13 @@ def recalculate_vessel_status(vessel_id: int) -> Dict[str, Any]:
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM vessels WHERE id = ?", (vessel_id,))
+    cursor.execute("SELECT * FROM vessels WHERE id = ? AND deleted_at IS NULL", (vessel_id,))
     vessel = cursor.fetchone()
     if not vessel:
         conn.close()
         return {}
 
-    cursor.execute("SELECT * FROM uploaded_files WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
+    cursor.execute("SELECT * FROM uploaded_files WHERE vessel_id = ? AND deleted_at IS NULL ORDER BY id ASC", (vessel_id,))
     files = [dict(r) for r in cursor.fetchall()]
 
     cursor.execute("SELECT * FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
@@ -1296,12 +1354,15 @@ def _build_standardized_match_info(item: Dict[str, Any], pending_files: List[Dic
     }
 
 
-def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
+def get_vessel_detail(vessel_id: int, include_deleted: bool = False) -> Dict[str, Any]:
     """Lấy thông tin chi tiết của 1 tàu kèm Checklist động, Hồ sơ bổ sung & cấu hình Báo thức ETA."""
     conn = get_connection()
     cursor = conn.cursor()
 
-    cursor.execute("SELECT * FROM vessels WHERE id = ?", (vessel_id,))
+    if include_deleted:
+        cursor.execute("SELECT * FROM vessels WHERE id = ?", (vessel_id,))
+    else:
+        cursor.execute("SELECT * FROM vessels WHERE id = ? AND deleted_at IS NULL", (vessel_id,))
     row = cursor.fetchone()
     if not row:
         conn.close()
@@ -1337,7 +1398,7 @@ def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
     cursor.execute("SELECT * FROM checklist_items WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
     checklist = [dict(r) for r in cursor.fetchall()]
 
-    cursor.execute("SELECT * FROM uploaded_files WHERE vessel_id = ? ORDER BY id ASC", (vessel_id,))
+    cursor.execute("SELECT * FROM uploaded_files WHERE vessel_id = ? AND deleted_at IS NULL ORDER BY id ASC", (vessel_id,))
     files = [_sanitize_file_for_response(r) for r in cursor.fetchall()]
 
     conn.close()
@@ -1395,7 +1456,650 @@ def get_vessel_detail(vessel_id: int) -> Dict[str, Any]:
 def get_all_vessels() -> List[Dict[str, Any]]:
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id FROM vessels ORDER BY id ASC")
+    cursor.execute("SELECT id FROM vessels WHERE deleted_at IS NULL ORDER BY id ASC")
     ids = [r["id"] for r in cursor.fetchall()]
     conn.close()
     return [get_vessel_detail(vid) for vid in ids]
+
+
+# ==================== RECYCLE BIN / THÙNG RÁC (SOFT DELETE + 30-DAY RETENTION) ====================
+
+def _parse_utc_iso(ts_str: Optional[str]) -> Optional[datetime]:
+    if not ts_str:
+        return None
+    raw = ts_str.strip()
+    try:
+        if raw.endswith("Z"):
+            return datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+        return datetime.fromisoformat(raw.replace(" ", "T")).astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _calc_trash_retention(deleted_at: Optional[str], retention_days: int = TRASH_RETENTION_DAYS) -> Tuple[int, str, bool]:
+    """Trả về (days_remaining, expires_at_iso, is_expired)."""
+    dt_del = _parse_utc_iso(deleted_at)
+    if not dt_del:
+        now = datetime.now(timezone.utc)
+        exp = now + timedelta(days=retention_days)
+        return retention_days, exp.strftime("%Y-%m-%dT%H:%M:%SZ"), False
+    exp = dt_del + timedelta(days=retention_days)
+    now = datetime.now(timezone.utc)
+    delta_secs = (exp - now).total_seconds()
+    if delta_secs <= 0:
+        return 0, exp.strftime("%Y-%m-%dT%H:%M:%SZ"), True
+    days_left = max(1, int((delta_secs + 86399) // 86400))
+    return min(retention_days, days_left), exp.strftime("%Y-%m-%dT%H:%M:%SZ"), False
+
+
+def soft_delete_vessel(vessel_id: int, deleted_by: str) -> Optional[Dict[str, Any]]:
+    """Đưa 1 tàu và các chứng từ đang hoạt động của tàu đó vào Thùng rác (giữ file local để khôi phục ngay)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM vessels WHERE id = ? AND deleted_at IS NULL", (vessel_id,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return None
+    v = dict(row)
+    now_str = now_utc_iso()
+    cursor.execute(
+        "SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ? AND deleted_at IS NULL",
+        (vessel_id,),
+    )
+    active_files_cnt = int(cursor.fetchone()["cnt"] or 0)
+    cursor.execute(
+        "UPDATE vessels SET deleted_at = ?, deleted_by = ? WHERE id = ?",
+        (now_str, deleted_by, vessel_id),
+    )
+    cursor.execute(
+        "UPDATE uploaded_files SET deleted_at = ?, deleted_by = ? WHERE vessel_id = ? AND deleted_at IS NULL",
+        (now_str, deleted_by, vessel_id),
+    )
+    conn.commit()
+    conn.close()
+
+    rel = (v.get("storage_folder") or "").replace("./storage/", "").strip("/")
+    folder_name = rel or f"{v['eta_date']}_{sanitize_token(v['vessel_name'])}"
+    return {
+        "vessel_id": vessel_id,
+        "vessel_name": v["vessel_name"],
+        "folder_name": folder_name,
+        "gdrive_folder_id": v.get("gdrive_folder_id") or "",
+        "deleted_at": now_str,
+        "deleted_by": deleted_by,
+        "file_count": active_files_cnt,
+    }
+
+
+def soft_delete_file(file_id: int, deleted_by: str) -> Optional[Dict[str, Any]]:
+    """Đưa 1 chứng từ vào Thùng rác (giữ file local để khôi phục nhanh) và cập nhật lại trạng thái checklist."""
+    rec = get_file_record_internal(file_id, include_deleted=False)
+    if not rec:
+        return None
+    now_str = now_utc_iso()
+    vessel_id = rec["vessel_id"]
+    doc_type = rec["doc_type"]
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE uploaded_files SET deleted_at = ?, deleted_by = ? WHERE id = ?",
+        (now_str, deleted_by, file_id),
+    )
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS cnt FROM uploaded_files
+        WHERE vessel_id = ? AND doc_type = ? AND is_wrong_vessel = 0 AND deleted_at IS NULL
+        """,
+        (vessel_id, doc_type),
+    )
+    rem = cursor.fetchone()
+    if not rem or rem["cnt"] == 0:
+        cursor.execute(
+            "UPDATE checklist_items SET is_manual_verified = 0 WHERE vessel_id = ? AND doc_type = ?",
+            (vessel_id, doc_type),
+        )
+    conn.commit()
+    conn.close()
+    rec["deleted_at"] = now_str
+    rec["deleted_by"] = deleted_by
+    return rec
+
+
+def soft_clear_vessel_files(vessel_id: int, deleted_by: str) -> Optional[Dict[str, Any]]:
+    """Đưa toàn bộ chứng từ đang hoạt động của tàu vào Thùng rác thay vì xóa cứng."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, vessel_name FROM vessels WHERE id = ? AND deleted_at IS NULL", (vessel_id,))
+    v_row = cursor.fetchone()
+    if not v_row:
+        conn.close()
+        return None
+
+    now_str = now_utc_iso()
+    cursor.execute(
+        "SELECT id, stored_filename, gdrive_file_id, sub_folder FROM uploaded_files WHERE vessel_id = ? AND deleted_at IS NULL",
+        (vessel_id,),
+    )
+    active_files = [dict(r) for r in cursor.fetchall()]
+    cursor.execute(
+        "UPDATE uploaded_files SET deleted_at = ?, deleted_by = ? WHERE vessel_id = ? AND deleted_at IS NULL",
+        (now_str, deleted_by, vessel_id),
+    )
+    cursor.execute("UPDATE checklist_items SET is_manual_verified = 0 WHERE vessel_id = ?", (vessel_id,))
+    conn.commit()
+    conn.close()
+
+    return {
+        "vessel_id": vessel_id,
+        "vessel_name": v_row["vessel_name"],
+        "trashed_count": len(active_files),
+        "trashed_files": active_files,
+        "deleted_at": now_str,
+    }
+
+
+def _safe_remove_local_file_if_unreferenced(abs_path: Optional[str], exclude_file_id: int) -> None:
+    """Chỉ xóa file vật lý trên đĩa nếu không còn bản ghi file active nào khác trỏ cùng đường dẫn."""
+    if not abs_path or not os.path.exists(abs_path):
+        return
+    try:
+        conn = get_connection()
+        rows = conn.execute(
+            "SELECT id, vessel_id, stored_filename, sub_folder FROM uploaded_files WHERE id != ?",
+            (exclude_file_id,),
+        ).fetchall()
+        conn.close()
+        target_norm = os.path.abspath(abs_path)
+        for r in rows:
+            other = get_file_record_internal(r["id"], include_deleted=True)
+            if other and other.get("abs_file_path") and os.path.abspath(other["abs_file_path"]) == target_norm:
+                return
+        os.remove(abs_path)
+    except Exception:
+        pass
+
+
+def permanently_delete_vessel(vessel_id: int) -> Optional[Dict[str, Any]]:
+    """Xóa vĩnh viễn 1 tàu đang nằm trong Thùng rác (xóa đĩa + SQLite, trả về ID Drive để xóa vĩnh viễn)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM vessels WHERE id = ? AND deleted_at IS NOT NULL", (vessel_id,))
+    v_row = cursor.fetchone()
+    if not v_row:
+        conn.close()
+        return None
+    v = dict(v_row)
+
+    cursor.execute("SELECT gdrive_file_id FROM uploaded_files WHERE vessel_id = ?", (vessel_id,))
+    file_ids = [r["gdrive_file_id"] for r in cursor.fetchall() if r["gdrive_file_id"]]
+
+    abs_folder = _resolve_vessel_storage_dir(v.get("storage_folder") or "")
+    if abs_folder and os.path.exists(abs_folder):
+        shutil.rmtree(abs_folder, ignore_errors=True)
+
+    cursor.execute("DELETE FROM uploaded_files WHERE vessel_id = ?", (vessel_id,))
+    cursor.execute("DELETE FROM checklist_items WHERE vessel_id = ?", (vessel_id,))
+    cursor.execute("DELETE FROM vessels WHERE id = ?", (vessel_id,))
+    conn.commit()
+    conn.close()
+
+    return {
+        "vessel_id": vessel_id,
+        "vessel_name": v["vessel_name"],
+        "gdrive_folder_id": v.get("gdrive_folder_id") or "",
+        "gdrive_file_ids": file_ids,
+    }
+
+
+def permanently_delete_file(file_id: int) -> Optional[Dict[str, Any]]:
+    """Xóa vĩnh viễn 1 file chứng từ đang nằm trong Thùng rác."""
+    rec = get_file_record_internal(file_id, include_deleted=True)
+    if not rec or not rec.get("deleted_at"):
+        return None
+
+    _safe_remove_local_file_if_unreferenced(rec.get("abs_file_path"), exclude_file_id=file_id)
+
+    conn = get_connection()
+    conn.execute("DELETE FROM uploaded_files WHERE id = ?", (file_id,))
+    conn.commit()
+    conn.close()
+
+    return {
+        "file_id": file_id,
+        "vessel_id": rec["vessel_id"],
+        "vessel_name": rec.get("vessel_name") or "",
+        "stored_filename": rec["stored_filename"],
+        "original_filename": rec["original_filename"],
+        "gdrive_file_id": rec.get("gdrive_file_id") or "",
+    }
+
+
+def purge_expired_trash(retention_days: int = TRASH_RETENTION_DAYS) -> Dict[str, Any]:
+    """Tự động dọn các mục trong Thùng rác đã quá hạn lưu trữ (mặc định 30 ngày)."""
+    conn = get_connection()
+    v_rows = conn.execute("SELECT id, deleted_at FROM vessels WHERE deleted_at IS NOT NULL").fetchall()
+    f_rows = conn.execute(
+        """
+        SELECT f.id, f.deleted_at
+        FROM uploaded_files f
+        JOIN vessels v ON v.id = f.vessel_id
+        WHERE f.deleted_at IS NOT NULL AND v.deleted_at IS NULL
+        """
+    ).fetchall()
+    conn.close()
+
+    purged_folders: List[str] = []
+    purged_files: List[str] = []
+    purged_v_cnt = 0
+    purged_f_cnt = 0
+
+    for vr in v_rows:
+        _, _, expired = _calc_trash_retention(vr["deleted_at"], retention_days)
+        if expired:
+            res = permanently_delete_vessel(vr["id"])
+            if res:
+                purged_v_cnt += 1
+                if res.get("gdrive_folder_id"):
+                    purged_folders.append(res["gdrive_folder_id"])
+
+    for fr in f_rows:
+        _, _, expired = _calc_trash_retention(fr["deleted_at"], retention_days)
+        if expired:
+            res = permanently_delete_file(fr["id"])
+            if res:
+                purged_f_cnt += 1
+                if res.get("gdrive_file_id"):
+                    purged_files.append(res["gdrive_file_id"])
+
+    return {
+        "purged_vessels": purged_v_cnt,
+        "purged_files": purged_f_cnt,
+        "gdrive_folder_ids": purged_folders,
+        "gdrive_file_ids": purged_files,
+    }
+
+
+def get_trash_contents() -> Dict[str, Any]:
+    """Lấy danh sách Tàu đã xóa và Chứng từ đã xóa (của tàu đang hoạt động) kèm số ngày còn lại trong 30 ngày."""
+    purge_expired_trash(TRASH_RETENTION_DAYS)
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT * FROM vessels WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC")
+    trashed_vessels_raw = [dict(r) for r in cursor.fetchall()]
+    trashed_vessels: List[Dict[str, Any]] = []
+
+    for v in trashed_vessels_raw:
+        cursor.execute("SELECT COUNT(*) AS cnt FROM uploaded_files WHERE vessel_id = ?", (v["id"],))
+        f_cnt = int(cursor.fetchone()["cnt"] or 0)
+        days_left, exp_iso, _ = _calc_trash_retention(v.get("deleted_at"), TRASH_RETENTION_DAYS)
+        v_type_meta = VESSEL_TYPES.get(normalize_vessel_type(v.get("vessel_type") or ""), VESSEL_TYPES["BULK_CARRIER"])
+        v_op_meta = PORT_OPERATIONS.get(normalize_port_operation(v.get("port_operation")), PORT_OPERATIONS["LOADING_PORT"])
+        trashed_vessels.append(
+            {
+                "id": v["id"],
+                "vessel_name": v["vessel_name"],
+                "eta": v["eta"],
+                "port_name": v.get("port_name") or "",
+                "port_operation": v_op_meta["code"],
+                "port_operation_label": v_op_meta["label"],
+                "port_operation_en_label": v_op_meta["en_label"],
+                "vessel_type_label": v_type_meta["label"],
+                "vessel_type_en_label": v_type_meta["en_label"],
+                "deleted_at": v["deleted_at"],
+                "deleted_by": v.get("deleted_by") or "unknown",
+                "file_count": f_cnt,
+                "days_remaining": days_left,
+                "expires_at": exp_iso,
+                "gdrive_folder_id": v.get("gdrive_folder_id") or "",
+            }
+        )
+
+    cursor.execute(
+        """
+        SELECT f.*, v.vessel_name AS parent_vessel_name, v.port_name AS parent_port_name
+        FROM uploaded_files f
+        JOIN vessels v ON v.id = f.vessel_id
+        WHERE f.deleted_at IS NOT NULL AND v.deleted_at IS NULL
+        ORDER BY f.deleted_at DESC, f.id DESC
+        """
+    )
+    trashed_files_raw = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+
+    trashed_files: List[Dict[str, Any]] = []
+    for f in trashed_files_raw:
+        days_left, exp_iso, _ = _calc_trash_retention(f.get("deleted_at"), TRASH_RETENTION_DAYS)
+        info = DOC_TYPE_INFO.get(f["doc_type"], {})
+        trashed_files.append(
+            {
+                "id": f["id"],
+                "vessel_id": f["vessel_id"],
+                "vessel_name": f.get("parent_vessel_name") or "",
+                "port_name": f.get("parent_port_name") or "",
+                "original_filename": f["original_filename"],
+                "stored_filename": f["stored_filename"],
+                "doc_type": f["doc_type"],
+                "doc_type_vn_name": info.get("vn_name", f["doc_type"]),
+                "doc_type_en_name": info.get("en_name", f["doc_type"]),
+                "file_ext": f["file_ext"],
+                "file_size": f["file_size"],
+                "sub_folder": sanitize_sub_folder(f.get("sub_folder") or ""),
+                "deleted_at": f["deleted_at"],
+                "deleted_by": f.get("deleted_by") or "unknown",
+                "days_remaining": days_left,
+                "expires_at": exp_iso,
+                "gdrive_file_id": f.get("gdrive_file_id") or "",
+            }
+        )
+
+    return {
+        "vessels": trashed_vessels,
+        "files": trashed_files,
+        "vessel_count": len(trashed_vessels),
+        "file_count": len(trashed_files),
+        "total_count": len(trashed_vessels) + len(trashed_files),
+        "retention_days": TRASH_RETENTION_DAYS,
+    }
+
+
+def restore_vessel_from_trash(vessel_id: int) -> Optional[Dict[str, Any]]:
+    """Khôi phục tàu (cùng các chứng từ bị xóa cùng lúc) từ Thùng rác về lại trạng thái hoạt động."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM vessels WHERE id = ? AND deleted_at IS NOT NULL", (vessel_id,))
+    v_row = cursor.fetchone()
+    if not v_row:
+        conn.close()
+        return None
+    v = dict(v_row)
+    v_del_at = v["deleted_at"]
+
+    cursor.execute(
+        "SELECT id, gdrive_file_id FROM uploaded_files WHERE vessel_id = ? AND deleted_at >= ?",
+        (vessel_id, v_del_at),
+    )
+    to_restore_files = [dict(r) for r in cursor.fetchall()]
+
+    cursor.execute("UPDATE vessels SET deleted_at = NULL, deleted_by = NULL WHERE id = ?", (vessel_id,))
+    cursor.execute(
+        "UPDATE uploaded_files SET deleted_at = NULL, deleted_by = NULL WHERE vessel_id = ? AND deleted_at >= ?",
+        (vessel_id, v_del_at),
+    )
+    conn.commit()
+    conn.close()
+
+    restored_vessel = recalculate_vessel_status(vessel_id)
+    return {
+        "vessel": restored_vessel,
+        "vessel_name": v["vessel_name"],
+        "gdrive_folder_id": v.get("gdrive_folder_id") or "",
+        "restored_gdrive_file_ids": [f["gdrive_file_id"] for f in to_restore_files if f.get("gdrive_file_id")],
+        "restored_file_count": len(to_restore_files),
+    }
+
+
+def restore_file_from_trash(file_id: int) -> Optional[Dict[str, Any]]:
+    """Khôi phục 1 chứng từ từ Thùng rác (tự khôi phục tàu cha nếu tàu cha cũng đang trong Thùng rác)."""
+    rec = get_file_record_internal(file_id, include_deleted=True)
+    if not rec or not rec.get("deleted_at"):
+        return None
+
+    vessel_id = rec["vessel_id"]
+    parent_was_deleted = bool(rec.get("vessel_deleted_at"))
+
+    conn = get_connection()
+    if parent_was_deleted:
+        conn.execute("UPDATE vessels SET deleted_at = NULL, deleted_by = NULL WHERE id = ?", (vessel_id,))
+    conn.execute("UPDATE uploaded_files SET deleted_at = NULL, deleted_by = NULL WHERE id = ?", (file_id,))
+    conn.commit()
+    conn.close()
+
+    updated_vessel = recalculate_vessel_status(vessel_id)
+    return {
+        "file_id": file_id,
+        "stored_filename": rec["stored_filename"],
+        "original_filename": rec["original_filename"],
+        "vessel_id": vessel_id,
+        "vessel_name": rec.get("vessel_name") or "",
+        "gdrive_file_id": rec.get("gdrive_file_id") or "",
+        "vessel_gdrive_folder_id": rec.get("vessel_gdrive_folder_id") or "",
+        "parent_vessel_restored": parent_was_deleted,
+        "vessel": updated_vessel,
+    }
+
+
+def empty_trash() -> Dict[str, Any]:
+    """Dọn sạch toàn bộ Thùng rác (CHỈ ADMIN): xóa cứng cả SQLite, đĩa local và trả về ID Drive để xóa vĩnh viễn."""
+    conn = get_connection()
+    v_ids = [r["id"] for r in conn.execute("SELECT id FROM vessels WHERE deleted_at IS NOT NULL").fetchall()]
+    f_ids = [
+        r["id"]
+        for r in conn.execute(
+            """
+            SELECT f.id
+            FROM uploaded_files f
+            JOIN vessels v ON v.id = f.vessel_id
+            WHERE f.deleted_at IS NOT NULL AND v.deleted_at IS NULL
+            """
+        ).fetchall()
+    ]
+    conn.close()
+
+    folder_ids: List[str] = []
+    file_ids: List[str] = []
+    del_v = 0
+    del_f = 0
+
+    for vid in v_ids:
+        res = permanently_delete_vessel(vid)
+        if res:
+            del_v += 1
+            if res.get("gdrive_folder_id"):
+                folder_ids.append(res["gdrive_folder_id"])
+
+    for fid in f_ids:
+        res = permanently_delete_file(fid)
+        if res:
+            del_f += 1
+            if res.get("gdrive_file_id"):
+                file_ids.append(res["gdrive_file_id"])
+
+    return {
+        "deleted_vessels": del_v,
+        "deleted_files": del_f,
+        "gdrive_folder_ids": folder_ids,
+        "gdrive_file_ids": file_ids,
+    }
+
+
+# ==================== DYNAMIC KEYWORD RULES MANAGEMENT (ADMIN) ====================
+
+def _clean_keyword_list(items: List[str]) -> List[str]:
+    out: List[str] = []
+    seen = set()
+    for raw in items or []:
+        s = re.sub(r"\s+", " ", str(raw or "").strip())
+        if not s:
+            continue
+        key = s.upper()
+        if key not in seen:
+            seen.add(key)
+            out.append(s)
+    return out
+
+
+def get_all_keyword_rules() -> List[Dict[str, Any]]:
+    """Trả về danh sách bộ từ khóa nhận diện cho tất cả 21 loại chứng từ chuẩn."""
+    defaults = get_default_keyword_rules()
+    conn = get_connection()
+    rows = {r["doc_type"]: dict(r) for r in conn.execute("SELECT * FROM keyword_rules").fetchall()}
+    conn.close()
+
+    result: List[Dict[str, Any]] = []
+    for code in ALL_STANDARD_DOC_CODES:
+        info = DOC_TYPE_INFO.get(code, {})
+        d_cfg = defaults.get(code, {"primary_keywords": [], "secondary_keywords": [], "exclude_keywords": []})
+        r = rows.get(code)
+        if r:
+            try:
+                p_kw = json.loads(r.get("primary_keywords") or "[]")
+                s_kw = json.loads(r.get("secondary_keywords") or "[]")
+                e_kw = json.loads(r.get("exclude_keywords") or "[]")
+            except Exception:
+                p_kw = list(d_cfg["primary_keywords"])
+                s_kw = list(d_cfg["secondary_keywords"])
+                e_kw = list(d_cfg["exclude_keywords"])
+            updated_at = r.get("updated_at") or ""
+            updated_by = r.get("updated_by") or "system"
+        else:
+            p_kw = list(d_cfg["primary_keywords"])
+            s_kw = list(d_cfg["secondary_keywords"])
+            e_kw = list(d_cfg["exclude_keywords"])
+            updated_at = ""
+            updated_by = "system"
+
+        is_customized = (
+            updated_by != "system"
+            or p_kw != d_cfg["primary_keywords"]
+            or s_kw != d_cfg["secondary_keywords"]
+            or e_kw != d_cfg["exclude_keywords"]
+        )
+        result.append(
+            {
+                "doc_type": code,
+                "doc_name": info.get("vn_name", code),
+                "doc_name_en": info.get("en_name", code),
+                "primary_keywords": p_kw,
+                "secondary_keywords": s_kw,
+                "exclude_keywords": e_kw,
+                "default_primary_keywords": d_cfg["primary_keywords"],
+                "default_secondary_keywords": d_cfg["secondary_keywords"],
+                "default_exclude_keywords": d_cfg["exclude_keywords"],
+                "is_customized": is_customized,
+                "updated_at": updated_at,
+                "updated_by": updated_by,
+            }
+        )
+    return result
+
+
+def update_keyword_rule(
+    doc_type: str,
+    primary_keywords: List[str],
+    secondary_keywords: List[str],
+    exclude_keywords: List[str],
+    updated_by: str,
+) -> Dict[str, Any]:
+    """Lưu cập nhật 3 nhóm từ khóa (Primary / Secondary / Exclude) cho 1 loại chứng từ và làm mới cache ngay lập tức."""
+    code = (doc_type or "").strip().upper()
+    if code not in ALL_STANDARD_DOC_CODES:
+        raise ValueError(f"Mã chứng từ không hợp lệ: {code}")
+
+    p_clean = _clean_keyword_list(primary_keywords)
+    s_clean = _clean_keyword_list(secondary_keywords)
+    e_clean = _clean_keyword_list(exclude_keywords)
+    now_str = now_utc_iso()
+
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO keyword_rules (doc_type, primary_keywords, secondary_keywords, exclude_keywords, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(doc_type) DO UPDATE SET
+            primary_keywords = excluded.primary_keywords,
+            secondary_keywords = excluded.secondary_keywords,
+            exclude_keywords = excluded.exclude_keywords,
+            updated_at = excluded.updated_at,
+            updated_by = excluded.updated_by
+        """,
+        (
+            code,
+            json.dumps(p_clean, ensure_ascii=False),
+            json.dumps(s_clean, ensure_ascii=False),
+            json.dumps(e_clean, ensure_ascii=False),
+            now_str,
+            updated_by or "admin",
+        ),
+    )
+    conn.commit()
+    conn.close()
+    invalidate_keyword_rules_cache()
+
+    for item in get_all_keyword_rules():
+        if item["doc_type"] == code:
+            return item
+    return {}
+
+
+def reset_keyword_rule(doc_type: str, updated_by: str = "system") -> Dict[str, Any]:
+    """Khôi phục mặc định 3 nhóm từ khóa cho 1 loại chứng từ."""
+    code = (doc_type or "").strip().upper()
+    if code not in ALL_STANDARD_DOC_CODES:
+        raise ValueError(f"Mã chứng từ không hợp lệ: {code}")
+    defaults = get_default_keyword_rules().get(
+        code, {"primary_keywords": [], "secondary_keywords": [], "exclude_keywords": []}
+    )
+    now_str = now_utc_iso()
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO keyword_rules (doc_type, primary_keywords, secondary_keywords, exclude_keywords, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?, 'system')
+        ON CONFLICT(doc_type) DO UPDATE SET
+            primary_keywords = excluded.primary_keywords,
+            secondary_keywords = excluded.secondary_keywords,
+            exclude_keywords = excluded.exclude_keywords,
+            updated_at = excluded.updated_at,
+            updated_by = 'system'
+        """,
+        (
+            code,
+            json.dumps(defaults["primary_keywords"], ensure_ascii=False),
+            json.dumps(defaults["secondary_keywords"], ensure_ascii=False),
+            json.dumps(defaults["exclude_keywords"], ensure_ascii=False),
+            now_str,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    invalidate_keyword_rules_cache()
+    for item in get_all_keyword_rules():
+        if item["doc_type"] == code:
+            return item
+    return {}
+
+
+def reset_all_keyword_rules(updated_by: str = "system") -> List[Dict[str, Any]]:
+    """Khôi phục toàn bộ 21 bộ từ khóa về mặc định."""
+    defaults = get_default_keyword_rules()
+    now_str = now_utc_iso()
+    conn = get_connection()
+    for code in ALL_STANDARD_DOC_CODES:
+        cfg = defaults.get(code, {"primary_keywords": [], "secondary_keywords": [], "exclude_keywords": []})
+        conn.execute(
+            """
+            INSERT INTO keyword_rules (doc_type, primary_keywords, secondary_keywords, exclude_keywords, updated_at, updated_by)
+            VALUES (?, ?, ?, ?, ?, 'system')
+            ON CONFLICT(doc_type) DO UPDATE SET
+                primary_keywords = excluded.primary_keywords,
+                secondary_keywords = excluded.secondary_keywords,
+                exclude_keywords = excluded.exclude_keywords,
+                updated_at = excluded.updated_at,
+                updated_by = 'system'
+            """,
+            (
+                code,
+                json.dumps(cfg["primary_keywords"], ensure_ascii=False),
+                json.dumps(cfg["secondary_keywords"], ensure_ascii=False),
+                json.dumps(cfg["exclude_keywords"], ensure_ascii=False),
+                now_str,
+            ),
+        )
+    conn.commit()
+    conn.close()
+    invalidate_keyword_rules_cache()
+    return get_all_keyword_rules()

@@ -2,13 +2,14 @@
  * ============================================================================
  * PORTCALL DOCS - GOOGLE APPS SCRIPT WEB APP BRIDGE (google_drive_bridge.gs)
  * ============================================================================
- * CẬP NHẬT MỚI:
+ * CẬP NHẬT v3 (ES5 STRICT):
  * 1. Lưu file Database (port_checklist_backup.db) vào thư mục hệ thống ẩn riêng biệt:
- *    ".PortCall_System_DB_DoNotDelete" (tách rời hoàn toàn khỏi PortCall_Checklist_Storage
- *    để tránh người dùng xóa nhầm, tự động dọn file .db cũ trong thư mục chính).
- * 2. Hỗ trợ Đồng bộ 2 chiều (SYNC_FOLDER_FROM_DRIVE):
- *    Quét các file do người dùng tải trực tiếp lên thư mục tàu trên Google Drive,
- *    đọc nội dung về Server để phân loại và tự động đổi tên chuẩn ngay trên Drive.
+ *    ".PortCall_System_DB_DoNotDelete".
+ * 2. Hỗ trợ Đồng bộ 2 chiều (SYNC_FOLDER_FROM_DRIVE) + Trả về drive_owner_email.
+ * 3. Hỗ trợ Hybrid OCR (OCR_EXTRACT): Tự nhận diện Drive API v3 (create) / v2 (insert),
+ *    chuyển tạm PDF/ảnh scan sang Google Docs để trích xuất văn bản tiếng Việt + Anh,
+ *    đọc text qua DocumentApp rồi xóa/trash file tạm ngay lập tức.
+ * 4. Hỗ trợ Thùng rác 2 chiều (RESTORE_FROM_TRASH & PERMANENT_DELETE).
  * ============================================================================
  */
 
@@ -25,13 +26,14 @@ function doGet(e) {
   var sysFolder = getOrCreateSystemDbFolder_();
   return jsonResponse_({
     ok: true,
-    service: "PortCall Docs - Google Drive 2-Way Bridge v2",
+    service: "PortCall Docs - Google Drive 2-Way Bridge v3 (OCR + Trash)",
     rootFolderName: root.getName(),
     rootFolderId: root.getId(),
     rootFolderUrl: root.getUrl(),
     systemDbFolderName: sysFolder.getName(),
     drive_owner_email: getDriveOwnerEmail_(root),
-    message: "Bridge v2 (2-Way Sync & Hidden System DB) đang hoạt động."
+    ocrSupported: (typeof Drive !== "undefined" && Drive && Drive.Files) ? true : false,
+    message: "Bridge v3 (2-Way Sync, Hybrid OCR & Trash Sync) đang hoạt động."
   });
 }
 
@@ -67,7 +69,8 @@ function doPost(e) {
         rootFolderUrl: rootFolder.getUrl(),
         rootFolderName: rootFolder.getName(),
         systemDbFolderId: sysDbFolder.getId(),
-        drive_owner_email: getDriveOwnerEmail_(rootFolder)
+        drive_owner_email: getDriveOwnerEmail_(rootFolder),
+        ocrSupported: (typeof Drive !== "undefined" && Drive && Drive.Files) ? true : false
       });
     }
 
@@ -406,7 +409,7 @@ function doPost(e) {
       return jsonResponse_({ ok: true });
     }
 
-    // 13. Action: DELETE_VESSEL_FOLDER
+    // 13. Action: DELETE_VESSEL_FOLDER (Đưa vào Thùng rác Drive - Soft Delete)
     if (action === "DELETE_VESSEL_FOLDER") {
       if (data.folderId) {
         try {
@@ -421,6 +424,158 @@ function doPost(e) {
         }
       }
       return jsonResponse_({ ok: true });
+    }
+
+    // 14. Action: OCR_EXTRACT (Hybrid OCR Tier 1 - Tự nhận diện Drive API v3 / v2, tự xóa file tạm)
+    if (action === "OCR_EXTRACT") {
+      var ocrB64 = data.fileBase64 || data.file_base64 || "";
+      var ocrName = data.fileName || data.filename || "ocr_input.pdf";
+      var ocrMime = data.mimeType || data.mime_type || "application/pdf";
+
+      if (!ocrB64) {
+        return jsonResponse_({ ok: false, error: "Missing file_base64 for OCR_EXTRACT" });
+      }
+      if (typeof Drive === "undefined" || !Drive || !Drive.Files) {
+        return jsonResponse_({
+          ok: false,
+          error: "Drive Advanced Service (Google Drive API) chưa được bật trong Apps Script Services (+)."
+        });
+      }
+
+      var ocrBytes = Utilities.base64Decode(ocrB64);
+      var ocrBlob = Utilities.newBlob(ocrBytes, ocrMime, ocrName);
+      var tmpDocName = "__PortCall_OCR_Tmp_" + (new Date().getTime()) + "_" + ocrName;
+      var createdDoc = null;
+      var createdDocId = "";
+      var ocrApiVersion = "unknown";
+
+      try {
+        if (typeof Drive.Files.create === "function") {
+          ocrApiVersion = "v3";
+          createdDoc = Drive.Files.create(
+            { name: tmpDocName, mimeType: "application/vnd.google-apps.document" },
+            ocrBlob,
+            { ocrLanguage: "vi" }
+          );
+        } else if (typeof Drive.Files.insert === "function") {
+          ocrApiVersion = "v2";
+          createdDoc = Drive.Files.insert(
+            { title: tmpDocName, mimeType: "application/vnd.google-apps.document" },
+            ocrBlob,
+            { ocr: true, ocrLanguage: "vi" }
+          );
+        } else {
+          return jsonResponse_({
+            ok: false,
+            error: "Drive.Files không hỗ trợ create (v3) hoặc insert (v2)."
+          });
+        }
+
+        createdDocId = createdDoc && createdDoc.id ? String(createdDoc.id) : "";
+        if (!createdDocId) {
+          return jsonResponse_({ ok: false, error: "Không tạo được Google Doc tạm để chạy OCR." });
+        }
+
+        var gdoc = DocumentApp.openById(createdDocId);
+        var extractedText = gdoc.getBody().getText() || "";
+
+        return jsonResponse_({
+          ok: true,
+          action: "OCR_EXTRACT",
+          engine: "Google Drive OCR",
+          apiVersion: ocrApiVersion,
+          text: extractedText,
+          charCount: extractedText.length
+        });
+      } catch (ocrErr) {
+        return jsonResponse_({
+          ok: false,
+          action: "OCR_EXTRACT",
+          error: "Lỗi Google Drive OCR: " + String(ocrErr)
+        });
+      } finally {
+        if (createdDocId) {
+          permanentlyRemoveOrTrashById_(createdDocId, false);
+        }
+      }
+    }
+
+    // 15. Action: RESTORE_FROM_TRASH (Khôi phục file hoặc thư mục tàu từ Thùng rác Drive)
+    if (action === "RESTORE_FROM_TRASH") {
+      var restoredIds = [];
+      var restoredUrl = "";
+
+      if (data.folderId) {
+        try {
+          var rfFolder = DriveApp.getFolderById(data.folderId);
+          rfFolder.setTrashed(false);
+          restoredIds.push(rfFolder.getId());
+          restoredUrl = rfFolder.getUrl();
+        } catch (rfErr) {}
+      }
+
+      if (data.fileId) {
+        try {
+          var rfFile = DriveApp.getFileById(data.fileId);
+          rfFile.setTrashed(false);
+          restoredIds.push(rfFile.getId());
+          if (!restoredUrl) restoredUrl = rfFile.getUrl();
+        } catch (rfFileErr) {}
+      }
+
+      if (data.fileIds && data.fileIds.length) {
+        for (var rIdx = 0; rIdx < data.fileIds.length; rIdx++) {
+          var cid = String(data.fileIds[rIdx] || "").trim();
+          if (!cid) continue;
+          try {
+            DriveApp.getFileById(cid).setTrashed(false);
+            restoredIds.push(cid);
+          } catch (rcErr) {}
+        }
+      }
+
+      return jsonResponse_({
+        ok: true,
+        action: "RESTORE_FROM_TRASH",
+        restoredIds: restoredIds,
+        viewUrl: restoredUrl
+      });
+    }
+
+    // 16. Action: PERMANENT_DELETE (Xóa vĩnh viễn file/thư mục khỏi Google Drive; fallback giữ trong Trash nếu chưa bật Drive API)
+    if (action === "PERMANENT_DELETE") {
+      var targetIds = [];
+      if (data.folderId) targetIds.push({ id: String(data.folderId), isFolder: true });
+      if (data.fileId) targetIds.push({ id: String(data.fileId), isFolder: false });
+      if (data.folderIds && data.folderIds.length) {
+        for (var pfi = 0; pfi < data.folderIds.length; pfi++) {
+          if (data.folderIds[pfi]) targetIds.push({ id: String(data.folderIds[pfi]), isFolder: true });
+        }
+      }
+      if (data.fileIds && data.fileIds.length) {
+        for (var pdi = 0; pdi < data.fileIds.length; pdi++) {
+          if (data.fileIds[pdi]) targetIds.push({ id: String(data.fileIds[pdi]), isFolder: false });
+        }
+      }
+
+      var permCount = 0;
+      var fallbackCount = 0;
+      for (var tIdx = 0; tIdx < targetIds.length; tIdx++) {
+        var entry = targetIds[tIdx];
+        var removedHard = permanentlyRemoveOrTrashById_(entry.id, entry.isFolder);
+        if (removedHard) {
+          permCount++;
+        } else {
+          fallbackCount++;
+        }
+      }
+
+      return jsonResponse_({
+        ok: true,
+        action: "PERMANENT_DELETE",
+        permanentlyDeleted: permCount,
+        fallbackTrashed: fallbackCount
+      });
     }
 
     return jsonResponse_({ ok: false, error: "Unsupported action: " + action });
@@ -499,6 +654,35 @@ function getOrCreateSubFolder_(parentFolder, subName) {
 }
 
 /**
+ * Xóa vĩnh viễn file/thư mục qua Drive Advanced Service (v3 delete / v2 remove).
+ * Nếu chưa bật Drive API, fallback an toàn sang setTrashed(true).
+ */
+function permanentlyRemoveOrTrashById_(itemId, isFolder) {
+  if (!itemId) return false;
+  try {
+    if (typeof Drive !== "undefined" && Drive && Drive.Files) {
+      if (typeof Drive.Files.delete === "function") {
+        Drive.Files.delete(itemId);
+        return true;
+      }
+      if (typeof Drive.Files.remove === "function") {
+        Drive.Files.remove(itemId);
+        return true;
+      }
+    }
+  } catch (hardErr) {}
+
+  try {
+    if (isFolder) {
+      DriveApp.getFolderById(itemId).setTrashed(true);
+    } else {
+      DriveApp.getFileById(itemId).setTrashed(true);
+    }
+  } catch (trashErr) {}
+  return false;
+}
+
+/**
  * Lấy email chủ sở hữu Google Drive đang kết nối (Session user hoặc chủ sở hữu rootFolder)
  */
 function getDriveOwnerEmail_(rootFolder) {
@@ -513,6 +697,11 @@ function getDriveOwnerEmail_(rootFolder) {
         email = String(owner.getEmail() || "").trim();
       }
     } catch (e2) {}
+  }
+  if (!email) {
+    try {
+      email = String(Session.getActiveUser().getEmail() || "").trim();
+    } catch (e3) {}
   }
   return email;
 }

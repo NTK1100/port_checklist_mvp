@@ -2012,7 +2012,8 @@ def classify_document_detailed(
                 break
         if dt not in matched_z2 and dt not in _RULE_ORDER_INDEX and len(dt) >= 4:
             # Hỗ trợ mã chứng từ động tự tạo khớp trực tiếp theo tên mã trong tên file (VD: FUMIGATION_CERT)
-            code_pat = rf"(?:^|[^A-Z0-9]){re.escape(dt).replace('_', r'[\s_\-\.]*')}(?:$|[^A-Z0-9])"
+            dt_pat = re.escape(dt).replace('_', r'[\s_\-\.]*')
+            code_pat = rf"(?:^|[^A-Z0-9]){dt_pat}(?:$|[^A-Z0-9])"
             if re.search(code_pat, unaccented_name, re.IGNORECASE):
                 _add_score(dt, 40, f"Filename Code: {dt}", "Vùng 2 (Tên file)", is_content=False)
                 matched_z2.add(dt)

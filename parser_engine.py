@@ -805,6 +805,17 @@ _VESSEL_BLACKLIST = {
     "KHO",
     "DUOI DAY",
     "NEO",
+    "PESAWAT",
+    "PESAWAT UDARA",
+    "PESAWAT UDARA/ KAPAL",
+    "PESAWAT UDARA / KAPAL",
+    "UDARA",
+    "KAPAL",
+    "NAMA KAPAL",
+    "NAMA PESAWAT",
+    "AIRCRAFT",
+    "AIRCRAFT/SHIP",
+    "AIRCRAFT / SHIP",
 }
 
 _VESSEL_FORBIDDEN_PHRASES = (
@@ -1199,8 +1210,7 @@ def _format_ocr_error_message(raw_error: str) -> str:
         or "drive api" in low
     ):
         return (
-            "Lỗi OCR: Cầu nối Drive chưa bật OCR_EXTRACT / Drive API — "
-            "Vui lòng Deploy bản Apps Script mới nhất"
+            f"Lỗi OCR ({err[:200]}) — Kiểm tra OCR_EXTRACT / Drive API trên Apps Script"
         )
     if "chưa được kích hoạt" in low or "chưa được cấu hình" in low:
         return "Lỗi OCR: Chưa kết nối Google Drive Bridge — Vui lòng cấu hình GDRIVE_BRIDGE_URL hoặc xác nhận thủ công"

@@ -1,13 +1,12 @@
 services:
   - type: web
-    name: portcall-docs-enterprise
-    runtime: python
+    name: port-checklist-sg
+    runtime: docker
     plan: free
-    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
-    startCommand: uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}
+    region: singapore
+    healthCheckPath: /health
+    autoDeploy: true
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.11.9
       - key: PORT
         value: 8080
       - key: BRIDGE_SECRET_KEY

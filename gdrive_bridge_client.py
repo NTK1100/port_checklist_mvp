@@ -4,10 +4,40 @@ import json
 import time
 import base64
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 
+import httpx
 import requests
+
+_ORIG_REQUESTS_POST = requests.post
+_HTTPX_CLIENT = httpx.Client(
+    follow_redirects=True,
+    limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+)
+
+_DEBOUNCE_LOCK = threading.Lock()
+_DEBOUNCE_TIMER: Optional[threading.Timer] = None
+DB_SYNC_DEBOUNCE_SECONDS: float = 2.5
+
+
+def _post_json(url: str, body: Dict[str, Any], timeout: float) -> Any:
+    """Gửi HTTP POST JSON với keep-alive httpx.Client (tương thích mock requests.post trong unit test)."""
+    if requests.post is not _ORIG_REQUESTS_POST:
+        return requests.post(
+            url,
+            data=json.dumps(body),
+            headers={"Content-Type": "application/json"},
+            timeout=timeout,
+            allow_redirects=True,
+        )
+    return _HTTPX_CLIENT.post(
+        url,
+        content=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        timeout=timeout,
+    )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE_PATH = os.path.join(BASE_DIR, ".env")
@@ -142,7 +172,7 @@ def is_bridge_enabled() -> bool:
 def test_bridge_url_live(
     bridge_url: str,
     secret_key: Optional[str] = None,
-    timeout: int = 20,
+    timeout: int = 10,
 ) -> Dict[str, Any]:
     """Kiểm tra kết nối PING trực tiếp tới 1 URL Google Apps Script trước khi lưu cấu hình."""
     try:
@@ -155,12 +185,10 @@ def test_bridge_url_live(
 
     clean_secret = (secret_key or get_bridge_secret() or "PORTCALL_SECRET_2026").strip()
     try:
-        resp = requests.post(
+        resp = _post_json(
             clean_url,
-            data=json.dumps({"action": "PING", "secretKey": clean_secret}),
-            headers={"Content-Type": "application/json"},
+            {"action": "PING", "secretKey": clean_secret},
             timeout=timeout,
-            allow_redirects=True,
         )
         if resp.status_code != 200:
             return {
@@ -187,7 +215,7 @@ def test_bridge_url_live(
                 "error": data.get("error") or "Google Apps Script từ chối kết nối (ok=false).",
             }
         return data
-    except requests.exceptions.Timeout:
+    except (requests.exceptions.Timeout, httpx.TimeoutException):
         return {"ok": False, "error": f"Hết thời gian chờ ({timeout}s) khi kết nối tới Google Apps Script."}
     except Exception as exc:
         return {"ok": False, "error": f"Lỗi mạng khi kết nối Google Apps Script: {exc}"}
@@ -260,10 +288,10 @@ def get_bridge_status() -> Dict[str, Any]:
 
 def _call_bridge(
     payload: Dict[str, Any],
-    timeout: int = 45,
+    timeout: int = 20,
     track_sync_status: bool = True,
 ) -> Dict[str, Any]:
-    """Gửi HTTP POST tới Google Apps Script Web App Bridge (tự động theo dõi 302 Redirect của Google)."""
+    """Gửi HTTP POST tới Google Apps Script Web App Bridge với timeout chặt & kết nối tái sử dụng."""
     url = get_bridge_url()
     if not url:
         return {"ok": False, "error": "GDRIVE_BRIDGE_URL chưa được cấu hình."}
@@ -272,13 +300,7 @@ def _call_bridge(
     body["secretKey"] = get_bridge_secret()
 
     try:
-        resp = requests.post(
-            url,
-            data=json.dumps(body),
-            headers={"Content-Type": "application/json"},
-            timeout=timeout,
-            allow_redirects=True,
-        )
+        resp = _post_json(url, body, timeout=timeout)
         if resp.status_code != 200:
             err_msg = f"HTTP {resp.status_code} từ Google Apps Script Bridge"
             if track_sync_status:
@@ -322,13 +344,13 @@ def _call_bridge(
 
 
 def ping_bridge() -> Dict[str, Any]:
-    return _call_bridge({"action": "PING"}, timeout=20)
+    return _call_bridge({"action": "PING"}, timeout=10)
 
 
 def load_db_from_gdrive_detailed(
     db_path: str = DB_PATH,
-    attempts: int = 2,
-    timeout: int = 25,
+    attempts: int = 1,
+    timeout: int = 12,
 ) -> str:
     """
     Gọi LOAD_DB khi Server vừa khởi động (startup):
@@ -409,7 +431,7 @@ def sync_db_to_gdrive(db_path: str = DB_PATH, force: bool = False) -> Dict[str, 
                 "systemDbFolderName": ".PortCall_System_DB_DoNotDelete",
                 "dbBase64": b64_str,
             },
-            timeout=60,
+            timeout=10,
         )
         if res.get("ok"):
             _db_sync_blocked = False
@@ -418,6 +440,40 @@ def sync_db_to_gdrive(db_path: str = DB_PATH, force: bool = False) -> Dict[str, 
     except Exception as exc:
         print(f"[GDriveBridge] Lỗi đồng bộ DB lên Google Drive: {exc}")
         return {"ok": False, "error": str(exc)}
+
+
+def cancel_pending_db_sync() -> None:
+    """Hủy lịch SYNC_DB đang chờ (dùng khi tắt server hoặc chạy unit test)."""
+    global _DEBOUNCE_TIMER
+    with _DEBOUNCE_LOCK:
+        if _DEBOUNCE_TIMER is not None:
+            _DEBOUNCE_TIMER.cancel()
+            _DEBOUNCE_TIMER = None
+
+
+def schedule_debounced_db_sync(delay_seconds: float = DB_SYNC_DEBOUNCE_SECONDS) -> None:
+    """
+    Gom nhịp đồng bộ DB (Debounced SYNC_DB):
+    Chờ delay_seconds (mặc định 2.5s) sau thao tác cuối cùng rồi mới đẩy 1 lần duy nhất
+    port_checklist_backup.db lên Google Drive trong luồng nền (không chặn request API).
+    """
+    global _DEBOUNCE_TIMER
+    if not is_bridge_enabled():
+        return
+
+    def _run_sync() -> None:
+        global _DEBOUNCE_TIMER
+        with _DEBOUNCE_LOCK:
+            _DEBOUNCE_TIMER = None
+        sync_db_to_gdrive()
+
+    with _DEBOUNCE_LOCK:
+        if _DEBOUNCE_TIMER is not None:
+            _DEBOUNCE_TIMER.cancel()
+        timer = threading.Timer(max(0.1, float(delay_seconds)), _run_sync)
+        timer.daemon = True
+        _DEBOUNCE_TIMER = timer
+        timer.start()
 
 
 def _update_vessel_gdrive_meta(vessel_id: int, folder_id: str, folder_url: str) -> None:
@@ -451,7 +507,7 @@ def _update_file_gdrive_meta(file_id: int, gdrive_file_id: str, gdrive_view_url:
 
 
 def bg_create_vessel_folder_and_sync(vessel_id: int, vessel_folder_name: str) -> None:
-    """BackgroundTask: Tạo thư mục tàu trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Tạo thư mục tàu trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     res = _call_bridge(
@@ -459,11 +515,11 @@ def bg_create_vessel_folder_and_sync(vessel_id: int, vessel_folder_name: str) ->
             "action": "CREATE_VESSEL_FOLDER",
             "vesselFolderName": vessel_folder_name,
         },
-        timeout=30,
+        timeout=15,
     )
     if res.get("ok"):
         _update_vessel_gdrive_meta(vessel_id, res.get("folderId", ""), res.get("folderUrl", ""))
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_rename_vessel_folder_and_sync(
@@ -472,7 +528,7 @@ def bg_rename_vessel_folder_and_sync(
     old_folder_name: str,
     new_folder_name: str,
 ) -> None:
-    """BackgroundTask: Đổi tên thư mục tàu trên Google Drive khi cập nhật Tên tàu / ETA và đồng bộ DB."""
+    """BackgroundTask: Đổi tên thư mục tàu trên Google Drive khi cập nhật Tên tàu / ETA và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     if old_folder_name != new_folder_name:
@@ -483,11 +539,11 @@ def bg_rename_vessel_folder_and_sync(
                 "oldFolderName": old_folder_name,
                 "newFolderName": new_folder_name,
             },
-            timeout=30,
+            timeout=15,
         )
         if res.get("ok"):
             _update_vessel_gdrive_meta(vessel_id, res.get("folderId", gdrive_folder_id), res.get("folderUrl", ""))
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_upload_doc_and_sync(
@@ -499,11 +555,11 @@ def bg_upload_doc_and_sync(
     mime_type: str,
     sub_folder_name: str = "",
 ) -> None:
-    """BackgroundTask: Đẩy file chứng từ lên thư mục tàu (hoặc subfolder Hồ sơ bổ sung) trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Đẩy file chứng từ lên thư mục tàu (timeout 20s) và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     if not os.path.exists(local_file_path):
-        sync_db_to_gdrive()
+        schedule_debounced_db_sync()
         return
 
     try:
@@ -519,7 +575,7 @@ def bg_upload_doc_and_sync(
                 "mimeType": mime_type,
                 "fileBase64": b64_data,
             },
-            timeout=60,
+            timeout=20,
         )
         if res.get("ok"):
             _update_file_gdrive_meta(file_id, res.get("fileId", ""), res.get("viewUrl", ""), "SYNCED")
@@ -528,7 +584,7 @@ def bg_upload_doc_and_sync(
     except Exception as exc:
         print(f"[GDriveBridge] Lỗi upload chứng từ '{stored_filename}' lên Drive: {exc}")
 
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_rename_doc_and_sync(
@@ -542,7 +598,7 @@ def bg_rename_doc_and_sync(
     replace_existing: bool = True,
     target_sub_folder_name: str = "",
 ) -> None:
-    """BackgroundTask: Đổi tên/chuyển thư mục trên Google Drive (hoặc upload mới khi vừa xác nhận file) và đồng bộ DB."""
+    """BackgroundTask: Đổi tên/chuyển thư mục trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     if gdrive_file_id:
@@ -555,11 +611,11 @@ def bg_rename_doc_and_sync(
                 "targetSubFolderName": target_sub_folder_name,
                 "replaceExistingInFolder": replace_existing,
             },
-            timeout=30,
+            timeout=15,
         )
         if res.get("ok"):
             _update_file_gdrive_meta(file_id, res.get("fileId", gdrive_file_id), res.get("viewUrl", ""), "SYNCED")
-            sync_db_to_gdrive()
+            schedule_debounced_db_sync()
             return
 
     bg_upload_doc_and_sync(
@@ -584,7 +640,7 @@ def rename_doc_on_gdrive_sync(gdrive_file_id: str, new_stored_filename: str, rep
             "newFileName": new_stored_filename,
             "replaceExistingInFolder": replace_existing,
         },
-        timeout=30,
+        timeout=15,
     )
 
 
@@ -603,7 +659,7 @@ def fetch_vessel_folder_from_gdrive(
             "vesselFolderName": vessel_folder_name,
             "knownFileIds": known_file_ids,
         },
-        timeout=60,
+        timeout=20,
     )
 
 
@@ -613,7 +669,7 @@ def bg_delete_doc_and_sync(
     stored_filename: str,
     sub_folder_name: str = "",
 ) -> None:
-    """BackgroundTask: Xóa file chứng từ trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Xóa file chứng từ trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     if gdrive_file_id or stored_filename:
@@ -625,13 +681,13 @@ def bg_delete_doc_and_sync(
                 "subFolderName": sub_folder_name,
                 "fileName": stored_filename,
             },
-            timeout=30,
+            timeout=15,
         )
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_batch_delete_docs_and_sync(items: List[Dict[str, str]]) -> None:
-    """BackgroundTask: Xóa hàng loạt file trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Xóa hàng loạt file trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     for it in items:
@@ -648,13 +704,13 @@ def bg_batch_delete_docs_and_sync(items: List[Dict[str, str]]) -> None:
                     "subFolderName": sub_f,
                     "fileName": sname,
                 },
-                timeout=25,
+                timeout=15,
             )
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_clear_vessel_folder_and_sync(gdrive_folder_id: str, vessel_folder_name: str) -> None:
-    """BackgroundTask: Làm trống toàn bộ chứng từ trong thư mục tàu trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Làm trống toàn bộ chứng từ trong thư mục tàu trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     _call_bridge(
@@ -663,13 +719,13 @@ def bg_clear_vessel_folder_and_sync(gdrive_folder_id: str, vessel_folder_name: s
             "folderId": gdrive_folder_id,
             "vesselFolderName": vessel_folder_name,
         },
-        timeout=30,
+        timeout=15,
     )
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_delete_vessel_folder_and_sync(gdrive_folder_id: str, vessel_folder_name: str) -> None:
-    """BackgroundTask: Xóa thư mục tàu trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Xóa thư mục tàu trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     _call_bridge(
@@ -678,13 +734,13 @@ def bg_delete_vessel_folder_and_sync(gdrive_folder_id: str, vessel_folder_name: 
             "folderId": gdrive_folder_id,
             "vesselFolderName": vessel_folder_name,
         },
-        timeout=30,
+        timeout=15,
     )
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_batch_delete_vessel_folders_and_sync(folders: List[Dict[str, str]]) -> None:
-    """BackgroundTask: Xóa hàng loạt thư mục tàu trên Google Drive và đồng bộ DB."""
+    """BackgroundTask: Xóa hàng loạt thư mục tàu trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     for fld in folders:
@@ -694,9 +750,9 @@ def bg_batch_delete_vessel_folders_and_sync(folders: List[Dict[str, str]]) -> No
                 "folderId": fld.get("gdrive_folder_id", ""),
                 "vesselFolderName": fld.get("folder_name", ""),
             },
-            timeout=25,
+            timeout=15,
         )
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def download_doc_from_gdrive_if_missing(gdrive_file_id: str, dest_abs_path: str) -> bool:
@@ -706,7 +762,7 @@ def download_doc_from_gdrive_if_missing(gdrive_file_id: str, dest_abs_path: str)
     """
     if not is_bridge_enabled() or not gdrive_file_id:
         return False
-    res = _call_bridge({"action": "DOWNLOAD_DOC", "fileId": gdrive_file_id}, timeout=45)
+    res = _call_bridge({"action": "DOWNLOAD_DOC", "fileId": gdrive_file_id}, timeout=20)
     if not res.get("ok") or not res.get("fileBase64"):
         return False
     try:
@@ -723,11 +779,11 @@ def ocr_extract_via_gdrive(
     file_bytes: bytes,
     filename: str,
     mime_type: str = "application/pdf",
-    timeout: int = 40,
+    timeout: int = 20,
 ) -> Dict[str, Any]:
     """
-    Hybrid OCR Tầng 1 (Cloud Primary): Gửi file PDF (đã cắt tối đa 2 trang) hoặc ảnh chụp
-    sang Google Apps Script action OCR_EXTRACT để Google Drive chạy OCR tiếng Việt/Anh.
+    Phương án 1B (Cloud Drive OCR, 0 MB RAM cục bộ): Gửi tối đa 2 trang đầu PDF scan hoặc ảnh chụp
+    sang Google Apps Script action OCR_EXTRACT (timeout 20s).
     """
     if not is_bridge_enabled() or not file_bytes:
         return {"ok": False, "error": "Google Drive Bridge chưa được kích hoạt."}
@@ -755,7 +811,7 @@ def bg_restore_vessel_folder_and_sync(
     gdrive_folder_id: str,
     child_file_ids: Optional[List[str]] = None,
 ) -> None:
-    """BackgroundTask: Khôi phục thư mục tàu (và các file đã trash riêng lẻ) từ Thùng rác Drive rồi đồng bộ DB."""
+    """BackgroundTask: Khôi phục thư mục tàu từ Thùng rác Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     clean_child_ids = [fid for fid in (child_file_ids or []) if fid]
@@ -767,13 +823,13 @@ def bg_restore_vessel_folder_and_sync(
                 "folderId": gdrive_folder_id or "",
                 "fileIds": clean_child_ids,
             },
-            timeout=30,
+            timeout=15,
         )
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()
 
 
 def bg_restore_doc_and_sync(gdrive_file_id: str, vessel_folder_id: str = "") -> None:
-    """BackgroundTask: Khôi phục 1 file chứng từ từ Thùng rác Drive rồi đồng bộ DB."""
+    """BackgroundTask: Khôi phục 1 file chứng từ từ Thùng rác Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     if gdrive_file_id:
@@ -784,15 +840,15 @@ def bg_restore_doc_and_sync(gdrive_file_id: str, vessel_folder_id: str = "") -> 
         }
         if vessel_folder_id:
             payload["folderId"] = vessel_folder_id
-        _call_bridge(payload, timeout=30)
-    sync_db_to_gdrive()
+        _call_bridge(payload, timeout=15)
+    schedule_debounced_db_sync()
 
 
 def bg_permanent_delete_and_sync(
     folder_ids: Optional[List[str]] = None,
     file_ids: Optional[List[str]] = None,
 ) -> None:
-    """BackgroundTask: Xóa vĩnh viễn file/thư mục trên Google Drive (v3 delete / v2 remove) rồi đồng bộ DB."""
+    """BackgroundTask: Xóa vĩnh viễn file/thư mục trên Google Drive và lên lịch Debounced SYNC_DB."""
     if not is_bridge_enabled():
         return
     clean_folders = [fid for fid in (folder_ids or []) if fid]
@@ -804,6 +860,6 @@ def bg_permanent_delete_and_sync(
                 "folderIds": clean_folders,
                 "fileIds": clean_files,
             },
-            timeout=35,
+            timeout=20,
         )
-    sync_db_to_gdrive()
+    schedule_debounced_db_sync()

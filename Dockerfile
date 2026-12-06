@@ -6,13 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install DejaVu Unicode fonts and Tesseract OCR (Vietnamese + English fallback)
+# Install DejaVu Unicode fonts for Vietnamese PDF rendering on Linux (No Tesseract - Option 1B 0MB RAM OCR)
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
-        fonts-dejavu-core \
-        tesseract-ocr \
-        tesseract-ocr-vie \
-        tesseract-ocr-eng && \
+    apt-get install -y --no-install-recommends fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists/*
 
 # Copy requirements and install Python dependencies

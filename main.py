@@ -4,6 +4,7 @@ import math
 import json
 import base64
 import shutil
+import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Dict, Any, Tuple
 from xml.sax.saxutils import escape as _xml_escape
@@ -34,6 +35,7 @@ from reportlab.platypus import (
 from fastapi import FastAPI, UploadFile, File, Form, Query, HTTPException, Depends, Response, BackgroundTasks, status
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
 from auth import (
@@ -118,6 +120,7 @@ from gdrive_bridge_client import (
     load_db_from_gdrive,
     load_db_from_gdrive_detailed,
     sync_db_to_gdrive,
+    schedule_debounced_db_sync,
     bg_create_vessel_folder_and_sync,
     bg_rename_vessel_folder_and_sync,
     bg_upload_doc_and_sync,
@@ -146,8 +149,9 @@ os.makedirs(FONTS_DIR, exist_ok=True)
 
 app = FastAPI(
     title="PortCall Docs",
-    version="4.0.0",
+    version="4.1.0",
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 # ==================== PYDANTIC SCHEMAS ====================
@@ -312,25 +316,27 @@ def _now_str_tz(tz_offset: float) -> str:
 
 # ==================== STARTUP & STATIC ====================
 
+@app.get("/health", include_in_schema=False)
+async def health_check():
+    """Endpoint chống ngủ đông siêu nhẹ cho Render Health Check & Cron (< 5ms, không chạm DB/Drive)."""
+    return {"status": "ok"}
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     """
-    Khi server khởi động:
-    1. BẮT BUỘC ưu tiên biến môi trường GDRIVE_BRIDGE_URL làm nguồn số 1 (đồng bộ xuống .env, không cho DB backup ghi đè).
-    2. Nếu Bridge đang bật, gọi LOAD_DB kéo port_checklist_backup.db từ Google Drive về rồi tái xác nhận ưu tiên ENV.
-    3. Khởi tạo/migrate schema bảng DB (bao gồm Thùng rác deleted_at/deleted_by & bảng keyword_rules).
-    4. Tự dọn các mục trong Thùng rác quá hạn 30 ngày & sinh bộ file mẫu.
-    5. Chỉ seed dữ liệu mẫu khi chưa có DB trên Drive và tổng số tàu trong DB bằng 0.
+    Khởi động nhanh cho Render Free (0.1 CPU / 512MB RAM):
+    1. BẮT BUỘC ưu tiên biến môi trường GDRIVE_BRIDGE_URL làm nguồn số 1.
+    2. Nếu Bridge đang bật, gọi LOAD_DB với timeout tối đa 12s (1 lần) để không bao giờ treo Health Check.
+    3. Khởi tạo/migrate schema bảng DB & dọn thùng rác quá hạn 30 ngày.
+    4. Chỉ sinh bộ file mẫu nếu thư mục sample_files_for_demo còn thiếu file (giảm tải CPU lúc cold-start).
     """
     enforce_env_bridge_priority()
 
     db_restore_state = "DISABLED"
     if is_bridge_enabled():
-        db_restore_state = load_db_from_gdrive_detailed(DB_PATH)
+        db_restore_state = load_db_from_gdrive_detailed(DB_PATH, attempts=1, timeout=12)
         enforce_env_bridge_priority()
-        st = get_bridge_status()
-        if not st.get("drive_owner_email"):
-            ping_bridge()
 
     init_db()
     try:
@@ -339,7 +345,12 @@ def on_startup() -> None:
         print(f"[Startup] Cảnh báo dọn thùng rác hết hạn: {exc}")
 
     try:
-        generate_all_sample_files()
+        missing_samples = any(
+            not os.path.exists(os.path.join(SAMPLE_DIR, fname))
+            for fname in SAMPLE_DESCRIPTIONS.keys()
+        )
+        if missing_samples:
+            generate_all_sample_files()
     except Exception as exc:
         print(f"[Startup] Cảnh báo không thể tạo file mẫu: {exc}")
 
@@ -351,7 +362,7 @@ def on_startup() -> None:
     if db_restore_state in ("DISABLED", "NOT_FOUND") and vessel_cnt == 0:
         seed_initial_vessels(reset_existing=False)
         if db_restore_state == "NOT_FOUND":
-            sync_db_to_gdrive(DB_PATH)
+            schedule_debounced_db_sync()
     elif db_restore_state == "RESTORED":
         print(f"[Startup] Đã khôi phục DB thực từ Google Drive ({vessel_cnt} tàu) — bỏ qua bước seed dữ liệu mẫu.")
     elif db_restore_state == "ERROR":
@@ -487,7 +498,7 @@ def api_create_user(
         action="USER_MGMT",
         details=f"Tạo tài khoản mới '{uname}' với quyền {role_up}",
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
 
     return {"message": f"Đã tạo tài khoản '{uname}'.", "users": list_all_users()}
 
@@ -545,7 +556,7 @@ def api_update_user(
         action="USER_MGMT",
         details=f"Cập nhật tài khoản '{target['username']}' ({', '.join(changes) or 'Cập nhật thông tin'})",
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
 
     return {"message": f"Đã cập nhật tài khoản '{target['username']}'.", "users": list_all_users()}
 
@@ -581,7 +592,7 @@ def api_delete_user(
         action="DELETE_USER",
         details=f"Admin '{current_user['username']}' đã xóa vĩnh viễn tài khoản '{target['username']}' ({target['full_name']} · {target['role']})",
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
 
     return {"message": f"Đã xóa vĩnh viễn tài khoản '{target['username']}'.", "users": list_all_users()}
 
@@ -630,7 +641,7 @@ def api_save_gdrive_config(
             "gdrive": get_bridge_status(),
         }
 
-    ping_res = test_bridge_url_live(clean_url, payload.secret_key, timeout=20)
+    ping_res = test_bridge_url_live(clean_url, payload.secret_key, timeout=10)
     if not ping_res.get("ok"):
         raise HTTPException(
             status_code=400,
@@ -647,7 +658,7 @@ def api_save_gdrive_config(
         action="USER_MGMT",
         details=f"Kết nối và kích hoạt Google Drive Bridge thành công{owner_hint}",
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
 
     return {
         "message": f"Đã kết nối Google Drive Bridge thành công{owner_hint}!",
@@ -1884,7 +1895,7 @@ def update_vessel_alarm_endpoint(
             f"{'Bật (' + str(updated['alert_before_hours']) + 'h trước ETA)' if updated['alert_enabled'] else 'Đã tắt'}"
         ),
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
     return {
         "message": f"Đã cập nhật cảnh báo ETA cho tàu {updated['vessel_name']}.",
         "vessel": updated,
@@ -2530,7 +2541,7 @@ def verify_checklist_item_manual(
     )
 
     updated_vessel = recalculate_vessel_status(vessel_id)
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
 
     return {
         "message": f"Đã xác nhận ✓ Đạt cho hạng mục {target_type}.",
@@ -2568,7 +2579,8 @@ async def upload_files_to_vessel(
         with open(temp_path, "wb") as f_out:
             f_out.write(content)
 
-        res = _process_and_store_single_file(
+        res = await asyncio.to_thread(
+            _process_and_store_single_file,
             vessel=vessel,
             temp_file_path=temp_path,
             original_filename=clean_orig_name,
@@ -2614,7 +2626,7 @@ async def upload_files_to_vessel(
                 res.get("sub_folder", ""),
             )
         else:
-            background_tasks.add_task(sync_db_to_gdrive)
+            background_tasks.add_task(schedule_debounced_db_sync)
 
     updated_vessel = recalculate_vessel_status(vessel_id)
     return {
@@ -2663,7 +2675,7 @@ def simulate_sample_upload(
                 action="UPLOAD_FILE",
                 details=f"Tàu {vessel['vessel_name']}: Nạp file mẫu ngoài checklist '{orig_name}'",
             )
-            background_tasks.add_task(sync_db_to_gdrive)
+            background_tasks.add_task(schedule_debounced_db_sync)
             continue
 
         clean_fname = sanitize_filename(fname)
@@ -2732,7 +2744,7 @@ def simulate_sample_upload(
                 res.get("sub_folder", ""),
             )
         else:
-            background_tasks.add_task(sync_db_to_gdrive)
+            background_tasks.add_task(schedule_debounced_db_sync)
 
     updated_vessel = recalculate_vessel_status(vessel_id)
     return {
@@ -3557,7 +3569,7 @@ def sync_vessel_with_gdrive_two_way(
                     f"+{imported_count} mới, ~{updated_from_drive} sửa/đổi tên, -{deleted_from_drive} đã xóa trên Drive"
                 ),
             )
-        background_tasks.add_task(sync_db_to_gdrive)
+        background_tasks.add_task(schedule_debounced_db_sync)
 
     change_parts = []
     if imported_count > 0:
@@ -3764,7 +3776,7 @@ def api_update_keyword_rule(
             f"(Chính: {len(updated['primary_keywords'])}, Phụ: {len(updated['secondary_keywords'])}, Loại trừ: {len(updated['exclude_keywords'])})"
         ),
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
     return {
         "message": f"Đã lưu bộ từ khóa cho {updated['doc_type']} (có hiệu lực ngay lập tức).",
         "rule": updated,
@@ -3789,7 +3801,7 @@ def api_reset_keyword_rule(
         action="USER_MGMT",
         details=f"Khôi phục bộ từ khóa mặc định cho {reset_item['doc_type']}",
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
     return {
         "message": f"Đã khôi phục từ khóa mặc định cho {reset_item['doc_type']}.",
         "rule": reset_item,
@@ -3809,7 +3821,7 @@ def api_reset_all_keyword_rules(
         action="USER_MGMT",
         details="Khôi phục toàn bộ 21 bộ từ khóa nhận diện về mặc định",
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
     return {
         "message": "Đã khôi phục toàn bộ 21 bộ từ khóa về mặc định.",
         "rules": rules,
@@ -3833,7 +3845,8 @@ async def api_admin_parser_test(
     try:
         with open(tmp_path, "wb") as f_out:
             f_out.write(content)
-        parsed = parse_and_validate_file(
+        parsed = await asyncio.to_thread(
+            parse_and_validate_file,
             file_path=tmp_path,
             original_filename=clean_name,
             current_vessel_name=(vessel_name or "").strip(),
@@ -3898,7 +3911,7 @@ def reset_demo_environment(
         action="CREATE_VESSEL",
         details="Khôi phục dữ liệu mẫu mặc định SGCL (Loading/Discharging/Phito)",
     )
-    background_tasks.add_task(sync_db_to_gdrive)
+    background_tasks.add_task(schedule_debounced_db_sync)
     return {
         "message": "Đã khôi phục dữ liệu mẫu mặc định.",
         "vessels": vessels,

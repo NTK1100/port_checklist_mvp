@@ -745,16 +745,29 @@ class TestSGCLUpgrade(unittest.TestCase):
         self.assertIn("30000", html)
         self.assertIn("openQuickAlarmModal", html)
 
-        # Mục 2: Search input & Loại hàng (không còn Loại tàu / Vessel Type)
+        # Mục 2: Search input & Loại hàng (thuần Tiếng Việt, bỏ nút đổi ngôn ngữ EN & bỏ auto-sync 25s)
         self.assertIn("vesselSearchInput", html)
         self.assertIn("normalizeSearchText", html)
         self.assertIn("searchQuery", html)
         self.assertIn("Loại hàng", html)
-        self.assertIn("Cargo Type", html)
         self.assertIn("Hàng rời", html)
-        self.assertIn("Bulk Cargo", html)
         self.assertNotIn("Loại tàu", html)
         self.assertNotIn("Vessel Type", html)
+        self.assertNotIn("id=\"langSelect\"", html)
+        self.assertNotIn("id=\"mobileLangSelect\"", html)
+        self.assertNotIn("startDriveAutoSyncTimer", html)
+
+        # UX tối ưu Render Free: Skeleton, Sequential Upload Progress, 6s Undo Toast, Scroll Preservation
+        for ux_marker in [
+            "isInitialLoading",
+            "isDetailLoading",
+            "uploadProgress",
+            "triggerToastUndo",
+            "captureScrollState",
+            "restoreScrollState",
+            "↺ Hoàn tác",
+        ]:
+            self.assertIn(ux_marker, html, f"Missing UX marker: {ux_marker}")
 
         # Mục 3 & 5: Extended metadata inputs, Kiểm dịch động vật & Chủ sở hữu Drive
         for field in [
@@ -1527,7 +1540,6 @@ class TestSGCLUpgrade(unittest.TestCase):
 
         orig_cli_enabled = gdrive_bridge_client.is_bridge_enabled
         orig_ocr_fn = gdrive_bridge_client.ocr_extract_via_gdrive
-        orig_tess_fn = parser_engine._run_tesseract_fallback
         try:
             gdrive_bridge_client.is_bridge_enabled = lambda: True
             gdrive_bridge_client.ocr_extract_via_gdrive = _fake_drive_ocr
@@ -1539,26 +1551,24 @@ class TestSGCLUpgrade(unittest.TestCase):
             self.assertEqual(res_t1["is_wrong_vessel"], 0)
             self.assertEqual(res_t1["vessel_status"], "MATCHED")
 
-            # 3) Giả lập Tầng 1 lỗi -> tự động Fallback xuống Tầng 2 (Tesseract OCR)
-            gdrive_bridge_client.ocr_extract_via_gdrive = lambda *a, **kw: {"ok": False, "error": "Drive API disabled"}
-            parser_engine._run_tesseract_fallback = lambda fp, ext: (
-                "SURAT PERSETUJUAN BERLAYAR\nPORT CLEARANCE\nShip Name: MV. AN TRUNG 168",
-                "",
-            )
-            res_t2 = parse_and_validate_file(four_page_scan, "scan_clearance.pdf", "MV AN TRUNG 168", enable_ocr=True)
-            self.assertEqual(res_t2["ocr_engine"], "Tesseract OCR")
-            self.assertEqual(res_t2["doc_type"], "LAST_PORT_CLEARANCE")
-            self.assertEqual(res_t2["is_wrong_vessel"], 0)
+            # 3) Phương án 1B: Nếu Google Drive OCR lỗi tạm thời -> KHÔNG treo web, trả UNVERIFIED_VESSEL kèm hướng dẫn xác nhận thủ công
+            gdrive_bridge_client.ocr_extract_via_gdrive = lambda *a, **kw: {"ok": False, "error": "Temporary timeout"}
+            res_fail = parse_and_validate_file(four_page_scan, "scan_clearance.pdf", "MV AN TRUNG 168", enable_ocr=True)
+            self.assertEqual(res_fail["is_wrong_vessel"], 1)
+            self.assertEqual(res_fail["error_code"], "UNVERIFIED_VESSEL")
+            self.assertIn("Chưa đọc được chữ từ bản scan", res_fail["error_message"])
 
             # 4) Upload ảnh PNG thực tế vào 1 tàu qua API & kiểm tra download ?inline=true trả về image/png
             client = TestClient(main.app)
             self._login(client, "sgcl_member", "Sgcl@123")
             v_id = client.get("/api/vessels").json()["vessels"][0]["id"]
             v_name = client.get(f"/api/vessels/{v_id}").json()["vessel_name"]
-            parser_engine._run_tesseract_fallback = lambda fp, ext: (
-                f"CARGO PLAN\nVessel Name: {v_name}\nHOLD NO : 01",
-                "",
-            )
+            gdrive_bridge_client.ocr_extract_via_gdrive = lambda *a, **kw: {
+                "ok": True,
+                "engine": "Google Drive OCR",
+                "apiVersion": "v3",
+                "text": f"CARGO PLAN\nVessel Name: {v_name}\nHOLD NO : 01",
+            }
             up_img = client.post(
                 f"/api/vessels/{v_id}/upload",
                 files={"files": ("cargo_photo.png", valid_png, "image/png")},
@@ -1575,7 +1585,6 @@ class TestSGCLUpgrade(unittest.TestCase):
         finally:
             gdrive_bridge_client.is_bridge_enabled = orig_cli_enabled
             gdrive_bridge_client.ocr_extract_via_gdrive = orig_ocr_fn
-            parser_engine._run_tesseract_fallback = orig_tess_fn
 
     # -------------------- TEST MỤC 12: DYNAMIC KEYWORD RULES & PARSER INSPECTOR (ADMIN ONLY) --------------------
     def test_12_dynamic_keyword_rules_and_admin_parser_inspector(self) -> None:
@@ -1761,6 +1770,58 @@ class TestSGCLUpgrade(unittest.TestCase):
             gs_code = gsf.read()
         for act in ("OCR_EXTRACT", "RESTORE_FROM_TRASH", "PERMANENT_DELETE", "Drive.Files.create", "Drive.Files.insert"):
             self.assertIn(act, gs_code)
+
+    # -------------------- TEST MỤC 14: RENDER FREE (/health, GZip, Debounce, Slim Docker, No Tesseract) --------------------
+    def test_14_render_free_optimizations_health_gzip_debounce_and_slim_docker(self) -> None:
+        import time
+
+        client = TestClient(main.app)
+
+        # 1) GET /health siêu nhẹ (không cần đăng nhập, trả ngay 200 {"status": "ok"})
+        t0 = time.perf_counter()
+        h_resp = client.get("/health")
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertEqual(h_resp.status_code, 200)
+        self.assertEqual(h_resp.json(), {"status": "ok"})
+        self.assertLess(elapsed_ms, 500.0)
+
+        # 2) GZipMiddleware nén index.html khi client gửi Accept-Encoding: gzip
+        gz_resp = client.get("/", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(gz_resp.status_code, 200)
+        self.assertEqual(gz_resp.headers.get("content-encoding"), "gzip")
+
+        # 3) Kiểm tra Dockerfile không còn tesseract & requirements.txt không còn pytesseract
+        repo_dir = os.path.dirname(main.__file__)
+        with open(os.path.join(repo_dir, "Dockerfile"), "r", encoding="utf-8") as df:
+            docker_txt = df.read()
+        self.assertNotIn("tesseract-ocr", docker_txt.lower())
+        self.assertIn("fonts-dejavu-core", docker_txt)
+
+        with open(os.path.join(repo_dir, "requirements.txt"), "r", encoding="utf-8") as rf:
+            req_txt = rf.read().lower()
+        self.assertNotIn("pytesseract", req_txt)
+
+        with open(os.path.join(repo_dir, "render.yaml"), "r", encoding="utf-8") as ry:
+            ry_txt = ry.read()
+        self.assertIn("region: singapore", ry_txt)
+        self.assertIn("healthCheckPath: /health", ry_txt)
+
+        # 4) Kiểm tra Debounced SYNC_DB gom 5 lời gọi liên tiếp thành đúng 1 lần đẩy DB
+        sync_calls = []
+        orig_enabled = gdrive_bridge_client.is_bridge_enabled
+        orig_sync = gdrive_bridge_client.sync_db_to_gdrive
+        try:
+            gdrive_bridge_client.is_bridge_enabled = lambda: True
+            gdrive_bridge_client.sync_db_to_gdrive = lambda *a, **kw: sync_calls.append(1) or {"ok": True}
+            for _ in range(5):
+                gdrive_bridge_client.schedule_debounced_db_sync(delay_seconds=0.15)
+                time.sleep(0.02)
+            time.sleep(0.32)
+            self.assertEqual(len(sync_calls), 1, f"Debounced sync phải gom 5 lần gọi thành 1, thực tế={len(sync_calls)}")
+        finally:
+            gdrive_bridge_client.cancel_pending_db_sync()
+            gdrive_bridge_client.is_bridge_enabled = orig_enabled
+            gdrive_bridge_client.sync_db_to_gdrive = orig_sync
 
 
 if __name__ == "__main__":

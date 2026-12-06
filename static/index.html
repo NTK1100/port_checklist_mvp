@@ -105,7 +105,7 @@
 </head>
 <body x-data="portCallApp()" class="min-h-screen flex flex-col bg-[#F8FAFC] text-slate-900">
 
-  <!-- TOAST NOTIFICATION -->
+  <!-- TOAST NOTIFICATION (WITH 6-SECOND UNDO SUPPORT) -->
   <div
     x-cloak
     x-show="toast.visible"
@@ -123,7 +123,14 @@
       }"
     ></span>
     <span class="flex-1 leading-snug" x-text="toast.message"></span>
-    <button type="button" @click="toast.visible = false" class="text-slate-400 hover:text-white ml-1">✕</button>
+    <button
+      type="button"
+      x-show="toast.undoAction"
+      @click="triggerToastUndo()"
+      class="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] transition shrink-0 whitespace-nowrap"
+      x-text="toast.undoLabel || '↺ Hoàn tác'"
+    ></button>
+    <button type="button" @click="dismissToast()" class="text-slate-400 hover:text-white ml-0.5 shrink-0">✕</button>
   </div>
 
   <!-- ========================================================================= -->
@@ -144,10 +151,6 @@
             <h1 class="text-base font-semibold text-slate-900 tracking-tight">PortCall Docs</h1>
             <p class="text-xs text-slate-500" x-text="t('loginSubtitle')"></p>
           </div>
-        </div>
-        <div class="flex items-center bg-slate-100 p-0.5 rounded-md text-[11px] font-medium">
-          <button type="button" @click="setLang('vi')" class="px-1.5 py-0.5 rounded transition" :class="lang === 'vi' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">🇻🇳 VI</button>
-          <button type="button" @click="setLang('en')" class="px-1.5 py-0.5 rounded transition" :class="lang === 'en' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'">🇬🇧 EN</button>
         </div>
       </div>
 
@@ -428,7 +431,7 @@
           <span x-text="t('btnCreateVessel')"></span>
         </button>
 
-        <!-- SETTINGS: TIMEZONE + VI/EN LANGUAGE (Desktop xl+) -->
+        <!-- SETTINGS: TIMEZONE (Desktop xl+) -->
         <div class="hidden xl:flex items-center gap-1.5 pl-1 border-l border-[#E2E8F0] xl:order-3">
           <select
             id="timezoneSelect"
@@ -437,23 +440,12 @@
             class="h-7 px-1.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-mono-code text-slate-700 focus:outline-none focus:border-slate-900 cursor-pointer"
             :title="t('tzTitle')"
           >
-            <option value="7">GMT+7 (VN)</option>
+            <option value="7">GMT+7 (Việt Nam)</option>
             <option value="0">UTC</option>
             <option value="8">GMT+8 (SGP)</option>
             <option value="9">GMT+9 (TYO)</option>
             <option value="5.5">GMT+5:30</option>
             <option value="-5">GMT-5</option>
-          </select>
-
-          <select
-            id="langSelect"
-            :value="lang"
-            @change="setLang($event.target.value)"
-            class="h-7 px-1.5 rounded-md enterprise-border bg-[#F8FAFC] text-[11px] font-medium text-slate-700 focus:outline-none focus:border-slate-900 cursor-pointer"
-            title="Language / Ngôn ngữ (VI / EN)"
-          >
-            <option value="vi">🇻🇳 VI</option>
-            <option value="en">🇬🇧 EN</option>
           </select>
         </div>
 
@@ -673,33 +665,23 @@
             </div>
           </div>
 
-          <!-- Timezone & Language Settings -->
+          <!-- Timezone Settings -->
           <div class="space-y-2">
             <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400" x-text="t('drawerSettingsSection')"></div>
-            <div class="grid grid-cols-2 gap-2">
+            <div>
               <select
                 id="mobileTimezoneSelect"
                 :value="String(tzOffset)"
                 @change="setTimezone($event.target.value)"
-                class="h-9 px-2 rounded-lg enterprise-border bg-[#F8FAFC] text-xs font-mono-code text-slate-700 focus:outline-none focus:border-slate-900"
+                class="w-full h-9 px-2.5 rounded-lg enterprise-border bg-[#F8FAFC] text-xs font-mono-code text-slate-700 focus:outline-none focus:border-slate-900"
                 :title="t('tzTitle')"
               >
-                <option value="7">GMT+7 (VN)</option>
+                <option value="7">GMT+7 (Việt Nam)</option>
                 <option value="0">UTC</option>
                 <option value="8">GMT+8 (SGP)</option>
                 <option value="9">GMT+9 (TYO)</option>
                 <option value="5.5">GMT+5:30</option>
                 <option value="-5">GMT-5</option>
-              </select>
-
-              <select
-                id="mobileLangSelect"
-                :value="lang"
-                @change="setLang($event.target.value)"
-                class="h-9 px-2 rounded-lg enterprise-border bg-[#F8FAFC] text-xs font-medium text-slate-700 focus:outline-none focus:border-slate-900"
-              >
-                <option value="vi">🇻🇳 Tiếng Việt</option>
-                <option value="en">🇬🇧 English</option>
               </select>
             </div>
           </div>
@@ -1000,7 +982,20 @@
           </div>
         </div>
 
-        <div class="flex-1 overflow-y-auto divide-y divide-[#E2E8F0]">
+        <div x-ref="vesselListScroll" class="flex-1 overflow-y-auto divide-y divide-[#E2E8F0]">
+          <!-- Skeleton Loading for Vessel List -->
+          <div x-show="isInitialLoading && vessels.length === 0" class="p-3.5 space-y-3 animate-pulse">
+            <template x-for="sk in [1,2,3,4]" :key="'sk-v-' + sk">
+              <div class="space-y-2 py-2 border-b border-slate-100 last:border-0">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="h-3.5 bg-slate-200 rounded w-3/5"></div>
+                  <div class="h-3.5 bg-slate-100 rounded w-12"></div>
+                </div>
+                <div class="h-2.5 bg-slate-100 rounded w-4/5"></div>
+                <div class="h-2 bg-slate-100 rounded w-2/3"></div>
+              </div>
+            </template>
+          </div>
           <template x-for="vessel in sortedFilteredVessels()" :key="vessel.id">
             <div
               @click="selectVessel(vessel.id)"
@@ -1191,6 +1186,7 @@
 
       <!-- RIGHT PANE (DETAIL): VESSEL DETAIL & DATA TABLE / MOBILE CARDS -->
       <main
+        x-ref="detailPanelScroll"
         class="workspace-main p-3 sm:p-4 lg:p-5"
         :class="mobileView === 'detail' ? 'block' : 'hidden'"
       >
@@ -1218,9 +1214,32 @@
           </div>
         </div>
 
-        <div x-show="!selectedVessel" class="bg-white rounded-xl enterprise-border p-8 text-center text-xs text-slate-500" x-text="t('noVesselSelectedHint')"></div>
+        <!-- Skeleton Loading for Right Detail Pane -->
+        <div x-show="(isInitialLoading && !selectedVessel) || isDetailLoading" class="max-w-6xl mx-auto space-y-3 animate-pulse">
+          <div class="bg-white rounded-xl enterprise-border p-5 space-y-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="h-5 bg-slate-200 rounded w-48"></div>
+              <div class="h-7 bg-slate-100 rounded w-36"></div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="h-12 bg-slate-100 rounded-lg"></div>
+              <div class="h-12 bg-slate-100 rounded-lg"></div>
+              <div class="h-12 bg-slate-100 rounded-lg"></div>
+              <div class="h-12 bg-slate-100 rounded-lg"></div>
+            </div>
+          </div>
+          <div class="bg-white rounded-xl enterprise-border p-4 space-y-2.5">
+            <div class="h-8 bg-slate-100 rounded w-full"></div>
+            <div class="h-9 bg-slate-50 rounded w-full"></div>
+            <div class="h-9 bg-slate-50 rounded w-full"></div>
+            <div class="h-9 bg-slate-50 rounded w-full"></div>
+            <div class="h-9 bg-slate-50 rounded w-full"></div>
+          </div>
+        </div>
 
-        <div x-show="selectedVessel" class="max-w-6xl mx-auto space-y-3">
+        <div x-show="!isInitialLoading && !isDetailLoading && !selectedVessel" class="bg-white rounded-xl enterprise-border p-8 text-center text-xs text-slate-500" x-text="t('noVesselSelectedHint')"></div>
+
+        <div x-show="!isDetailLoading && selectedVessel" class="max-w-6xl mx-auto space-y-3">
 
           <!-- VESSEL EXTENDED HEADER CARD (MỤC 1, MỤC 3) -->
           <div class="bg-white rounded-xl enterprise-border px-3.5 sm:px-5 py-3.5 space-y-3">
@@ -1445,50 +1464,66 @@
             </div>
           </div>
 
-          <!-- COMPACT DROPZONE (MIN 48px HEIGHT, WRAPS CLEANLY AT ALL ZOOMS) -->
+          <!-- COMPACT DROPZONE WITH SEQUENTIAL UPLOAD PROGRESS BAR -->
           <div
             x-show="canEdit()"
-            class="min-h-[48px] px-3 sm:px-3.5 py-2 bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 flex flex-wrap items-center justify-between gap-2 sm:gap-3 transition"
+            class="min-h-[48px] px-3 sm:px-3.5 py-2 bg-white rounded-xl border border-dashed border-slate-300 hover:border-slate-500 space-y-2 transition"
             :class="isDraggingOverMain ? 'dropzone-hover' : ''"
             @dragover.prevent="isDraggingOverMain = true"
             @dragleave.prevent="isDraggingOverMain = false"
             @drop.prevent="handleMainDrop($event)"
           >
-            <div @click="$refs.fileInput.click()" class="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
-              <input
-                type="file"
-                x-ref="fileInput"
-                multiple
-                accept=".pdf,.xlsx,.docx,.jpg,.jpeg,.png"
-                class="hidden"
-                @change="handleFileSelect($event)"
-              />
-              <svg class="w-4 h-4 text-slate-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-              </svg>
-              <span class="text-xs font-medium text-slate-600 leading-snug break-words min-w-0">
-                <span x-text="t('dropzoneText')">Kéo thả chứng từ</span>
-                (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>, <span class="font-mono-code">.jpg</span>, <span class="font-mono-code">.png</span>)
-                <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')">hoặc Chọn file tải lên</span>
-              </span>
+            <div class="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+              <div @click="if (!uploadProgress.active) $refs.fileInput.click()" class="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                <input
+                  type="file"
+                  x-ref="fileInput"
+                  multiple
+                  accept=".pdf,.xlsx,.docx,.jpg,.jpeg,.png"
+                  class="hidden"
+                  @change="handleFileSelect($event)"
+                />
+                <svg class="w-4 h-4 text-slate-400 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                </svg>
+                <span class="text-xs font-medium text-slate-600 leading-snug break-words min-w-0">
+                  <span x-text="t('dropzoneText')">Kéo thả chứng từ</span>
+                  (<span class="font-mono-code">.pdf</span>, <span class="font-mono-code">.xlsx</span>, <span class="font-mono-code">.docx</span>, <span class="font-mono-code">.jpg</span>, <span class="font-mono-code">.png</span>)
+                  <span class="text-slate-900 underline font-semibold ml-1" x-text="t('dropzonePick')">hoặc Chọn file tải lên</span>
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 min-w-0 justify-end" @click.stop>
+                <span class="text-slate-400" x-text="t('dupModeLabel')"></span>
+                <button
+                  type="button"
+                  @click="replaceOnUpload = false"
+                  class="px-2 py-1 rounded border font-medium transition"
+                  :class="!replaceOnUpload ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'"
+                  x-text="t('dupModeKeep')"
+                ></button>
+                <button
+                  type="button"
+                  @click="replaceOnUpload = true"
+                  class="px-2 py-1 rounded border font-medium transition"
+                  :class="replaceOnUpload ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'"
+                  x-text="t('dupModeReplace')"
+                ></button>
+              </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 min-w-0 justify-end" @click.stop>
-              <span class="text-slate-400" x-text="t('dupModeLabel')"></span>
-              <button
-                type="button"
-                @click="replaceOnUpload = false"
-                class="px-2 py-1 rounded border font-medium transition"
-                :class="!replaceOnUpload ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'"
-                x-text="t('dupModeKeep')"
-              ></button>
-              <button
-                type="button"
-                @click="replaceOnUpload = true"
-                class="px-2 py-1 rounded border font-medium transition"
-                :class="replaceOnUpload ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'"
-                x-text="t('dupModeReplace')"
-              ></button>
+            <!-- Live Sequential Upload Progress Bar -->
+            <div x-cloak x-show="uploadProgress.active" class="pt-1.5 border-t border-slate-100 space-y-1">
+              <div class="flex items-center justify-between gap-2 text-[11px]">
+                <div class="flex items-center gap-1.5 text-slate-700 font-medium min-w-0">
+                  <span class="w-3 h-3 rounded-full border-2 border-slate-900 border-t-transparent animate-spin shrink-0"></span>
+                  <span class="truncate" x-text="'Đang đọc & nhận diện ' + uploadProgress.current + '/' + uploadProgress.total + ': ' + uploadProgress.filename"></span>
+                </div>
+                <span class="font-mono-code font-bold text-slate-900 shrink-0" x-text="uploadProgress.percent + '%'"></span>
+              </div>
+              <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                <div class="h-full bg-[#10B981] transition-all duration-200" :style="'width: ' + uploadProgress.percent + '%'"></div>
+              </div>
             </div>
           </div>
 
@@ -3898,7 +3933,7 @@
         menuAriaLabel: 'Mở menu điều hướng',
         drawerNavSection: 'Điều hướng',
         drawerFilterSection: 'Lọc trạng thái tàu',
-        drawerSettingsSection: 'Múi giờ & Ngôn ngữ',
+        drawerSettingsSection: 'Múi giờ hiển thị',
         backToVesselList: 'Danh sách tàu',
         noVesselSelectedHint: 'Vui lòng chọn một tàu từ danh sách để xem và kiểm tra chứng từ.',
         checklistSectionLabel: 'Bảng kiểm chứng từ Pre-Arrival',
@@ -3971,270 +4006,18 @@
         trashConfirmTitle: 'Xác nhận xóa vĩnh viễn',
         trashConfirmPrefix: 'Thao tác này KHÔNG thể hoàn tác và sẽ xóa vĩnh viễn ',
         trashConfirmSuffix: ' khỏi hệ thống lẫn Google Drive. Bạn chắc chắn muốn tiếp tục?',
-      },
-      en: {
-        loginSubtitle: 'SGCL Maritime Port-Call Document Checklist',
-        username: 'Username',
-        password: 'Password',
-        hidePassword: 'Hide',
-        showPassword: 'Show',
-        enterPassword: 'Enter password',
-        signIn: 'Sign In',
-        authenticating: 'Authenticating...',
-        demoAccountsHint: 'Demo Accounts (Click for 1-Click Login):',
-        roleAdminLabel: 'Administrator (Full + User Mgmt)',
-        roleSgclLabel: 'SGCL Member (Full Operations)',
-        navVessels: 'Vessels',
-        navUsers: 'Users & Cloud',
-        navAudit: 'Audit Logs',
-        filterAll: 'All',
-        filterRed: 'Action Needed',
-        filterOrange: 'Incomplete',
-        filterGreen: 'Verified',
-        btnCreateVessel: '+ New Vessel',
-        btnDemoMenu: 'Demo Files',
-        demoScenarioTitle: 'Quick Scenarios',
-        demoPartial: 'Load 50% Active Checklist (Incomplete)',
-        demoFullVessel: 'Load 100% Active Checklist (Complete)',
-        demoOutChecklist: 'Load Out-of-Checklist File (Supplementary)',
-        demoWrongPrefix: 'Test Wrong-Vessel NOA (M/V EVER GIVEN)',
-        demoWrongTable: 'Test Wrong-Vessel NOA (Word 2-Col Table)',
-        demoMissingName: 'Test Missing-Vessel NOA (Fail-Closed)',
-        demoSingleFileTitle: 'Load Single File (.pdf, .xlsx, .docx)',
-        demoReset: 'Reset Default SGCL Sample Vessels',
-        tzTitle: 'Select Display Timezone',
-        signOut: 'Sign Out',
-        vesselsListTitle: 'Vessels List',
-        selectAll: 'Select All',
-        deselectAll: 'Clear',
-        vesselUnit: 'vessels',
-        fileUnit: 'files',
-        docUnit: 'docs',
-        selectedCountPrefix: 'Selected ',
-        bulkExportBtn: '↓ Export Report ▾',
-        bulkDeleteVesselsBtn: '✕ Delete Selected',
-        searchPlaceholder: 'Search vessel, port, cargo, agent...',
-        clearSearch: 'Clear search',
-        sortEta: 'Sort: Vessel ETA',
-        sortStatus: 'Sort: Compliance Status',
-        sortName: 'Sort: Vessel Name (A → Z)',
-        sortAsc: '↑ Asc',
-        sortDesc: '↓ Desc',
-        noVesselsMatch: 'No vessels match filter / search.',
-        btnEditVessel: '✎ Edit Info / ETA',
-        statusGreen: '✓ Verified',
-        statusOrange: '— Incomplete',
-        statusRed: '✕ Action Needed',
-        etaLabel: 'ETA',
-        checklistProgressShort: 'Progress',
-        supplementaryDocs: 'Supplementary Docs',
-        suppCode: 'SUPPLEMENTARY',
-        suppSaved: '✓ Supplementary Saved',
-        suppOptional: '— Optional',
-        btnSyncDrive: 'Sync Drive',
-        btnDriveFolder: 'Drive Folder ↗',
-        btnExportReport: 'Export Report ▾',
-        exportPdf: 'Export PDF (.pdf)',
-        exportDocx: 'Export Word (.docx)',
-        exportXlsx: 'Export Excel (.xlsx)',
-        btnClearFiles: 'Clear Files',
-        btnDeleteVessel: 'Delete Vessel',
-        outChecklistWarn: 'Warning: File does not match standard checklist items!',
-        btnReplaceOld: '⇄ Replace Existing',
-        dropzoneText: 'Drag & drop files',
-        dropzonePick: 'or Browse files',
-        dupModeLabel: 'On duplicate ext:',
-        dupModeKeep: 'Keep _(2)',
-        dupModeReplace: 'Replace old',
-        batchConfirmFiles: '✓ Verify Selected Files',
-        batchSaveSupplementary: '✓ Save as Supplementary Docs',
-        batchDeleteFiles: '✕ Delete Selected Files',
-        pendingClassifyCode: 'PENDING CLASSIFY',
-        pendingClassifyName: 'Out-of-Checklist Docs',
-        pendingClassifyHint: 'Assign checklist code or save as Supplementary',
-        btnAssignShort: '✓ Assign',
-        btnSuppShort: '✓ Supplementary',
-        dupSavedToast: 'Duplicate extension saved as _(2) — click ⇄ on file row to replace.',
-        colCode: 'Doc Code',
-        colDocType: 'Document Type',
-        colSubmitted: 'Submitted Files',
-        colVerification: 'Verification',
-        openDriveTip: 'Open file in Google Drive',
-        removeFileTip: 'Remove document',
-        wrongVesselShort: 'Mismatch',
-        unverifiedVesselShort: 'Vessel not found in file',
-        pendingConfirm: 'Pending Confirm',
-        matchGreen: '✓ Verified',
-        matchOrange: '— Pending Confirm',
-        matchRed: '✕ Missing',
-        btnVerifyPass: '✓ Verify',
-        usersTitle: 'User Management & RBAC',
-        usersSubtitle: 'Manage SGCL/ADMIN portal users, roles, and account lock state',
-        btnCreateUser: '+ Create User',
-        fullName: 'Full Name',
-        statusHeader: 'Status',
-        createdAt: 'Created At',
-        actions: 'Actions',
-        userActive: 'Active',
-        userLocked: 'Locked',
-        lockUser: 'Lock',
-        unlockUser: 'Unlock',
-        openRootDrive: 'Open Drive Root ↗',
-        pushDbDrive: 'Backup DB to Drive',
-        pullDbDrive: 'Restore DB from Drive',
-        saveConnect: 'Save & Connect',
-        lastSyncLabel: 'Last Sync',
-        driveOwnerEmailLabel: 'Connected Google Drive Owner:',
-        driveOwnerUnknown: 'Not detected yet (click Check Connection)',
-        refreshDriveStatusBtn: '↻ Check Connection',
-        auditTitle: 'Security Audit Logs',
-        auditSubtitle: 'Real-time log of logins, vessel changes, uploads, and deletions',
-        refresh: 'Refresh',
-        timeHeader: 'Timestamp',
-        actionHeader: 'Action',
-        detailsHeader: 'Details',
-        noAuditLogs: 'No audit logs recorded.',
-        modalCreateTitle: 'Create Port-Call Schedule',
-        modalCreateHint: 'Enter vessel details, port operation, cargo type, agents & ETA alarm',
-        newVesselLabel: 'New Vessel',
-        btnFillSample: 'Fill Sample',
-        btnAddRow: '+ Add Row',
-        vesselNamePlaceholder: 'Vessel Name (e.g. MV HAI AN)',
-        btnCancel: 'Cancel',
-        btnSubmitCreate: 'Create Vessels',
-        modalEditTitle: 'Edit Vessel Info, Cargo Type & ETA Alarm',
-        vesselNameLabel: 'Vessel Name',
-        vesselTypeLabel: 'Cargo Type',
-        portOpLabel: 'Port Operation',
-        portNameLabel: 'Port Name',
-        portNamePlaceholder: 'e.g. Phu My Port, Cat Lai Port',
-        cargoInfoLabel: 'Cargo & Unit',
-        cargoInfoPlaceholder: 'e.g. Bulk Rice - 100,000 MTS',
-        subAgentLabel: 'Sub-Agent (3rd Party)',
-        subAgentPlaceholder: 'Leave empty if SGCL Direct',
-        boardingAgentLabel: 'Boarding Agent',
-        boardingAgentPlaceholder: 'e.g. Nguyen Van Hung',
-        quarantineGroupLabel: 'Special Cargo (Quarantine)',
-        agriCheckboxLabel: 'Agricultural / Plant Cargo (Add Phytosanitary)',
-        animalCheckboxLabel: 'Animal / Animal-Origin Cargo (Add Veterinary Cert)',
-        alarmBeforeHoursLabel: 'ETA Alarm (hours before)',
-        alarmEnableToggleLabel: 'ETA Alarm Active',
-        alarmOnText: 'Enabled',
-        alarmOffLabel: 'Off',
-        quickAlarmTitle: 'ETA Alarm Settings',
-        beforePrefix: 'Alert ',
-        alarmCenterTitle: 'Approaching ETA Alarms',
-        alarmActiveSuffix: 'vessels approaching ETA alert',
-        enableNotifBtn: 'Enable Alerts',
-        muteSeenAlarmBtn: '✓ Mark Seen / Silence',
-        unmuteAlarmBtn: '🔊 Enable Sound',
-        ackAllAlarmsBtn: '✓ Mark All Seen',
-        ackVesselAlarmBtn: '✓ Mark Seen / Mute',
-        alarmAckedShort: '✓ Acknowledged',
-        alarmSoundOnBtn: '🔊 Alarm Sound On',
-        alarmSoundOffBtn: '🔇 Alarm Muted',
-        alarmTestSoundBtn: '🔔 Test Sound',
-        alarmAutoplayHint: "Click 'Test Sound' once after opening the page so the browser allows alert audio while idle.",
-        alarmBannerPrefix: 'vessel(s) approaching ETA:',
-        alarmBannerSuffix: '',
-        missingDocsPrefix: 'Missing',
-        noActiveAlarms: 'No vessels currently inside ETA alert threshold.',
-        phitoBadge: 'Agricultural (Phito)',
-        animalBadge: 'Animal (Vet Cert)',
-        metaPortLabel: 'Port Name',
-        metaCargoLabel: 'Cargo & Unit',
-        metaAgentLabel: 'Sub-Agent & Boarding Agent',
-        metaBoardingShort: 'BA',
-        sgclDirect: 'SGCL Direct',
-        btnSave: 'Save Changes',
-        menuAriaLabel: 'Open navigation menu',
-        drawerNavSection: 'Navigation',
-        drawerFilterSection: 'Filter Vessels by Status',
-        drawerSettingsSection: 'Timezone & Language',
-        backToVesselList: 'Vessels List',
-        noVesselSelectedHint: 'Select a vessel from the list to view and verify documents.',
-        checklistSectionLabel: 'Pre-Arrival Document Checklist',
-        noFilesAttached: 'No documents attached yet',
-        deleteUserBtn: 'Delete',
-        deleteUserConfirmTitle: 'Confirm Account Deletion',
-        deleteUserConfirmBtn: 'Delete Permanently',
-        deleteUserCancelBtn: 'Cancel',
-        deleteUserWarnPrefix: 'You are about to permanently delete account ',
-        deleteUserWarnSuffix: '. Previously uploaded documents and related activity history (Audit Logs) will remain preserved.',
-        navTrash: 'Recycle Bin',
-        imgDownloadBtn: 'Download Original',
-        adminSubCloud: '👥 Users & Cloud Drive',
-        adminSubKeywords: '🔑 Keyword Rules (21 Docs)',
-        adminSubParser: '🧪 Test Parser (Inspector)',
-        kwTitle: 'Dynamic Document Classification Keyword Rules (21 Types)',
-        kwSubtitle: 'Edit Primary (Title), Secondary (Body/Filename), and Exclude keywords — applied live without server restart',
-        kwResetAllBtn: '↺ Reset All Defaults',
-        kwSearchPlaceholder: 'Search doc code or title...',
-        kwCustomBadge: 'Custom',
-        kwUpdatedByLabel: 'Last updated',
-        kwResetOneBtn: '↺ Reset Default',
-        kwSaveBtn: '✓ Save Rules',
-        kwGroupPrimary: '1. Primary Keywords (Page 1 Title)',
-        kwGroupSecondary: '2. Secondary Keywords (Content & Filename)',
-        kwGroupExclude: '3. Exclude Keywords (Anti-Misclassification)',
-        kwEmptyHint: 'No keywords configured.',
-        kwAddPlaceholder: 'Type keyword and press Enter...',
-        kwAddExcludePlaceholder: 'Type exclusion phrase and press Enter...',
-        kwAddBtn: '+ Add',
-        piTitle: 'Parser Inspector (Test File Recognition)',
-        piSubtitle: 'Drop any file (.pdf, .docx, .xlsx, .jpg, .png) to inspect OCR engine, Top 5 scoring, matched keywords, and vessel verification',
-        piTargetVesselLabel: 'Target Vessel Name (optional)',
-        piTargetVesselPlaceholder: 'e.g. MV SPRING HONOR (leave blank for extract-only)',
-        piFileLabel: 'Select or drag a file to test',
-        piDropHint: 'Drop .pdf / .docx / .xlsx / .jpg / .png file...',
-        piChooseBtn: 'Browse',
-        piRunBtn: 'Run Parser Test',
-        piEngineCard: 'Extraction / OCR Engine',
-        piDocTypeCard: 'Predicted Document Type',
-        piVesselCard: 'Vessel Name Verification',
-        piExtractedVessel: 'Detected Vessel',
-        piTop5Header: 'Top 5 Scoring Candidates',
-        piScoreCol: 'Score',
-        piMatchedKwsCol: 'Matched / Excluded Keywords',
-        piZonesCol: 'Matched Zones',
-        piNoCandidates: 'No candidate document types matched any keywords.',
-        piPreviewHeader: 'Extracted / OCR Text Preview',
-        piNoTextExtracted: '(No text extracted)',
-        piVesselMatched: '✓ Vessel Matched',
-        piVesselWrong: '✕ Wrong Vessel',
-        piVesselUnverified: '⚠ Unverified Vessel',
-        piVesselNotChecked: '— Extract-Only Mode',
-        trashTitle: 'Recycle Bin (2-Way Google Drive Trash Sync)',
-        trashSubtitle: 'Soft-deleted vessels and documents are kept safely for 30 days. SGCL & Admin can restore; only Admin can permanently delete.',
-        trashEmptyBtn: '✕ Empty Recycle Bin',
-        trashEmptyAllLabel: 'ENTIRE RECYCLE BIN',
-        trashVesselsHeader: 'Deleted Vessels',
-        trashFilesHeader: 'Deleted Documents',
-        trashRetentionBadge: 'Auto-purged after 30 days',
-        trashDeletedByCol: 'Deleted By',
-        trashDeletedAtCol: 'Deleted At',
-        trashRemainingCol: 'Remaining',
-        trashDaysLeft: 'days',
-        trashRestoreBtn: '↺ Restore',
-        trashPermDeleteBtn: '✕ Delete Permanently',
-        trashNoVessels: 'No deleted vessels in Recycle Bin.',
-        trashNoFiles: 'No individual deleted documents in Recycle Bin.',
-        trashFileNameCol: 'Document',
-        trashConfirmTitle: 'Confirm Permanent Deletion',
-        trashConfirmPrefix: 'This action CANNOT be undone and will permanently remove ',
-        trashConfirmSuffix: ' from the database and Google Drive. Are you sure?',
       }
     };
 
     const VESSEL_TYPE_LABELS = {
-      BULK_CARRIER: { vi: 'Hàng rời', en: 'Bulk Cargo' },
-      EQUIPMENT_CARGO: { vi: 'Hàng thiết bị', en: 'Equipment / Project Cargo' },
-      BAGGED_CARGO: { vi: 'Hàng đóng bao', en: 'Bagged Cargo' },
+      BULK_CARRIER: { vi: 'Hàng rời' },
+      EQUIPMENT_CARGO: { vi: 'Hàng thiết bị' },
+      BAGGED_CARGO: { vi: 'Hàng đóng bao' },
     };
 
     const PORT_OPERATION_LABELS = {
-      LOADING_PORT: { vi: 'Cảng xếp hàng', en: 'Loading Port', short_vi: 'Xếp', short_en: 'Load' },
-      DISCHARGING_PORT: { vi: 'Cảng dỡ hàng', en: 'Discharging Port', short_vi: 'Dỡ', short_en: 'Disch' },
+      LOADING_PORT: { vi: 'Cảng xếp hàng', short_vi: 'Xếp' },
+      DISCHARGING_PORT: { vi: 'Cảng dỡ hàng', short_vi: 'Dỡ' },
     };
 
     const DOC_TYPE_LABELS = {
@@ -4286,7 +4069,6 @@
     };
 
     function portCallApp() {
-      const savedLang = localStorage.getItem('portcall_lang');
       const savedTz = localStorage.getItem('portcall_tz');
       const savedAlarmSound = localStorage.getItem('portcall_alarm_sound');
       const supportsNotif = typeof window !== 'undefined' && 'Notification' in window;
@@ -4298,7 +4080,7 @@
         showPassword: false,
         loginError: '',
 
-        lang: (savedLang === 'en' || savedLang === 'vi') ? savedLang : 'vi',
+        lang: 'vi',
         tzOffset: (savedTz !== null && !isNaN(parseFloat(savedTz))) ? parseFloat(savedTz) : 7,
 
         activeTab: 'vessels',
@@ -4343,8 +4125,10 @@
         isDraggingOverMain: false,
         dragOverVesselId: null,
         isLoading: false,
+        isInitialLoading: false,
+        isDetailLoading: false,
         isSyncingDrive: false,
-        driveAutoSyncTimer: null,
+        uploadProgress: { active: false, current: 0, total: 0, filename: '', percent: 0 },
 
         // ETA Alarm Runtime State (Mục 1)
         nowMs: Date.now(),
@@ -4396,19 +4180,14 @@
           last_sync_error: null
         },
         gdriveForm: { bridge_url: '' },
-        toast: { visible: false, message: '', type: 'info', timer: null },
+        toast: { visible: false, message: '', type: 'info', timer: null, undoAction: null, undoLabel: '' },
 
         get selectedVessel() {
           return this.vessels.find(v => v.id === this.selectedVesselId) || this.vessels[0] || null;
         },
 
         t(key) {
-          return (I18N_DICT[this.lang] && I18N_DICT[this.lang][key]) || I18N_DICT.vi[key] || key;
-        },
-
-        setLang(newLang) {
-          this.lang = newLang === 'en' ? 'en' : 'vi';
-          localStorage.setItem('portcall_lang', this.lang);
+          return I18N_DICT.vi[key] || key;
         },
 
         setTimezone(val) {
@@ -4880,15 +4659,55 @@
           }
         },
 
-        // ==================== TOAST & SESSION ====================
-        showToast(message, type = 'info') {
+        // ==================== TOAST (WITH 6s UNDO) & SCROLL PRESERVATION ====================
+        showToast(message, type = 'info', options = null) {
           if (this.toast.timer) clearTimeout(this.toast.timer);
           this.toast.message = message;
           this.toast.type = type;
+          this.toast.undoAction = options && typeof options.undoAction === 'function' ? options.undoAction : null;
+          this.toast.undoLabel = (options && options.undoLabel) || '↺ Hoàn tác';
           this.toast.visible = true;
+          const duration = (options && options.duration) || (this.toast.undoAction ? 6000 : 4200);
           this.toast.timer = setTimeout(() => {
-            this.toast.visible = false;
-          }, 4200);
+            this.dismissToast();
+          }, duration);
+        },
+
+        dismissToast() {
+          if (this.toast.timer) {
+            clearTimeout(this.toast.timer);
+            this.toast.timer = null;
+          }
+          this.toast.visible = false;
+          this.toast.undoAction = null;
+          this.toast.undoLabel = '';
+        },
+
+        async triggerToastUndo() {
+          const fn = this.toast.undoAction;
+          this.dismissToast();
+          if (typeof fn === 'function') {
+            await fn();
+          }
+        },
+
+        captureScrollState() {
+          return {
+            asideTop: this.$refs?.vesselListScroll ? this.$refs.vesselListScroll.scrollTop : 0,
+            detailTop: this.$refs?.detailPanelScroll ? this.$refs.detailPanelScroll.scrollTop : 0,
+            winY: typeof window !== 'undefined' ? window.scrollY : 0,
+          };
+        },
+
+        restoreScrollState(pos) {
+          if (!pos) return;
+          requestAnimationFrame(() => {
+            if (this.$refs?.vesselListScroll) this.$refs.vesselListScroll.scrollTop = pos.asideTop;
+            if (this.$refs?.detailPanelScroll) this.$refs.detailPanelScroll.scrollTop = pos.detailTop;
+            if (typeof window !== 'undefined' && Math.abs(window.scrollY - pos.winY) > 2) {
+              window.scrollTo({ top: pos.winY, behavior: 'instant' });
+            }
+          });
         },
 
         async init() {
@@ -4963,8 +4782,8 @@
         },
 
         async logout() {
-          this.stopDriveAutoSyncTimer();
           this.stopAlarmTimer();
+          this.dismissToast();
           try {
             await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
           } catch (e) {}
@@ -5006,7 +4825,7 @@
           } else if (tab === 'vessels') {
             this.mobileView = 'list';
             await this.fetchVessels(true);
-            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId, true);
+            if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
           }
         },
 
@@ -5020,35 +4839,12 @@
         },
 
         async loadWorkspaceData() {
-          await Promise.all([this.loadConfig(), this.fetchVessels(false)]);
-          this.startDriveAutoSyncTimer();
-          this.startAlarmTimer();
-          if (this.selectedVesselId && this.gdriveStatus?.enabled) {
-            this.syncVesselFromDrive(this.selectedVesselId, true);
-          }
-        },
-
-        startDriveAutoSyncTimer() {
-          this.stopDriveAutoSyncTimer();
-          this.driveAutoSyncTimer = setInterval(() => {
-            if (
-              this.currentUser &&
-              this.activeTab === 'vessels' &&
-              this.selectedVesselId &&
-              this.gdriveStatus?.enabled &&
-              !document.hidden &&
-              !this.isLoading &&
-              !this.isSyncingDrive
-            ) {
-              this.syncVesselFromDrive(this.selectedVesselId, true);
-            }
-          }, 25000);
-        },
-
-        stopDriveAutoSyncTimer() {
-          if (this.driveAutoSyncTimer) {
-            clearInterval(this.driveAutoSyncTimer);
-            this.driveAutoSyncTimer = null;
+          this.isInitialLoading = true;
+          try {
+            await Promise.all([this.loadConfig(), this.fetchVessels(false)]);
+            this.startAlarmTimer();
+          } finally {
+            this.isInitialLoading = false;
           }
         },
 
@@ -5166,8 +4962,9 @@
           }
         },
 
-        async loadVesselDetail(vesselId, autoSyncDrive = false) {
+        async loadVesselDetail(vesselId) {
           if (!vesselId) return;
+          const scrollPos = this.captureScrollState();
           const res = await fetch(`/api/vessels/${vesselId}`, { credentials: 'same-origin' });
           if (res.ok) {
             const detail = await res.json();
@@ -5179,26 +4976,18 @@
             }
             const validFileIds = new Set((detail.files || []).map(f => f.id));
             this.selectedFileIds = this.selectedFileIds.filter(fid => validFileIds.has(fid));
-          }
-          if (autoSyncDrive && this.gdriveStatus?.enabled && !this.isSyncingDrive && this.selectedVesselId === vesselId) {
-            this.syncVesselFromDrive(vesselId, true);
+            this.restoreScrollState(scrollPos);
           }
         },
 
         async refreshAfterMutation(vesselId = null) {
+          const scrollPos = this.captureScrollState();
           await this.fetchVessels(true);
           const targetId = vesselId || this.selectedVesselId;
           if (targetId && this.vessels.some(v => v.id === targetId)) {
             await this.loadVesselDetail(targetId);
           }
-          const active = this.vessels.find(v => v.id === targetId);
-          if (this.gdriveStatus?.enabled && active && (active.files || []).some(f => f.sync_status === 'PENDING_SYNC')) {
-            setTimeout(async () => {
-              if (this.selectedVesselId === targetId) {
-                await this.loadVesselDetail(targetId);
-              }
-            }, 2600);
-          }
+          this.restoreScrollState(scrollPos);
         },
 
         sortedFilteredVessels() {
@@ -5243,12 +5032,18 @@
         },
 
         async selectVessel(id) {
+          const alreadyLoaded = this.vessels.some(v => v.id === id);
           this.selectedVesselId = id;
           this.selectedFileIds = [];
           this.mobileView = 'detail';
           this.mobileMenuOpen = false;
           if (typeof window !== 'undefined' && window.innerWidth < 1200) window.scrollTo(0, 0);
-          await this.loadVesselDetail(id, true);
+          if (!alreadyLoaded) this.isDetailLoading = true;
+          try {
+            await this.loadVesselDetail(id);
+          } finally {
+            this.isDetailLoading = false;
+          }
         },
 
         // ==================== LEFT PANE BULK VESSEL SELECTION ====================
@@ -5498,26 +5293,79 @@
         },
 
         async uploadFilesToVessel(vesselId, fileList) {
-          const formData = new FormData();
-          for (let i = 0; i < fileList.length; i++) {
-            formData.append('files', fileList[i]);
-          }
-          formData.append('replace_existing', this.replaceOnUpload ? 'true' : 'false');
+          const items = Array.from(fileList || []);
+          if (items.length === 0) return;
+
           this.isLoading = true;
+          this.uploadProgress = {
+            active: true,
+            current: 0,
+            total: items.length,
+            filename: items[0].name || '',
+            percent: 5,
+          };
+
+          const allProcessed = [];
+          const allConflicts = [];
+          let lastData = null;
+          let failCount = 0;
+
           try {
-            const res = await fetch(`/api/vessels/${vesselId}/upload`, {
-              method: 'POST',
-              credentials: 'same-origin',
-              body: formData
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || 'Upload failed');
+            // Tải lên tuần tự từng file để Render Free (0.1 CPU) không bị nghẽn & cập nhật bảng ngay sau mỗi file
+            for (let i = 0; i < items.length; i++) {
+              const fileObj = items[i];
+              this.uploadProgress = {
+                active: true,
+                current: i + 1,
+                total: items.length,
+                filename: fileObj.name || `File ${i + 1}`,
+                percent: Math.max(5, Math.round((i / items.length) * 100)),
+              };
+
+              const formData = new FormData();
+              formData.append('files', fileObj);
+              formData.append('replace_existing', this.replaceOnUpload ? 'true' : 'false');
+
+              try {
+                const res = await fetch(`/api/vessels/${vesselId}/upload`, {
+                  method: 'POST',
+                  credentials: 'same-origin',
+                  body: formData
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || `Lỗi tải file ${fileObj.name}`);
+                lastData = data;
+                if (Array.isArray(data.processed_files)) allProcessed.push(...data.processed_files);
+                if (Array.isArray(data.conflicts)) allConflicts.push(...data.conflicts);
+                if (data.vessel) {
+                  const scrollPos = this.captureScrollState();
+                  this.vessels = this.vessels.map(v => (v.id === data.vessel.id ? data.vessel : v));
+                  this.restoreScrollState(scrollPos);
+                }
+              } catch (fileErr) {
+                failCount += 1;
+                this.showToast(`${fileObj.name}: ${fileErr.message}`, 'error');
+              }
+
+              this.uploadProgress.percent = Math.round(((i + 1) / items.length) * 100);
+            }
+
             await this.refreshAfterMutation(vesselId);
-            this.notifyAfterUpload(data);
-          } catch (err) {
-            this.showToast(err.message, 'error');
+            if (lastData && allProcessed.length > 0) {
+              this.notifyAfterUpload({
+                message: failCount > 0
+                  ? `Đã xử lý ${allProcessed.length}/${items.length} file (${failCount} file lỗi).`
+                  : `Đã xử lý ${allProcessed.length} chứng từ.`,
+                processed_files: allProcessed,
+                conflicts: allConflicts,
+                vessel: lastData.vessel,
+              });
+            }
           } finally {
             this.isLoading = false;
+            setTimeout(() => {
+              this.uploadProgress = { active: false, current: 0, total: 0, filename: '', percent: 0 };
+            }, 350);
           }
         },
 
@@ -5774,7 +5622,11 @@
             if (!res.ok) throw new Error(data.detail || 'Delete failed');
             this.selectedFileIds = this.selectedFileIds.filter(id => id !== fileId);
             await this.refreshAfterMutation(targetId);
-            this.showToast(data.message, 'info');
+            this.showToast(data.message, 'info', {
+              duration: 6000,
+              undoLabel: '↺ Hoàn tác',
+              undoAction: () => this.restoreTrashFile(fileId),
+            });
           } catch (err) {
             this.showToast(err.message, 'error');
           } finally {
@@ -5815,7 +5667,11 @@
             this.mobileView = 'list';
             await this.fetchVessels(false);
             if (this.selectedVesselId) await this.loadVesselDetail(this.selectedVesselId);
-            this.showToast(data.message, 'info');
+            this.showToast(data.message, 'info', {
+              duration: 6000,
+              undoLabel: '↺ Hoàn tác',
+              undoAction: () => this.restoreTrashVessel(vesselId),
+            });
           } catch (err) {
             this.showToast(err.message, 'error');
           } finally {

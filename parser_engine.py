@@ -1,6 +1,5 @@
 import os
 import re
-import gc
 import time
 import json
 import sqlite3
@@ -14,18 +13,6 @@ import fitz  # PyMuPDF
 import openpyxl
 import docx  # python-docx
 
-try:
-    from PIL import Image, ImageOps, ImageEnhance
-except Exception:
-    Image = None
-    ImageOps = None
-    ImageEnhance = None
-
-try:
-    import pytesseract
-except Exception:
-    pytesseract = None
-
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
@@ -33,7 +20,7 @@ DEFAULT_DB_PATH = os.path.join(BASE_DIR, "port_checklist.db")
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 OCR_CHAR_THRESHOLD = 40
 OCR_MAX_PDF_PAGES = 2
-OCR_SEMAPHORE = threading.Semaphore(1)
+OCR_SCAN_FALLBACK_MSG = "Chưa đọc được chữ từ bản scan — Vui lòng xem file và xác nhận thủ công"
 
 # ==================== BỘ 21 CHỨNG TỪ CHUẨN — DEFAULT KEYWORD RULES ====================
 # Phân loại theo Vùng Trọng Số (Zone-Weighted Scoring) hỗ trợ tùy biến động từ SQLite (keyword_rules):
@@ -1082,7 +1069,7 @@ def _contains_token_with_boundary(text: str, token: str) -> bool:
     return bool(re.search(pattern, text))
 
 
-# ==================== HYBRID OCR ENGINE (1C: GOOGLE DRIVE OCR + TESSERACT FALLBACK) ====================
+# ==================== CLOUD OCR ENGINE (PHƯƠNG ÁN 1B: 100% GOOGLE DRIVE OCR, 0 MB RAM) ====================
 
 def _meaningful_char_count(text: str) -> int:
     """Đếm số ký tự có nghĩa (chữ/số) để nhận biết PDF scan (< 40 ký tự)."""
@@ -1108,174 +1095,64 @@ def _slice_pdf_first_pages_bytes(file_path: str, max_pages: int = OCR_MAX_PDF_PA
 
 
 def _prepare_image_bytes_for_cloud_ocr(file_path: str, ext: str) -> Tuple[bytes, str]:
-    """Đọc ảnh (.jpg/.jpeg/.png), tự thu nhỏ nhẹ nếu quá lớn (> 2400px) để tiết kiệm RAM/băng thông."""
+    """Đọc byte ảnh chụp (.jpg/.jpeg/.png) trực tiếp để gửi Google Drive OCR (0 MB RAM xử lý ảnh cục bộ)."""
     mime = "image/png" if ext == ".png" else "image/jpeg"
     with open(file_path, "rb") as f_in:
         raw = f_in.read()
-    if len(raw) <= 3 * 1024 * 1024 or Image is None:
-        return raw, mime
-    try:
-        import io
-        with Image.open(io.BytesIO(raw)) as img:
-            img = ImageOps.exif_transpose(img)
-            max_side = max(img.width, img.height)
-            if max_side > 2200:
-                scale = 2200.0 / float(max_side)
-                img = img.resize((int(img.width * scale), int(img.height * scale)))
-            if img.mode not in ("RGB", "L"):
-                img = img.convert("RGB")
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=85)
-            return buf.getvalue(), "image/jpeg"
-    except Exception:
-        return raw, mime
+    return raw, mime
 
 
-def _tesseract_ocr_pil_image(pil_img: Any) -> str:
-    """Tiền xử lý ảnh (grayscale + tăng tương phản nhẹ) và chạy Tesseract vie+eng, có xoay thử 90°/270° nếu scan ngang."""
-    if pytesseract is None or Image is None or pil_img is None:
-        return ""
-
-    def _run_once(img_in: Any) -> str:
-        gray = img_in.convert("L") if img_in.mode != "L" else img_in
-        if ImageOps is not None:
-            gray = ImageOps.autocontrast(gray, cutoff=1)
-        if ImageEnhance is not None:
-            gray = ImageEnhance.Contrast(gray).enhance(1.35)
-        try:
-            return pytesseract.image_to_string(gray, lang="vie+eng") or ""
-        except Exception:
-            try:
-                return pytesseract.image_to_string(gray, lang="eng") or ""
-            except Exception:
-                return ""
-        finally:
-            if gray is not img_in:
-                del gray
-
-    best_text = _run_once(pil_img)
-    best_score = _meaningful_char_count(best_text)
-
-    # Nếu ảnh scan bị xoay ngang 90 độ (như Crew List scan ngang), thử xoay 90° và 270°
-    if best_score < 60:
-        for angle in (-90, 90):
-            rot = pil_img.rotate(angle, expand=True)
-            try:
-                cand_text = _run_once(rot)
-                cand_score = _meaningful_char_count(cand_text)
-                if cand_score > best_score:
-                    best_text = cand_text
-                    best_score = cand_score
-            finally:
-                del rot
-                gc.collect()
-
-    return best_text
-
-
-def _run_tesseract_fallback(file_path: str, ext: str) -> Tuple[str, str]:
-    """Tầng 2 (Fallback Local/Docker): Chạy Tesseract OCR tối đa 2 trang ở 190 DPI, giải phóng RAM sau mỗi trang."""
-    if pytesseract is None or Image is None:
-        return "", "pytesseract/Pillow chưa được cài đặt"
-
-    texts: List[str] = []
-    try:
-        if ext == ".pdf":
-            doc = fitz.open(file_path)
-            try:
-                page_limit = min(len(doc), OCR_MAX_PDF_PAGES)
-                for idx in range(page_limit):
-                    pix = doc[idx].get_pixmap(dpi=190, colorspace=fitz.csGRAY)
-                    img = Image.frombytes("L", [pix.width, pix.height], pix.samples)
-                    del pix
-                    try:
-                        pg_txt = _tesseract_ocr_pil_image(img)
-                        if pg_txt.strip():
-                            texts.append(pg_txt.strip())
-                    finally:
-                        del img
-                        gc.collect()
-            finally:
-                doc.close()
-        elif ext in IMAGE_EXTS:
-            img = Image.open(file_path)
-            try:
-                if ImageOps is not None:
-                    img = ImageOps.exif_transpose(img)
-                max_side = max(img.width, img.height)
-                if max_side > 2400:
-                    scale = 2400.0 / float(max_side)
-                    resized = img.resize((int(img.width * scale), int(img.height * scale)))
-                    del img
-                    img = resized
-                pg_txt = _tesseract_ocr_pil_image(img)
-                if pg_txt.strip():
-                    texts.append(pg_txt.strip())
-            finally:
-                del img
-                gc.collect()
-    except Exception as exc:
-        return "", f"Tesseract lỗi: {exc}"
-
-    merged = "\n".join(texts).strip()
-    return merged, "" if merged else "Tesseract không đọc được chữ"
-
-
-def run_hybrid_ocr(
+def run_drive_ocr(
     file_path: str,
     ext: str,
     original_filename: str = "",
 ) -> Tuple[str, str, str]:
     """
-    Hybrid OCR (Phương án 1C — Khóa tuần tự Semaphore(1) chống OOM 512MB RAM):
-    - Tầng 1 (Cloud Primary): Gọi Google Apps Script action OCR_EXTRACT (chỉ gửi tối đa 2 trang PDF / ảnh chụp).
-    - Tầng 2 (Fallback Local): Chạy Tesseract OCR (vie+eng, 190 DPI, grayscale + contrast, gc.collect() sau từng trang).
+    Phương án 1B — 100% Google Drive OCR (0 MB RAM cục bộ, không dùng Tesseract):
+    - Chỉ gửi tối đa 2 trang đầu (PDF scan) hoặc ảnh chụp sang Google Apps Script action OCR_EXTRACT (timeout 20s).
+    - Nếu Drive Bridge chưa cấu hình hoặc lỗi tạm thời -> KHÔNG treo web, trả rỗng kèm ghi chú hướng dẫn xác nhận thủ công.
     Trả về: (ocr_text, ocr_engine, ocr_note)
     """
-    notes: List[str] = []
     clean_fname = original_filename or os.path.basename(file_path)
+    try:
+        from gdrive_bridge_client import is_bridge_enabled, ocr_extract_via_gdrive
 
-    with OCR_SEMAPHORE:
-        # Tầng 1: Google Drive OCR (Cloud Primary)
-        try:
-            from gdrive_bridge_client import is_bridge_enabled, ocr_extract_via_gdrive
+        if not is_bridge_enabled():
+            return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
 
-            if is_bridge_enabled():
-                if ext == ".pdf":
-                    payload_bytes = _slice_pdf_first_pages_bytes(file_path, max_pages=OCR_MAX_PDF_PAGES)
-                    mime_type = "application/pdf"
-                else:
-                    payload_bytes, mime_type = _prepare_image_bytes_for_cloud_ocr(file_path, ext)
+        if ext == ".pdf":
+            payload_bytes = _slice_pdf_first_pages_bytes(file_path, max_pages=OCR_MAX_PDF_PAGES)
+            mime_type = "application/pdf"
+        else:
+            payload_bytes, mime_type = _prepare_image_bytes_for_cloud_ocr(file_path, ext)
 
-                if payload_bytes:
-                    res = ocr_extract_via_gdrive(
-                        file_bytes=payload_bytes,
-                        filename=clean_fname,
-                        mime_type=mime_type,
-                        timeout=40,
-                    )
-                    del payload_bytes
-                    if res.get("ok"):
-                        drive_txt = normalize_extracted_text(str(res.get("text") or "").strip())
-                        if _meaningful_char_count(drive_txt) >= 12:
-                            api_ver = res.get("apiVersion") or "drive"
-                            return drive_txt, "Google Drive OCR", f"Cloud OCR ({api_ver})"
-                        notes.append("Google Drive OCR trả về văn bản quá ngắn")
-                    else:
-                        notes.append(f"Google Drive OCR: {res.get('error') or 'unavailable'}")
-        except Exception as exc:
-            notes.append(f"Google Drive OCR lỗi: {exc}")
+        if not payload_bytes:
+            return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
 
-        # Tầng 2: Tesseract OCR Fallback
-        tess_txt, tess_err = _run_tesseract_fallback(file_path, ext)
-        if tess_txt and _meaningful_char_count(tess_txt) >= 10:
-            norm_tess = normalize_extracted_text(tess_txt)
-            fallback_note = "; ".join(notes) if notes else "Local Tesseract"
-            return norm_tess, "Tesseract OCR", fallback_note
-        if tess_err:
-            notes.append(tess_err)
+        res = ocr_extract_via_gdrive(
+            file_bytes=payload_bytes,
+            filename=clean_fname,
+            mime_type=mime_type,
+            timeout=20,
+        )
+        del payload_bytes
 
-    return "", "OCR Unavailable", "; ".join(notes) if notes else "Không có OCR engine khả dụng"
+        if res.get("ok"):
+            drive_txt = normalize_extracted_text(str(res.get("text") or "").strip())
+            if _meaningful_char_count(drive_txt) >= 12:
+                api_ver = res.get("apiVersion") or "drive"
+                return drive_txt, "Google Drive OCR", f"Cloud OCR ({api_ver})"
+            return "", "Chưa đọc được bản scan", OCR_SCAN_FALLBACK_MSG
+
+        err_detail = str(res.get("error") or "").strip()
+        note = f"{OCR_SCAN_FALLBACK_MSG} ({err_detail})" if err_detail else OCR_SCAN_FALLBACK_MSG
+        return "", "Chưa đọc được bản scan", note
+    except Exception as exc:
+        return "", "Chưa đọc được bản scan", f"{OCR_SCAN_FALLBACK_MSG} ({exc})"
+
+
+# Alias tương thích ngược nếu module cũ gọi run_hybrid_ocr
+run_hybrid_ocr = run_drive_ocr
 
 
 # ==================== TRÍCH XUẤT VĂN BẢN + BẢNG BIỂU ĐA ĐỊNH DẠNG ====================
@@ -1394,6 +1271,7 @@ def extract_document_parts(
     ocr_engine = "Text"
     ocr_note = ""
     used_ocr = False
+    ocr_failed = False
 
     if use_ext == ".pdf":
         ocr_engine = "PyMuPDF Text"
@@ -1435,9 +1313,9 @@ def extract_document_parts(
         raw_joined = "\n".join(raw_parts).strip()
         raw_char_count = _meaningful_char_count(raw_joined)
 
-        # Kích hoạt Hybrid OCR nếu PDF scan có < 40 ký tự có nghĩa
+        # Kích hoạt Cloud Drive OCR (Phương án 1B) nếu PDF scan có < 40 ký tự có nghĩa
         if enable_ocr and raw_char_count < OCR_CHAR_THRESHOLD:
-            ocr_txt, eng, note = run_hybrid_ocr(file_path, use_ext, original_filename)
+            ocr_txt, eng, note = run_drive_ocr(file_path, use_ext, original_filename)
             ocr_note = note
             if ocr_txt:
                 used_ocr = True
@@ -1448,14 +1326,16 @@ def extract_document_parts(
                 full_text = (full_text + "\n" + ocr_txt).strip() if full_text else ocr_txt
                 raw_char_count = _meaningful_char_count(merged_p1)
             else:
-                ocr_engine = f"PyMuPDF Text ({eng})"
+                ocr_failed = True
+                ocr_engine = eng
 
     elif use_ext in IMAGE_EXTS:
         if enable_ocr:
-            ocr_txt, eng, note = run_hybrid_ocr(file_path, use_ext, original_filename)
+            ocr_txt, eng, note = run_drive_ocr(file_path, use_ext, original_filename)
             ocr_engine = eng
             ocr_note = note
             used_ocr = bool(ocr_txt)
+            ocr_failed = not bool(ocr_txt)
             page1_clean = ocr_txt
             first_page_text = ocr_txt
             full_text = ocr_txt
@@ -1539,6 +1419,7 @@ def extract_document_parts(
         "ocr_engine": ocr_engine,
         "ocr_note": ocr_note,
         "used_ocr": used_ocr,
+        "ocr_failed": ocr_failed,
     }
 
 
@@ -2457,7 +2338,9 @@ def parse_and_validate_file(
     error_code = vessel_check["error_code"]
     error_message = vessel_check["error_message"]
 
-    if doc_type == "UNCLASSIFIED" and current_vessel_name:
+    if parts.get("ocr_failed") and is_wrong_vessel == 1 and error_code == "UNVERIFIED_VESSEL":
+        error_message = OCR_SCAN_FALLBACK_MSG
+    elif doc_type == "UNCLASSIFIED" and current_vessel_name:
         if is_wrong_vessel == 1:
             if error_code == "WRONG_VESSEL":
                 error_message = (

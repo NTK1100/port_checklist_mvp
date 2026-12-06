@@ -836,6 +836,10 @@ _VESSEL_FORBIDDEN_PHRASES = (
     "NAME AND DESCRIPTION",
     "PLEASE SPECIFY",
     "AIRCRAFT",
+    "PESAWAT",
+    "PESAWAT UDARA",
+    "NAMA KAPAL",
+    "JKAPAL",
 )
 
 _NON_VESSEL_FIRST_WORDS = {
@@ -942,6 +946,13 @@ _NON_VESSEL_FIRST_WORDS = {
     "NEO",
     "SHIP",
     "VESSEL",
+    "SHIP",
+    "VESSEL",
+    "PESAWAT",
+    "UDARA",
+    "KAPAL",
+    "JKAPAL",
+    "NAMA",
 }
 
 # Tên tàu ngắn trùng từ tiếng Anh thông dụng: tầng dự phòng Case 3 bắt buộc phải khớp CHỮ IN HOA nguyên từ
